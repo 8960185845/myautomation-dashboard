@@ -116,6 +116,56 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
   }
 }
 
+// Cancel any queued or in_progress GitHub Actions runs + reset dashboard queue state
+async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
+  const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
+  let cancelledRuns = 0;
+
+  if (env("GITHUB_TOKEN") && env("GITHUB_OWNER") && env("GITHUB_REPOSITORY")) {
+    for (const statusFilter of ["queued", "in_progress"]) {
+      try {
+        const res = await fetch(`${base}/actions/runs?status=${statusFilter}&per_page=10`, { headers: ghHeaders() });
+        if (res.ok) {
+          const data = await res.json();
+          for (const run of data?.workflow_runs || []) {
+            if (/deploy|pages/i.test(String(run.name || ""))) continue; // Never cancel dashboard Pages deployment
+            const cancelRes = await fetch(`${base}/actions/runs/${run.id}/cancel`, {
+              method: "POST",
+              headers: ghHeaders(),
+            });
+            if (cancelRes.ok || cancelRes.status === 202) cancelledRuns++;
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const now = new Date().toISOString();
+  await db.from("state").upsert([
+    { key: "generation_status", value: "idle" },
+    { key: "generation_stage", value: "Queue cleared — ready for a new video" },
+    { key: "generation_progress", value: "0" },
+    { key: "generation_error", value: "" },
+    { key: "generation_updated_at", value: now },
+  ]);
+
+  // Also clear any jobs stuck in uploading/queued/running
+  await db
+    .from("jobs")
+    .update({ status: "rejected", error: `Cancelled from queue by @${session.user.username}` })
+    .in("status", ["queued", "running", "uploading"]);
+
+  await audit(req, session.user, "queue_cancelled", true, device, `Cancelled ${cancelledRuns} GitHub run(s)`);
+  return {
+    ok: true,
+    cancelled_runs: cancelledRuns,
+    message:
+      cancelledRuns > 0
+        ? `Stopped ${cancelledRuns} active GitHub runner(s) and cleared the queue.`
+        : "Queue cleared and reset to idle.",
+  };
+}
+
 async function getStoredApiKeys(): Promise<Record<string, string>> {
   const { data } = await db.from("state").select("value").eq("key", "admin_provider_keys").maybeSingle();
   try {
@@ -155,7 +205,7 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   return {
     ok: true,
     configured: Object.keys(current),
-    message: `Saved server-side credentials (${updatedNames.join(", ")}). Note: Also ensure keys used inside Python runners exist in GitHub Actions Secrets.`,
+    message: `Saved server-side credentials (${updatedNames.join(", ")}).`,
   };
 }
 
@@ -387,7 +437,6 @@ async function verifyOtp(body: any, req: Request) {
   return json({ session_token: token, expires_in: idleSeconds, user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } });
 }
 
-// Step 1 of In-Dashboard Password Change: Verify current password & send 6-digit Telegram OTP
 async function requestPasswordOtp(body: any, session: any, req: Request) {
   const current = String(body.current_password || "");
   const nextPass = String(body.new_password || "");
@@ -456,7 +505,7 @@ async function overview() {
   const progress = Math.max(0, Math.min(100, Number(state.generation_progress || 0)));
   if (status === "running" && updatedAt && Date.now() - new Date(updatedAt).getTime() > 12 * 60_000) {
     status = "stale";
-    stage = "The last generation stopped reporting. Open the GitHub run or start a new run.";
+    stage = "The last generation stopped reporting. Cancel the queue or start a new run.";
   }
   const latest = jobs[0] || null;
   const active = jobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
@@ -585,6 +634,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     .slice(0, 500);
 
   const llmProvider = inputs.llm_provider === "anthropic" ? "anthropic" : "gemini";
+  const topicSummary = inputs.topic_mode === "manual" && inputs.manual_topic ? String(inputs.manual_topic).slice(0, 90) : "Automatic topic";
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
@@ -605,8 +655,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const now = new Date().toISOString();
   await db.from("state").upsert([
     { key: "generation_status", value: "queued" },
-    { key: "generation_stage", value: `${triggerLabel}: GitHub runner starting (${llmProvider === "anthropic" ? "Claude" : "Gemini"})` },
-    { key: "generation_progress", value: "2" },
+    { key: "generation_stage", value: `${triggerLabel} (${topicSummary}) — GitHub runner starting` },
+    { key: "generation_progress", value: "4" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
     { key: "generation_trigger", value: triggerLabel },
@@ -751,7 +801,6 @@ async function resetUserPassword(body: any, session: any, req: Request) {
   return { ok: true };
 }
 
-// Step 2 (or Login-Screen OTP flow): Enforces OTP when called from active dashboard unless just verified via login OTP
 async function changeOwnPassword(body: any, session: any, req: Request) {
   const current = String(body.current_password || "");
   const password = String(body.new_password || "");
@@ -767,7 +816,6 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
     throw new Error("Current password is incorrect.");
   }
 
-  // Require OTP verification if challenge_id is supplied (or if require_otp flag is passed from dashboard UI)
   if (body.challenge_id || body.require_otp) {
     const cid = String(body.challenge_id || "");
     const code = String(body.code || "");
@@ -819,7 +867,7 @@ async function securityAudit() {
   return { events: data };
 }
 
-async function getScheduleHistory() {
+async function getScheduleHistory(): Promise<any[]> {
   const { data } = await db.from("state").select("value").eq("key", "schedule_history").maybeSingle();
   try {
     return JSON.parse(data?.value || "[]");
@@ -828,22 +876,37 @@ async function getScheduleHistory() {
   }
 }
 
+async function deleteScheduleHistory(body: any, session: any) {
+  requireSuperadmin(session);
+  if (body.clear_all) {
+    await db.from("state").upsert({ key: "schedule_history", value: "[]" });
+    return { ok: true, message: "Cleared all schedule history records." };
+  }
+  const targetId = String(body.id || "");
+  if (!targetId) throw new Error("Schedule history record ID is required.");
+  const current = await getScheduleHistory();
+  const filtered = current.filter((item: any) => String(item.id) !== targetId);
+  await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify(filtered) });
+  return { ok: true, message: "Schedule history record deleted." };
+}
+
 async function saveSchedule(body: any, session: any) {
   const enabled = Boolean(body.enabled);
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || "")) ? String(body.time) : "09:00";
   const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6]).map(Number).filter((v: number) => v >= 0 && v <= 6);
-  if (!localDays.length) throw new Error("Choose at least one day.");
+  if (enabled && !localDays.length) throw new Error("Choose at least one day.");
 
+  const effectiveDays = localDays.length ? localDays : [0, 1, 2, 3, 4, 5, 6];
   const [hour, minute] = time.split(":").map(Number);
   const utcMinutes = hour * 60 + minute - 330;
   const dayShift = utcMinutes < 0 ? -1 : 0;
   const normalized = (utcMinutes + 1440) % 1440;
-  const utcDays = [...new Set(localDays.map((d: number) => (d + dayShift + 7) % 7))].sort().join(",");
+  const utcDays = [...new Set(effectiveDays.map((d: number) => (d + dayShift + 7) % 7))].sort().join(",");
   const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDays}` : "0 0 31 2 *";
 
   let githubSynced = false;
   let githubErrorStatus = 0;
-  let syncNote = "Saved in database";
+  let syncNote = enabled ? "Saved in database" : "Schedule disabled / removed";
 
   try {
     const path = "/contents/.github/workflows/generate-video.yml";
@@ -867,14 +930,14 @@ async function saveSchedule(body: any, session: any) {
         });
         if (putRes.ok) {
           githubSynced = true;
-          syncNote = `Synced to GitHub workflow (${cron} UTC)`;
+          syncNote = enabled ? `Synced to GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
         } else {
           githubErrorStatus = putRes.status;
           syncNote = `GitHub blocked YAML edit (${putRes.status}) — grant Contents & Workflows Read/Write to GITHUB_TOKEN`;
         }
       } else {
         githubSynced = true;
-        syncNote = `Synced with GitHub workflow (${cron} UTC)`;
+        syncNote = enabled ? `Synced with GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
       }
     } else {
       githubErrorStatus = getRes.status;
@@ -888,7 +951,7 @@ async function saveSchedule(body: any, session: any) {
   const scheduleObj = {
     enabled,
     time,
-    days: localDays,
+    days: effectiveDays,
     timezone: "Asia/Kolkata",
     cron,
     github_synced: githubSynced,
@@ -906,15 +969,24 @@ async function saveSchedule(body: any, session: any) {
     username: session.user?.username || "superadmin",
     enabled,
     time,
-    days: localDays,
+    days: effectiveDays,
     cron,
     github_synced: githubSynced,
     note: syncNote,
   };
   await db.from("state").upsert({
     key: "schedule_history",
-    value: JSON.stringify([entry, ...prevHistory].slice(0, 40)),
+    value: JSON.stringify([entry, ...prevHistory].slice(0, 60)),
   });
+
+  if (!enabled) {
+    return {
+      ok: true,
+      schedule: scheduleObj,
+      github_synced: githubSynced,
+      message: "Scheduled automation removed and disabled.",
+    };
+  }
 
   return {
     ok: true,
@@ -923,7 +995,7 @@ async function saveSchedule(body: any, session: any) {
     github_status: githubErrorStatus,
     message: githubSynced
       ? `Schedule active for ${time} IST and synced to GitHub Actions!`
-      : `Schedule saved (${time} IST), but GitHub returned ${githubErrorStatus || "permission error"} when updating generate-video.yml. Enable "Contents" & "Workflows" Read/Write on your GitHub token so automatic runs fire on time.`,
+      : `Schedule saved (${time} IST), but GitHub returned ${githubErrorStatus || "permission error"} when updating generate-video.yml.`,
   };
 }
 
@@ -1021,9 +1093,16 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       return json(await saveSchedule(body, session));
     }
+    if (action === "delete_schedule_history") {
+      return json(await deleteScheduleHistory(body, session));
+    }
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
       return json(await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled test run"));
+    }
+    if (action === "cancel_queue") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await cancelActiveQueue(session, req, body.device || {}));
     }
     if (action === "manual_upload_signature") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
