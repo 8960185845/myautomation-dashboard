@@ -397,24 +397,38 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   const requesterKey = `${requesterHash}:${deviceHash}`;
   const since = new Date(Date.now() - 60_000).toISOString();
   const hourAgo = new Date(Date.now() - 3600_000).toISOString();
-  const { count } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterKey).gte("created_at", since);
+
+  const [
+    { count },
+    { count: ipHourly },
+    { count: deviceHourly },
+    { count: globalHourly },
+  ] = await Promise.all([
+    db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterKey).gte("created_at", since),
+    db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `${requesterHash}:%`).gte("created_at", hourAgo),
+    db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `%:${deviceHash}`).gte("created_at", hourAgo),
+    db.from("admin_login_otps").select("id", { count: "exact", head: true }).gte("created_at", hourAgo),
+  ]);
+
   if ((count || 0) > 0) return json({ error: "Please wait one minute before requesting another code." }, 429);
-  const { count: ipHourly } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `${requesterHash}:%`).gte("created_at", hourAgo);
-  const { count: deviceHourly } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `%:${deviceHash}`).gte("created_at", hourAgo);
-  const { count: globalHourly } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).gte("created_at", hourAgo);
-  if ((ipHourly || 0) >= 5 || (deviceHourly || 0) >= 5 || (globalHourly || 0) >= 20) return json({ error: "Too many login requests. Try again later." }, 429);
+  if ((ipHourly || 0) >= 5 || (deviceHourly || 0) >= 5 || (globalHourly || 0) >= 20) {
+    return json({ error: "Too many login requests. Try again later." }, 429);
+  }
+
   const user = await findOrBootstrapUser(username, password);
   const suppliedValid = user?.active && secureEqual(await passwordHash(password, user.password_salt, user.password_iterations), user.password_hash);
   if (!suppliedValid) {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    await db.from("admin_login_otps").insert({
-      otp_hash: await hmac(randomToken(), env("OTP_HASH_SECRET")),
-      requester_hash: requesterKey,
-      expires_at: expiresAt,
-      consumed_at: new Date().toISOString(),
-      attempts: 5,
-    });
-    await audit(req, user, "password_login", false, metadata, "Invalid username, password, or disabled account");
+    await Promise.all([
+      db.from("admin_login_otps").insert({
+        otp_hash: await hmac(randomToken(), env("OTP_HASH_SECRET")),
+        requester_hash: requesterKey,
+        expires_at: expiresAt,
+        consumed_at: new Date().toISOString(),
+        attempts: 5,
+      }),
+      audit(req, user, "password_login", false, metadata, "Invalid username, password, or disabled account"),
+    ]);
     try {
       await telegram("sendMessage", {
         chat_id: env("TELEGRAM_CHAT_ID"),
@@ -423,6 +437,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
     } catch {}
     return json({ error: "Invalid login details." }, 401);
   }
+
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
   const otpHash = await hmac(code, env("OTP_HASH_SECRET"));
   const expiresAt = new Date(Date.now() + otpSeconds * 1000).toISOString();
@@ -432,8 +447,12 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
     .select("id")
     .single();
   if (error) throw error;
-  await db.from("state").upsert({ key: `admin_security:otp:${data.id}`, value: JSON.stringify({ created_at: new Date().toISOString(), ip_masked: maskedIp, ...metadata }) });
-  await audit(req, user, "otp_requested", true, metadata, "OTP issued");
+
+  await Promise.all([
+    db.from("state").upsert({ key: `admin_security:otp:${data.id}`, value: JSON.stringify({ created_at: new Date().toISOString(), ip_masked: maskedIp, ...metadata }) }),
+    audit(req, user, "otp_requested", true, metadata, "OTP issued"),
+  ]);
+
   const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
   try {
     await telegram("sendMessage", {
@@ -450,6 +469,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   }
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
+
 
 async function verifyOtp(body: any, req: Request) {
   const id = String(body.challenge_id || "");
@@ -675,7 +695,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     .join(" ")
     .slice(0, 500);
 
-  const llmProvider = inputs.llm_provider === "anthropic" ? "anthropic" : "gemini";
+   const llmProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(inputs.llm_provider)
+    ? inputs.llm_provider
+    : "gemini";
   const topicSummary = inputs.topic_mode === "manual" && inputs.manual_topic ? String(inputs.manual_topic).slice(0, 90) : "Automatic topic";
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
