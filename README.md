@@ -4,7 +4,7 @@ Static GitHub Pages admin UI backed by a protected Supabase Edge Function.
 
 ## One-time deployment
 
-1. In Supabase SQL Editor, run both files in `supabase/migrations/` in filename order. The second adds same-device OTP/session protection, masked IP and browser metadata.
+1. In Supabase SQL Editor, run `supabase/migrations/202612030001_admin_portal.sql` if you have not already run it.
 2. Deploy both `supabase/functions/admin-api` and `supabase/functions/telegram-webhook` with JWT verification disabled.
 3. In this GitHub repository, open **Settings → Secrets and variables → Actions**.
 4. Add variable `SUPABASE_URL` with `https://urmbhwxlqdixvhajoimp.supabase.co`.

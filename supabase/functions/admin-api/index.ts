@@ -51,10 +51,9 @@ async function githubSecretNames() {
 
 async function authenticate(req: Request, bodyDevice: any = {}) {
   const raw = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || ""; if (!raw) return null;
-  const tokenHash = await digest(raw); const now = new Date(); const deviceHash=await hmac(`${String(bodyDevice.id||"")}|${req.headers.get("user-agent")||""}`,env("OTP_HASH_SECRET"));
-  const { data } = await db.from("admin_sessions").select("id,expires_at,revoked_at,device_hash").eq("token_hash", tokenHash).maybeSingle();
+  const now = new Date(); const deviceHash=await hmac(`${String(bodyDevice.id||"")}|${req.headers.get("user-agent")||""}`,env("OTP_HASH_SECRET")); const tokenHash = await digest(`${raw}|${deviceHash}`);
+  const { data } = await db.from("admin_sessions").select("id,expires_at,revoked_at").eq("token_hash", tokenHash).maybeSingle();
   if (!data || data.revoked_at || new Date(data.expires_at) <= now) return null;
-  if (data.device_hash && data.device_hash !== deviceHash) return null;
   const expires = new Date(now.getTime() + idleSeconds * 1000).toISOString();
   await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id);
   return { id: data.id, tokenHash };
@@ -63,17 +62,18 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
 async function requestOtp(req: Request, device: any = {}) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const userAgent=req.headers.get("user-agent")||""; const deviceHash=await hmac(`${String(device.id||"")}|${userAgent}`,env("OTP_HASH_SECRET"));
-  const requesterHash = await hmac(ip, env("OTP_HASH_SECRET")); const since = new Date(Date.now() - 60_000).toISOString(); const hourAgo=new Date(Date.now()-3600_000).toISOString();
-  const { count } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterHash).gte("created_at", since);
+  const requesterHash = await hmac(ip, env("OTP_HASH_SECRET")); const requesterKey=`${requesterHash}:${deviceHash}`; const since = new Date(Date.now() - 60_000).toISOString(); const hourAgo=new Date(Date.now()-3600_000).toISOString();
+  const { count } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterKey).gte("created_at", since);
   if ((count || 0) > 0) return json({ error: "Please wait one minute before requesting another code." }, 429);
-  const {count:ipHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).eq("requester_hash",requesterHash).gte("created_at",hourAgo); const {count:deviceHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).eq("device_hash",deviceHash).gte("created_at",hourAgo); const {count:globalHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).gte("created_at",hourAgo);
+  const {count:ipHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).like("requester_hash",`${requesterHash}:%`).gte("created_at",hourAgo); const {count:deviceHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).like("requester_hash",`%:${deviceHash}`).gte("created_at",hourAgo); const {count:globalHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).gte("created_at",hourAgo);
   if((ipHourly||0)>=5||(deviceHourly||0)>=5||(globalHourly||0)>=20) return json({error:"Too many login requests. Try again later."},429);
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
   const otpHash = await hmac(code, env("OTP_HASH_SECRET")); const expiresAt = new Date(Date.now() + otpSeconds * 1000).toISOString();
   const maskedIp=ip.includes(":")?ip.split(":").slice(0,4).join(":")+"::":ip.split(".").map((v,i)=>i===3?"x":v).join(".");
   const metadata={browser:String(device.browser||"").slice(0,180),platform:String(device.platform||"").slice(0,80),timezone:String(device.timezone||"").slice(0,80),language:String(device.language||"").slice(0,30),screen:String(device.screen||"").slice(0,30)};
-  const { data, error } = await db.from("admin_login_otps").insert({ otp_hash: otpHash, requester_hash: requesterHash, device_hash:deviceHash, ip_masked:maskedIp, device_metadata:metadata, expires_at: expiresAt }).select("id").single();
+  const { data, error } = await db.from("admin_login_otps").insert({ otp_hash: otpHash, requester_hash: requesterKey, expires_at: expiresAt }).select("id").single();
   if (error) throw error;
+  await db.from("state").upsert({key:`admin_security:otp:${data.id}`,value:JSON.stringify({created_at:new Date().toISOString(),ip_masked:maskedIp,...metadata})});
   try { await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: `Arshad Media Studio login code: ${code}\n\nUse it only on your admin website. It expires in 15 minutes.` }); }
   catch (error) { await db.from("admin_login_otps").delete().eq("id", data.id); throw error; }
   return json({ challenge_id: data.id, expires_in: otpSeconds });
@@ -85,11 +85,12 @@ async function verifyOtp(body: any) {
   if (!data || data.consumed_at || new Date(data.expires_at) <= new Date()) return json({ error: "OTP expired. Request a new code." }, 401);
   if (data.attempts >= 5) return json({ error: "Too many attempts. Request a new code." }, 429);
   const actual = await hmac(code, env("OTP_HASH_SECRET"));
-  const deviceHash=String(body.__device_hash||""); if(data.device_hash&&data.device_hash!==deviceHash) return json({error:"This code must be used on the same device that requested it."},401);
+  const deviceHash=String(body.__device_hash||""); if(!String(data.requester_hash||"").endsWith(`:${deviceHash}`)) return json({error:"This code must be used on the same device that requested it."},401);
   if (actual !== data.otp_hash) { await db.from("admin_login_otps").update({ attempts: data.attempts + 1 }).eq("id", id); return json({ error: "Incorrect OTP." }, 401); }
   await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("id", id);
-  const token = randomToken(); const tokenHash = await digest(token); const expires = new Date(Date.now() + idleSeconds * 1000).toISOString();
-  const { error } = await db.from("admin_sessions").insert({ token_hash: tokenHash, expires_at: expires, device_hash:data.device_hash, requester_hash:data.requester_hash, ip_masked:data.ip_masked, device_metadata:data.device_metadata }); if (error) throw error;
+  const token = randomToken(); const tokenHash = await digest(`${token}|${deviceHash}`); const expires = new Date(Date.now() + idleSeconds * 1000).toISOString();
+  const { data:sessionRow,error } = await db.from("admin_sessions").insert({ token_hash: tokenHash, expires_at: expires }).select("id").single(); if (error) throw error;
+  await db.from("state").upsert({key:`admin_security:session:${sessionRow.id}`,value:JSON.stringify({created_at:new Date().toISOString(),device_bound:true})});
   return json({ session_token: token, expires_in: idleSeconds });
 }
 
