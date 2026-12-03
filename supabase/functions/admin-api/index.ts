@@ -584,7 +584,7 @@ async function overview() {
     started_at: startedAt,
     updated_at: updatedAt,
     trigger: state.generation_trigger || "",
-    error: state.generation_error || failure?.error || "",
+    error: state.generation_error || (status === "failed" ? failure?.error || "" : ""),
     current_job: active || latest,
     latest_job: latest,
     schedule: s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
