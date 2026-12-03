@@ -18,6 +18,13 @@ const baseNav = [
 
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+const GEMINI_MODEL_OPTIONS = [
+  { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Recommended Free)" },
+  { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Fast Free)" },
+  { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Lightweight Free)" },
+  { value: "custom", label: "Custom Gemini model ID…" },
+];
+
 const formatDate = (value) =>
   value
     ? new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
@@ -138,6 +145,11 @@ const emptyStore = {
     cities: [],
     visual_mode: "multi_source",
     llm_provider: "gemini",
+    gemini_model: "gemini-4-hydrogen",
+    gemini_fallback_model: "gemini-3.8-flash",
+    anthropic_model: "claude-sonnet-4-5",
+    extra_llm_provider: "openrouter",
+    extra_llm_model: "",
     tts_provider: "local",
     family_safe: true,
   },
@@ -188,7 +200,7 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000); // Hard 8s cutoff
+  const timer = setTimeout(() => controller.abort(), 8000);
 
   try {
     const response = await fetch(API_URL, {
@@ -211,7 +223,6 @@ async function callApi(action, payload = {}, session = "") {
     clearTimeout(timer);
   }
 }
-
 
 function ToastBanner({ toast, onClose }) {
   if (!toast?.text) return null;
@@ -472,6 +483,24 @@ function Login({ onLogin }) {
   );
 }
 
+function RefreshArrowIcon({ spinning }) {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: "1rem",
+        lineHeight: 1,
+        animation: spinning ? "amSpin 0.85s linear infinite" : "none",
+      }}
+    >
+      ↻
+    </span>
+  );
+}
+
 function Header({
   title,
   subtitle,
@@ -502,6 +531,7 @@ function Header({
 
   return (
     <header className="page-header">
+      <style>{`@keyframes amSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
       <div>
         <button className="menu-button" onClick={onMenu}>
           ☰ Menu
@@ -511,8 +541,17 @@ function Header({
       </div>
       <div className="header-actions">
         <span className="tz-label">GMT+05:30 (IST)</span>
-        <button className="secondary" onClick={onRefresh} disabled={manualRefreshing}>
-          {manualRefreshing ? "Refreshing…" : "Refresh"}
+        <button
+          type="button"
+          className="secondary"
+          onClick={onRefresh}
+          disabled={manualRefreshing}
+          aria-label="Refresh"
+          title="Refresh"
+          style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+        >
+          <RefreshArrowIcon spinning={manualRefreshing} />
+          <span>Refresh</span>
         </button>
 
         <div className="profile-dropdown-wrap" ref={menuRef}>
@@ -958,7 +997,11 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             </div>
             <div>
               <dt>AI Writer</dt>
-              <dd>{current.llm === "anthropic" ? "Claude (Anthropic)" : "Gemini"}</dd>
+              <dd>
+                {current.llm === "anthropic"
+                  ? `Claude (${settings?.anthropic_model || "Anthropic"})`
+                  : `Gemini (${settings?.gemini_model || "gemini-4-hydrogen"})`}
+              </dd>
             </div>
             <div>
               <dt>Voice</dt>
@@ -972,7 +1015,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             </div>
           </dl>
           <button className="text-action" onClick={() => navigate("Customization")}>
-            Change defaults
+            Change defaults & models
           </button>
         </article>
       </section>
@@ -1059,6 +1102,7 @@ function Generate({ data, voices, session, onDone, notify }) {
     voice_id: "",
     visual_mode: defaults.visual_mode || "multi_source",
     llm_provider: defaults.llm_provider || "gemini",
+    gemini_model: defaults.gemini_model || "gemini-4-hydrogen",
     cities: parseCities(defaults),
     country: defaults.country || "IN",
     allow_another_today: false,
@@ -1074,6 +1118,7 @@ function Generate({ data, voices, session, onDone, notify }) {
       duration: Number(data.duration || prev.duration || 60),
       visual_mode: data.visual_mode || prev.visual_mode,
       llm_provider: data.llm_provider || prev.llm_provider || "gemini",
+      gemini_model: data.gemini_model || prev.gemini_model || "gemini-4-hydrogen",
       country: data.country || prev.country || "IN",
       cities: parseCities(data),
     }));
@@ -1175,11 +1220,22 @@ function Generate({ data, voices, session, onDone, notify }) {
                 <option>English</option>
               </select>
             </label>
-            <label className="span-two">
+            <label>
               AI writing provider
               <select value={form.llm_provider} onChange={(e) => set("llm_provider", e.target.value)}>
                 <option value="gemini">Google Gemini</option>
                 <option value="anthropic">Claude / Anthropic</option>
+                <option value="extra">Extra Model Provider</option>
+              </select>
+            </label>
+            <label>
+              Gemini model
+              <select value={form.gemini_model} onChange={(e) => set("gemini_model", e.target.value)}>
+                {GEMINI_MODEL_OPTIONS.filter((m) => m.value !== "custom").map((m) => (
+                  <option value={m.value} key={m.value}>
+                    {m.label}
+                  </option>
+                ))}
               </select>
             </label>
             <label className="span-two">
@@ -1383,7 +1439,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   return (
     <section className="panel history-panel">
-           <div className="lm-tabs">
+      <div className="lm-tabs">
         <button type="button" className={tab === "videos" ? "active" : ""} onClick={() => setTab("videos")}>
           Video history ({jobs.length})
         </button>
@@ -1402,7 +1458,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         </button>
       </div>
 
-           {tab === "failed" ? (
+      {tab === "failed" ? (
         <>
           <div className="toolbar">
             <input
@@ -2095,25 +2151,30 @@ function Voices({ voices, session, reload, notify }) {
 
 function Customization({ settings, session, reload, notify, navigate }) {
   const [form, setForm] = useState(() => ({
-    ...(settings || emptyStore.settings),
+    ...emptyStore.settings,
+    ...(settings || {}),
     cities: parseCities(settings),
   }));
 
   useEffect(() => {
     setForm({
-      ...(settings || emptyStore.settings),
+      ...emptyStore.settings,
+      ...(settings || {}),
       cities: parseCities(settings),
     });
   }, [settings]);
 
   const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
 
+  const presetValues = GEMINI_MODEL_OPTIONS.filter((m) => m.value !== "custom").map((m) => m.value);
+  const geminiSelectValue = presetValues.includes(form.gemini_model) ? form.gemini_model : "custom";
+
   const save = async (e) => {
     e.preventDefault();
     try {
       const payload = { ...form, cities: form.cities, city: form.cities.join(", ") };
       await callApi("save_settings", { settings: payload }, session);
-      notify("Settings saved and will be used for the next generation.");
+      notify("Settings & model customization saved for upcoming runs.");
       reload();
     } catch (err) {
       notify(err.message, "error");
@@ -2150,6 +2211,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
           </label>
         </div>
       </details>
+
       <details className="panel collapsible" open>
         <summary>Default video output</summary>
         <div className="details-body two-col">
@@ -2184,32 +2246,97 @@ function Customization({ settings, session, reload, notify, navigate }) {
           </label>
         </div>
       </details>
+
       <details className="panel collapsible" open>
-        <summary>AI and narration providers</summary>
+        <summary>Model customization, AI & narration providers</summary>
         <div className="details-body two-col">
           <label>
-            Writing provider
+            Primary writing provider
             <select value={form.llm_provider || "gemini"} onChange={(e) => change("llm_provider", e.target.value)}>
               <option value="gemini">Google Gemini</option>
               <option value="anthropic">Claude / Anthropic</option>
+              <option value="extra">Extra Model Provider</option>
             </select>
-            <small className="muted">
-              Need to add or update your Anthropic or Gemini API key?{" "}
-              <button type="button" className="text-action" style={{ padding: 0 }} onClick={() => navigate("Secrets")}>
-                Open Secrets & API Keys →
-              </button>
-            </small>
           </label>
           <label>
             Narration provider
             <select value={form.tts_provider || "local"} onChange={(e) => change("tts_provider", e.target.value)}>
-              <option value="local">Free local voice</option>
+              <option value="local">Free natural / local voice</option>
               <option value="auto">ElevenLabs with local fallback</option>
               <option value="elevenlabs">ElevenLabs only</option>
             </select>
           </label>
+          <label>
+            Gemini model (free tier recommended)
+            <select
+              value={geminiSelectValue}
+              onChange={(e) => {
+                if (e.target.value !== "custom") change("gemini_model", e.target.value);
+                else change("gemini_model", "");
+              }}
+            >
+              {GEMINI_MODEL_OPTIONS.map((m) => (
+                <option value={m.value} key={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Gemini model ID (custom or override)
+            <input
+              value={form.gemini_model || ""}
+              onChange={(e) => change("gemini_model", e.target.value)}
+              placeholder="gemini-4-hydrogen"
+            />
+          </label>
+          <label>
+            Gemini fallback model ID
+            <input
+              value={form.gemini_fallback_model || ""}
+              onChange={(e) => change("gemini_fallback_model", e.target.value)}
+              placeholder="gemini-3.8-flash"
+            />
+          </label>
+          <label>
+            Anthropic model ID
+            <input
+              value={form.anthropic_model || ""}
+              onChange={(e) => change("anthropic_model", e.target.value)}
+              placeholder="claude-sonnet-4-5"
+            />
+          </label>
+          <label>
+            Additional model provider
+            <select
+              value={form.extra_llm_provider || "openrouter"}
+              onChange={(e) => change("extra_llm_provider", e.target.value)}
+            >
+              <option value="openrouter">OpenRouter</option>
+              <option value="openai">OpenAI</option>
+              <option value="groq">Groq</option>
+              <option value="custom">Custom OpenAI-compatible</option>
+            </select>
+          </label>
+          <label>
+            Additional model ID
+            <input
+              value={form.extra_llm_model || ""}
+              onChange={(e) => change("extra_llm_model", e.target.value)}
+              placeholder="e.g. gpt-4o-mini or llama-3.3-70b-versatile"
+            />
+          </label>
+          <div className="span-two">
+            <small className="muted">
+              Need to add or rotate API keys or sync them to GitHub Secrets?{" "}
+              <button type="button" className="text-action" style={{ padding: 0 }} onClick={() => navigate("Secrets")}>
+                Open Secrets & API Keys →
+              </button>
+            </small>
+          </div>
         </div>
       </details>
+
       <div className="save-bar">
         <button className="primary">Save customization</button>
       </div>
@@ -2374,15 +2501,22 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
   );
 }
 
+const emptySecretKeys = {
+  ANTHROPIC_API_KEY: "",
+  GEMINI_API_KEY: "",
+  TAVILY_API_KEY: "",
+  ELEVENLABS_API_KEY: "",
+  EXTRA_LLM_API_KEY: "",
+  OPENAI_API_KEY: "",
+  OPENROUTER_API_KEY: "",
+};
+
 function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, user }) {
   const [checking, setChecking] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
-  const [keys, setKeys] = useState({
-    ANTHROPIC_API_KEY: "",
-    GEMINI_API_KEY: "",
-    TAVILY_API_KEY: "",
-    ELEVENLABS_API_KEY: "",
-  });
+  const [syncToGitHub, setSyncToGitHub] = useState(true);
+  const [customSecret, setCustomSecret] = useState({ name: "", value: "" });
+  const [keys, setKeys] = useState(emptySecretKeys);
 
   const runLiveCheck = useCallback(
     async (showToast = false) => {
@@ -2410,9 +2544,28 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     e.preventDefault();
     setSavingKeys(true);
     try {
-      const res = await callApi("save_provider_keys", { keys }, session);
-      setKeys({ ANTHROPIC_API_KEY: "", GEMINI_API_KEY: "", TAVILY_API_KEY: "", ELEVENLABS_API_KEY: "" });
-      notify(res.message || "API keys saved securely on the server.");
+      const payloadKeys = { ...keys };
+      const cleanCustomName = customSecret.name.trim().replace(/[^A-Za-z0-9_]/g, "_").toUpperCase();
+      if (cleanCustomName && customSecret.value.trim()) {
+        payloadKeys[cleanCustomName] = customSecret.value.trim();
+      }
+      const res = await callApi(
+        "save_provider_keys",
+        {
+          keys: payloadKeys,
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      setKeys(emptySecretKeys);
+      setCustomSecret({ name: "", value: "" });
+      notify(
+        res.message ||
+          (syncToGitHub
+            ? "API keys saved and synced to GitHub Secrets."
+            : "API keys saved securely on the server.")
+      );
       await runLiveCheck(false);
     } catch (err) {
       notify(err.message, "error");
@@ -2439,6 +2592,9 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
       gemini: "Google Gemini",
       tavily: "Tavily Search",
       elevenlabs: "ElevenLabs TTS",
+      extra_llm: "Extra Model API",
+      openai: "OpenAI",
+      openrouter: "OpenRouter",
       login_credentials: "Login Credentials",
       approval_webhook: "Approval Webhook",
     };
@@ -2488,21 +2644,11 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
 
       {user?.role === "superadmin" && (
         <details className="panel collapsible" open>
-          <summary>Add or update AI & narration API keys (Anthropic, Gemini, Tavily, ElevenLabs)</summary>
+          <summary>Add, rotate or sync API keys & GitHub Secrets</summary>
           <form className="details-body two-col" onSubmit={saveApiKeys}>
             <p className="muted span-two">
-              Enter any key you want to add or rotate. Leave other boxes blank to keep existing keys untouched. Values are write-only and never returned to the browser. (Also add keys used by GitHub runners under GitHub Repo → Settings → Secrets → Actions.)
+              Enter any API key or secret you want to add or update. Leave boxes blank to keep existing values untouched. When GitHub Secret sync is enabled, updated values are also written to GitHub Actions Secrets using your token's read/write access.
             </p>
-            <label>
-              Claude / Anthropic API Key (<code>ANTHROPIC_API_KEY</code>)
-              <input
-                type="password"
-                autoComplete="new-password"
-                placeholder="sk-ant-api03-…"
-                value={keys.ANTHROPIC_API_KEY}
-                onChange={(e) => setKeys({ ...keys, ANTHROPIC_API_KEY: e.target.value })}
-              />
-            </label>
             <label>
               Google Gemini API Key (<code>GEMINI_API_KEY</code>)
               <input
@@ -2511,6 +2657,16 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 placeholder="AIzaSy…"
                 value={keys.GEMINI_API_KEY}
                 onChange={(e) => setKeys({ ...keys, GEMINI_API_KEY: e.target.value })}
+              />
+            </label>
+            <label>
+              Claude / Anthropic API Key (<code>ANTHROPIC_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="sk-ant-api03-…"
+                value={keys.ANTHROPIC_API_KEY}
+                onChange={(e) => setKeys({ ...keys, ANTHROPIC_API_KEY: e.target.value })}
               />
             </label>
             <label>
@@ -2533,9 +2689,57 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 onChange={(e) => setKeys({ ...keys, ELEVENLABS_API_KEY: e.target.value })}
               />
             </label>
+            <label>
+              Extra Model API Key (<code>EXTRA_LLM_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Optional extra AI provider key"
+                value={keys.EXTRA_LLM_API_KEY}
+                onChange={(e) => setKeys({ ...keys, EXTRA_LLM_API_KEY: e.target.value })}
+              />
+            </label>
+            <label>
+              OpenAI / OpenRouter Key (<code>OPENROUTER_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="sk-or-v1-… or sk-…"
+                value={keys.OPENROUTER_API_KEY}
+                onChange={(e) => setKeys({ ...keys, OPENROUTER_API_KEY: e.target.value })}
+              />
+            </label>
+            <label>
+              Custom Secret Name <span className="optional">(optional)</span>
+              <input
+                placeholder="e.g. OPENAI_API_KEY or GROQ_API_KEY"
+                value={customSecret.name}
+                onChange={(e) => setCustomSecret({ ...customSecret, name: e.target.value })}
+              />
+            </label>
+            <label>
+              Custom Secret Value <span className="optional">(optional)</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter secret value"
+                value={customSecret.value}
+                onChange={(e) => setCustomSecret({ ...customSecret, value: e.target.value })}
+              />
+            </label>
+            <div className="span-two">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={syncToGitHub}
+                  onChange={(e) => setSyncToGitHub(e.target.checked)}
+                />
+                <span>Also modify/sync these keys in GitHub Repository Secrets (requires Secrets read/write permission)</span>
+              </label>
+            </div>
             <div className="span-two form-actions-row">
               <button className="primary" disabled={savingKeys}>
-                {savingKeys ? "Saving securely…" : "Save API keys"}
+                {savingKeys ? "Saving & syncing…" : "Save API keys & sync secrets"}
               </button>
             </div>
           </form>
@@ -2980,7 +3184,6 @@ export function App() {
       let uiResetTimer;
       if (isManual) {
         setManualRefreshing(true);
-        // Guarantee button resets to "Refresh" within 4s even if one endpoint is slow
         uiResetTimer = setTimeout(() => setManualRefreshing(false), 4000);
       }
       setError("");
@@ -3011,7 +3214,7 @@ export function App() {
           scheduleHistory: val(1)?.schedule_history || x.scheduleHistory,
           analytics: val(2) || x.analytics,
           voices: val(3) ? val(3).voices || val(3) : x.voices,
-          settings: val(4) ? val(4).settings || val(4) : x.settings,
+          settings: val(4) ? { ...emptyStore.settings, ...(val(4).settings || val(4)) } : x.settings,
           user: val(5)?.user || x.user,
         }));
         setReady(true);
@@ -3025,7 +3228,6 @@ export function App() {
     },
     [session, logout]
   );
-
 
   const loadOverview = useCallback(async () => {
     if (!session) return;
@@ -3073,8 +3275,8 @@ export function App() {
     History: "Video publishing history and automated schedule logs.",
     Analytics: "Understand usage, tokens and failures.",
     "Voice profiles": "Free Linux voices and saved premium profiles.",
-    Customization: "Defaults for multi-city coverage, AI providers and output.",
-    Secrets: "Hourly connection health and server-side API key management.",
+    Customization: "Defaults for models, multi-city coverage, AI providers and output.",
+    Secrets: "Hourly connection health, API keys and GitHub Secret sync.",
     "Users & roles": "Manage operator and viewer accounts, roles and OTP routing.",
     "Security audit": "Dedicated access log of logins, OTP checks and role updates.",
   };
