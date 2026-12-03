@@ -23,7 +23,6 @@ const formatDate = (value) =>
     ? new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
     : "—";
 
-// Compute next upcoming scheduled run(s) in Asia/Kolkata (IST)
 function getUpcomingRunsIST(schedule, count = 3) {
   if (!schedule?.enabled) return [];
   const allowedDays = Array.isArray(schedule.days) && schedule.days.length ? schedule.days : [0, 1, 2, 3, 4, 5, 6];
@@ -187,9 +186,9 @@ async function callApi(action, payload = {}, session = "") {
     return demo[action] ?? { ok: true };
   }
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
-   const response = await fetch(API_URL, {
+  const response = await fetch(API_URL, {
     method: "POST",
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(15000),
     headers: {
       "Content-Type": "application/json",
       apikey: PUBLIC_KEY,
@@ -197,7 +196,10 @@ async function callApi(action, payload = {}, session = "") {
     },
     body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
   });
-
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+  return body;
+}
 
 function ToastBanner({ toast, onClose }) {
   if (!toast?.text) return null;
@@ -616,7 +618,6 @@ function Header({
   );
 }
 
-/* Two-Step Password Change Modal Requiring Live 6-Digit Telegram OTP */
 function PasswordModal({ open, onClose, session, notify }) {
   const [own, setOwn] = useState({ current_password: "", new_password: "", confirm: "" });
   const [challengeId, setChallengeId] = useState("");
@@ -964,7 +965,6 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
         </article>
       </section>
 
-      {/* Dedicated Scheduled Video Card right on Overview */}
       <article className="panel current-job schedule-overview-card">
         <div>
           <span className="section-label">SCHEDULED VIDEO AUTOMATION</span>
@@ -2131,7 +2131,6 @@ function Customization({ settings, session, reload, notify, navigate }) {
   );
 }
 
-/* Detailed, Actionable Schedule Center */
 function Schedule({ settings, workflowCron, session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
   const [form, setForm] = useState(settings?.schedule || fallback);
@@ -2289,7 +2288,6 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
   );
 }
 
-/* Secrets Page + Server-Side API Key Manager (Anthropic, Gemini, Tavily, ElevenLabs) */
 function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, user }) {
   const [checking, setChecking] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
@@ -2913,7 +2911,6 @@ export function App() {
           settings: values[4].settings || values[4],
           user: values[5].user || x.user,
         }));
-
         setReady(true);
       } catch (e) {
         if (/session|unauthorized|expired/i.test(e.message)) logout();
