@@ -1936,3 +1936,33 @@ code {
     grid-template-columns: 1fr;
   }
 }
+/* Overview Schedule Card & Upcoming IST Slots */
+.schedule-overview-card {
+  margin-top: 20px;
+  border-left: 4px solid var(--blue);
+}
+
+.upcoming-list {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+  display: grid;
+  gap: 8px;
+}
+
+.upcoming-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.upcoming-list li span {
+  color: var(--muted);
+  font-weight: 600;
+}
+
