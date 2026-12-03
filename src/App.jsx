@@ -186,20 +186,32 @@ async function callApi(action, payload = {}, session = "") {
     return demo[action] ?? { ok: true };
   }
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
-  const response = await fetch(API_URL, {
-    method: "POST",
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      "Content-Type": "application/json",
-      apikey: PUBLIC_KEY,
-      ...(session ? { Authorization: `Bearer ${session}` } : {}),
-    },
-    body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
-  return body;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000); // Hard 8s cutoff
+
+  try {
+    const response = await fetch(API_URL, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: PUBLIC_KEY,
+        ...(session ? { Authorization: `Bearer ${session}` } : {}),
+      },
+      body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+    return body;
+  } catch (err) {
+    if (err.name === "AbortError") throw new Error(`Request timed out (${action}).`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
+
 
 function ToastBanner({ toast, onClose }) {
   if (!toast?.text) return null;
@@ -2891,39 +2903,55 @@ export function App() {
   const load = useCallback(
     async (params = {}, isManual = false) => {
       if (!session) return;
-      if (isManual) setManualRefreshing(true);
+      let uiResetTimer;
+      if (isManual) {
+        setManualRefreshing(true);
+        // Guarantee button resets to "Refresh" within 4s even if one endpoint is slow
+        uiResetTimer = setTimeout(() => setManualRefreshing(false), 4000);
+      }
       setError("");
       try {
         const names = ["overview", "history", "analytics", "voices", "settings", "me"];
-        const values = await Promise.all(
+        const results = await Promise.allSettled(
           names.map((action) => callApi(action, action === "analytics" ? params : {}, session))
         );
-        if (values[5]?.user) {
-          localStorage.setItem("admin_user", JSON.stringify(values[5].user));
+
+        const authErr = results.find(
+          (r) => r.status === "rejected" && /session|unauthorized|expired/i.test(r.reason?.message || "")
+        );
+        if (authErr) {
+          logout();
+          return;
         }
+
+        const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
+
+        if (val(5)?.user) {
+          localStorage.setItem("admin_user", JSON.stringify(val(5).user));
+        }
+
         setStore((x) => ({
           ...x,
-          overview: values[0],
-          jobs: values[1].jobs || values[1],
-          scheduleHistory: values[1].schedule_history || [],
-          analytics: values[2],
-          voices: values[3].voices || values[3],
-          settings: values[4].settings || values[4],
-          user: values[5].user || x.user,
+          overview: val(0) || x.overview,
+          jobs: val(1) ? val(1).jobs || val(1) : x.jobs,
+          scheduleHistory: val(1)?.schedule_history || x.scheduleHistory,
+          analytics: val(2) || x.analytics,
+          voices: val(3) ? val(3).voices || val(3) : x.voices,
+          settings: val(4) ? val(4).settings || val(4) : x.settings,
+          user: val(5)?.user || x.user,
         }));
         setReady(true);
       } catch (e) {
-        if (/session|unauthorized|expired/i.test(e.message)) logout();
-        else {
-          setError(e.message);
-          setReady(true);
-        }
+        setError(e.message);
+        setReady(true);
       } finally {
-        if (isManual) setManualRefreshing(false);
+        clearTimeout(uiResetTimer);
+        setManualRefreshing(false);
       }
     },
     [session, logout]
   );
+
 
   const loadOverview = useCallback(async () => {
     if (!session) return;
