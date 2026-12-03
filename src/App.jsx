@@ -917,6 +917,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
 
   const isRunningNow = ["queued", "running", "approved", "uploading"].includes(data.status);
   const canCancelQueue = ["queued", "running", "uploading", "stale"].includes(data.status) && user?.role !== "viewer";
+  const canClearFailed = (data.status === "failed" || Boolean(data.error)) && !isRunningNow && user?.role !== "viewer";
   const latestUploaded =
     data.status === "uploaded" ||
     (data.status === "idle" &&
@@ -967,6 +968,18 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
     try {
       const res = await callApi("cancel_queue", {}, session);
       notify(res.message || "Queue cleared.");
+      reload?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setCancelling(false);
+    }
+  };
+  const clearFailedStatus = async () => {
+    setCancelling(true);
+    try {
+      await callApi("cancel_queue", {}, session);
+      notify("Status cleared.");
       reload?.();
     } catch (e) {
       notify(e.message, "error");
@@ -1053,6 +1066,11 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             {canCancelQueue && (
               <button className="danger" disabled={cancelling} onClick={cancelQueue}>
                 {cancelling ? "Stopping…" : "Cancel queue"}
+              </button>
+            )}
+              {canClearFailed && (
+              <button className="secondary" disabled={cancelling} onClick={clearFailedStatus}>
+                {cancelling ? "Clearing…" : "Clear error"}
               </button>
             )}
           </div>
