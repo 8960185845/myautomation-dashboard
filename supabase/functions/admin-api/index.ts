@@ -87,7 +87,10 @@ async function telegram(method: string, payload: Record<string, unknown>) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (!response.ok) throw new Error(`Telegram ${method} failed (${response.status}).`);
+  if (!response.ok) {
+    const desc = await response.json().catch(() => ({}));
+    throw new Error(desc?.description || `Telegram ${method} failed (${response.status}).`);
+  }
   return response.json();
 }
 
@@ -113,28 +116,15 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
   }
 }
 
-async function githubRequest(path: string, init: RequestInit = {}) {
-  const response = await fetch(`https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}${path}`, {
-    ...init,
-    headers: { ...ghHeaders(), ...(init.headers || {}) },
-  });
-  if (!response.ok)
-    throw new Error(`GitHub configuration update failed (${response.status}). Check that the token can write repository contents and workflows.`);
-  return response.status === 204 ? {} : response.json();
-}
-
-// Live probe of GitHub repo access, secret names (if permitted), and latest upload workflow step results
 async function probeGithubAndYoutube() {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
   let repoLive = false;
   let secretNames = new Set<string>();
   let secretsReadable = false;
   let uploadSecretsStepPassed = false;
-  let latestUploadConclusion = "";
-  let failedStepName = "";
 
   if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) {
-    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, latestUploadConclusion, failedStepName };
+    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed };
   }
 
   try {
@@ -151,7 +141,6 @@ async function probeGithubAndYoutube() {
     }
   } catch {}
 
-  // Check latest run of upload-approved.yml to verify "Validate upload secrets" step live!
   try {
     const wf = env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml");
     const runsRes = await fetch(`${base}/actions/workflows/${wf}/runs?per_page=1`, { headers: ghHeaders() });
@@ -159,21 +148,21 @@ async function probeGithubAndYoutube() {
       const runsBody = await runsRes.json();
       const latestRun = runsBody?.workflow_runs?.[0];
       if (latestRun) {
-        latestUploadConclusion = latestRun.conclusion || latestRun.status || "";
-        const jobsRes = await fetch(`${base}/actions/runs/${latestRun.id}/jobs`, { headers: ghHeaders() });
-        if (jobsRes.ok) {
-          const jobsBody = await jobsRes.json();
-          const steps = jobsBody?.jobs?.[0]?.steps || [];
-          const validateStep = steps.find((s: any) => /validate.*secret/i.test(s.name || ""));
-          if (validateStep?.conclusion === "success") uploadSecretsStepPassed = true;
-          const failedStep = steps.find((s: any) => s.conclusion === "failure");
-          if (failedStep) failedStepName = failedStep.name || "";
+        if (latestRun.conclusion === "success") uploadSecretsStepPassed = true;
+        else {
+          const jobsRes = await fetch(`${base}/actions/runs/${latestRun.id}/jobs`, { headers: ghHeaders() });
+          if (jobsRes.ok) {
+            const jobsBody = await jobsRes.json();
+            const steps = jobsBody?.jobs?.[0]?.steps || [];
+            const validateStep = steps.find((s: any) => /validate.*secret/i.test(s.name || ""));
+            if (validateStep?.conclusion === "success") uploadSecretsStepPassed = true;
+          }
         }
       }
     }
   } catch {}
 
-  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, latestUploadConclusion, failedStepName };
+  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed };
 }
 
 async function authenticate(req: Request, bodyDevice: any = {}) {
@@ -184,7 +173,7 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
   const tokenHash = await digest(`${raw}|${deviceHash}`);
   const { data } = await db
     .from("admin_sessions")
-    .select("id,user_id,expires_at,revoked_at,admin_users(id,username,display_name,role,active)")
+    .select("id,user_id,expires_at,revoked_at,admin_users(id,username,display_name,role,active,telegram_chat_id)")
     .eq("token_hash", tokenHash)
     .maybeSingle();
   const user: any = Array.isArray(data?.admin_users) ? data?.admin_users[0] : data?.admin_users;
@@ -280,7 +269,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
     try {
       await telegram("sendMessage", {
         chat_id: env("TELEGRAM_CHAT_ID"),
-        text: `Blocked dashboard login\n\nUsername: ${normalizeUsername(username) || "not supplied"}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nScreen: ${metadata.screen}\nLanguage: ${metadata.language}\nTimezone: ${metadata.timezone}\nTime: ${new Date().toISOString()}\n\nNo OTP was issued.`,
+        text: `Blocked dashboard login\n\nUsername: ${normalizeUsername(username) || "not supplied"}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}`,
       });
     } catch {}
     return json({ error: "Invalid login details." }, 401);
@@ -296,14 +285,19 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   if (error) throw error;
   await db.from("state").upsert({ key: `admin_security:otp:${data.id}`, value: JSON.stringify({ created_at: new Date().toISOString(), ip_masked: maskedIp, ...metadata }) });
   await audit(req, user, "otp_requested", true, metadata, "OTP issued");
+  const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
   try {
     await telegram("sendMessage", {
-      chat_id: user.telegram_chat_id || env("TELEGRAM_CHAT_ID"),
-      text: `Arshad Media Studio login request\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nScreen: ${metadata.screen}\nLanguage: ${metadata.language}\nTimezone: ${metadata.timezone}\nTime: ${new Date().toISOString()}\n\nThe code works only on this requesting device and expires in 15 minutes. If this was not you, do not share the code.`,
+      chat_id: targetChat,
+      text: `Arshad Media Studio login OTP\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}\n\nValid for 15 minutes on this requesting device.`,
     });
   } catch (error) {
     await db.from("admin_login_otps").delete().eq("id", data.id);
-    throw error;
+    throw new Error(
+      user.telegram_chat_id
+        ? `Telegram could not message Chat ID ${user.telegram_chat_id}. Ensure the user opened your Telegram bot and tapped Start once.`
+        : safeError(error)
+    );
   }
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
@@ -336,6 +330,17 @@ async function verifyOtp(body: any, req: Request) {
   return json({ session_token: token, expires_in: idleSeconds, user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } });
 }
 
+function formatCoverageCity(s: any) {
+  const cities = Array.isArray(s?.cities)
+    ? s.cities.filter(Boolean)
+    : String(s?.city || "")
+        .split(",")
+        .map((x: string) => x.trim())
+        .filter(Boolean);
+  const country = String(s?.country || "IN").toUpperCase();
+  return cities.length ? cities.join(", ") : `Nationwide (${country})`;
+}
+
 async function overview() {
   const { data: jobs = [] } = await db
     .from("jobs")
@@ -358,6 +363,12 @@ async function overview() {
   const latest = jobs[0] || null;
   const active = jobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
   const failure = jobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
+
+  // Clear stale stage message if active job is gone and latest job is uploaded
+  if (status === "idle" && !active && latest?.status === "uploaded") {
+    stage = "Latest video published on YouTube";
+  }
+
   return {
     status,
     stage,
@@ -374,13 +385,14 @@ async function overview() {
     uploaded: jobs.filter((j: any) => j.status === "uploaded").length,
     failed: jobs.filter((j: any) => ["failed", "upload_failed", "expired"].includes(j.status)).length,
     selection: {
-      audio: state.requested_language || s.audio_language || "English",
-      subtitles: state.requested_subtitles || s.subtitle_language || "Hindi",
-      privacy: state.requested_privacy || s.privacy || "private",
-      visuals: state.requested_visuals || (s.visual_mode === "cards_only" ? "Designed cards" : "Multi-source images"),
+      audio: s.audio_language || state.requested_language || "English",
+      subtitles: s.subtitle_language || state.requested_subtitles || "Hindi",
+      privacy: s.privacy || state.requested_privacy || "private",
+      visuals: s.visual_mode === "cards_only" ? "Designed cards" : "Multi-source images",
+      llm: s.llm_provider || "gemini",
       voice: state.requested_voice || "Automatic matching voice",
       duration: Number(s.duration || 60),
-      city: s.city || "India-wide",
+      city: formatCoverageCity(s),
     },
   };
 }
@@ -452,7 +464,30 @@ async function dispatch(inputs: any) {
     const { data: profile } = await db.from("voice_profiles").select("voice_id").eq("id", Number(voiceId)).maybeSingle();
     voiceId = profile?.voice_id || "";
   }
-  const guidance = [String(inputs.editorial_rule || "").trim(), String(inputs.guidance || "").trim()].filter(Boolean).join(" ").slice(0, 500);
+
+  const cities: string[] = Array.isArray(inputs.cities)
+    ? inputs.cities.map((c: any) => String(c).trim()).filter(Boolean)
+    : String(inputs.city || "")
+        .split(",")
+        .map((c: string) => c.trim())
+        .filter(Boolean);
+
+  const country = String(inputs.country || "IN").slice(0, 2).toUpperCase();
+  const cityString = cities.join(", ").slice(0, 120);
+  const locationGuidance =
+    cities.length > 1
+      ? `Cover relevant news/topics across any of these cities: ${cities.join(", ")}.`
+      : cities.length === 0
+      ? `Cover nationwide stories across ${country}.`
+      : "";
+
+  const guidance = [String(inputs.editorial_rule || "").trim(), locationGuidance, String(inputs.guidance || "").trim()]
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 500);
+
+  const llmProvider = inputs.llm_provider === "anthropic" ? "anthropic" : "gemini";
+
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
     subtitle_language: subtitles,
@@ -463,21 +498,22 @@ async function dispatch(inputs: any) {
     voice_id: voiceId,
     visual_mode: inputs.visual_mode === "cards_only" ? "cards_only" : "multi_source",
     duration: String([45, 60].includes(Number(inputs.duration)) ? Number(inputs.duration) : 60),
-    country: String(inputs.country || "IN").slice(0, 2).toUpperCase(),
-    city: String(inputs.city || "").slice(0, 80),
-    llm_provider: inputs.llm_provider === "anthropic" ? "anthropic" : "gemini",
+    country,
+    city: cityString, // Blank string cleanly signals nationwide across selected country
+    llm_provider: llmProvider,
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
   });
+
   const now = new Date().toISOString();
   await db.from("state").upsert([
     { key: "generation_status", value: "queued" },
-    { key: "generation_stage", value: "GitHub accepted the request; a runner will start shortly" },
+    { key: "generation_stage", value: `GitHub accepted request (${llmProvider === "anthropic" ? "Claude" : "Gemini"}); runner starting` },
     { key: "generation_progress", value: "2" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
     { key: "generation_trigger", value: "Admin dashboard" },
   ]);
-  return { ok: true, message: "Generation queued. Refresh Overview in a few seconds to follow progress." };
+  return { ok: true, message: "Generation queued in GitHub Actions." };
 }
 
 async function retryUpload(jobId: string) {
@@ -561,9 +597,10 @@ async function createUser(body: any, session: any, req: Request) {
   if (displayName.length < 2) throw new Error("Enter the user's display name.");
   if (password.length < 12) throw new Error("Password must contain at least 12 characters.");
   const secured = await newPassword(password);
+  const chatId = String(body.telegram_chat_id || "").trim() || null;
   const { data, error } = await db
     .from("admin_users")
-    .insert({ username, display_name: displayName, role, telegram_chat_id: String(body.telegram_chat_id || "").trim() || null, created_by: session.user.id, ...secured })
+    .insert({ username, display_name: displayName, role, telegram_chat_id: chatId, created_by: session.user.id, ...secured })
     .select("id,username,display_name,role,telegram_chat_id,active,created_at")
     .single();
   if (error) throw error;
@@ -571,17 +608,21 @@ async function createUser(body: any, session: any, req: Request) {
   return { ok: true, user: data };
 }
 
-async function updateUserRole(body: any, session: any, req: Request) {
+async function updateUser(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const id = String(body.user_id || "");
-  const nextRole = String(body.role || "");
-  if (!["operator", "viewer"].includes(nextRole)) throw new Error("Role must be operator or viewer.");
   const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
   if (!user) throw new Error("User not found.");
-  if (user.id === session.user.id || user.role === "superadmin") throw new Error("The superadmin role cannot be modified.");
-  const { error } = await db.from("admin_users").update({ role: nextRole }).eq("id", id);
+  if (user.role === "superadmin") throw new Error("Superadmin role cannot be modified here.");
+  const nextRole = ["operator", "viewer"].includes(body.role) ? body.role : user.role;
+  const displayName = String(body.display_name || "").trim().slice(0, 80);
+  const chatId = String(body.telegram_chat_id || "").trim() || null;
+  const { error } = await db
+    .from("admin_users")
+    .update({ role: nextRole, ...(displayName ? { display_name: displayName } : {}), telegram_chat_id: chatId })
+    .eq("id", id);
   if (error) throw error;
-  await audit(req, session.user, "role_changed", true, body.device || {}, `${user.username} -> ${nextRole}`);
+  await audit(req, session.user, "user_updated", true, body.device || {}, `${user.username} (${nextRole})`);
   return { ok: true };
 }
 
@@ -616,7 +657,11 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
   const current = String(body.current_password || "");
   const password = String(body.new_password || "");
   if (password.length < 12) throw new Error("New password must contain at least 12 characters.");
-  const { data: user } = await db.from("admin_users").select("id,username,password_hash,password_salt,password_iterations").eq("id", session.user.id).single();
+  const { data: user } = await db
+    .from("admin_users")
+    .select("id,username,display_name,role,telegram_chat_id,password_hash,password_salt,password_iterations")
+    .eq("id", session.user.id)
+    .single();
   const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
   if (!valid) {
     await audit(req, session.user, "password_change", false, body.device || {}, "Current password was incorrect");
@@ -627,6 +672,20 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
   if (error) throw error;
   await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("user_id", user.id).neq("id", session.id);
   await audit(req, session.user, "password_change", true, body.device || {}, "Own password changed");
+
+  // Send immediate Telegram notification when superadmin/user changes password
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const browser = String(body.device?.browser || "unknown").slice(0, 120);
+  const platform = String(body.device?.platform || "unknown").slice(0, 60);
+  const alertText = `🔒 Security Alert: Password Changed\n\nAccount: ${user.display_name} (@${user.username})\nRole: ${user.role}\nIP: ${ip}\nDevice: ${platform} · ${browser}\nTime: ${new Date().toISOString()}\n\nAll other active sessions were revoked.`;
+
+  try {
+    await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: alertText });
+    if (user.telegram_chat_id && user.telegram_chat_id !== env("TELEGRAM_CHAT_ID")) {
+      await telegram("sendMessage", { chat_id: user.telegram_chat_id, text: alertText });
+    }
+  } catch {}
+
   return { ok: true };
 }
 
@@ -640,33 +699,93 @@ async function securityAudit() {
   return { events: data };
 }
 
-async function saveSchedule(body: any) {
+async function getScheduleHistory() {
+  const { data } = await db.from("state").select("value").eq("key", "schedule_history").maybeSingle();
+  try {
+    return JSON.parse(data?.value || "[]");
+  } catch {
+    return [];
+  }
+}
+
+async function saveSchedule(body: any, session: any) {
   const enabled = Boolean(body.enabled);
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || "")) ? String(body.time) : "09:00";
   const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6]).map(Number).filter((v: number) => v >= 0 && v <= 6);
   if (!localDays.length) throw new Error("Choose at least one day.");
+
   const [hour, minute] = time.split(":").map(Number);
-  const utcMinutes = hour *60 + minute - 330;
+  const utcMinutes = hour * 60 + minute - 330;
   const dayShift = utcMinutes < 0 ? -1 : 0;
   const normalized = (utcMinutes + 1440) % 1440;
   const utcDays = [...new Set(localDays.map((d: number) => (d + dayShift + 7) % 7))].sort().join(",");
   const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDays}` : "0 0 31 2 *";
-  const path = "/contents/.github/workflows/generate-video.yml";
-  const branch = env("GITHUB_BRANCH", "main");
-  const file: any = await githubRequest(`${path}?ref=${encodeURIComponent(branch)}`);
-  const yaml = atob(String(file.content || "").replace(/\s/g, ""));
-  const updated = yaml.replace(/- cron: ["'][^"']+["']/, `- cron: "${cron}"`);
-  if (updated === yaml) throw new Error("The generation workflow schedule block was not found.");
-  await githubRequest(path, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: `${enabled ? "Update" : "Disable"} dashboard video schedule`, content: btoa(updated), sha: file.sha, branch }),
-  });
+
+  let githubSynced = false;
+  let syncNote = "Saved in database (grant Workflows Read/Write to GITHUB_TOKEN to auto-edit YAML)";
+
+  // Attempt GitHub YAML update gracefully without crashing on 403
+  try {
+    const path = "/contents/.github/workflows/generate-video.yml";
+    const branch = env("GITHUB_BRANCH", "main");
+    const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
+    const getRes = await fetch(`${base}${path}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders() });
+    if (getRes.ok) {
+      const file: any = await getRes.json();
+      const yaml = atob(String(file.content || "").replace(/\s/g, ""));
+      const updated = yaml.replace(/- cron:\s*["'][^"']+["']/, `- cron: "${cron}"`);
+      if (updated !== yaml) {
+        const putRes = await fetch(`${base}${path}`, {
+          method: "PUT",
+          headers: { ...ghHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: `${enabled ? "Update" : "Disable"} dashboard video schedule`,
+            content: btoa(updated),
+            sha: file.sha,
+            branch,
+          }),
+        });
+        if (putRes.ok) {
+          githubSynced = true;
+          syncNote = "Synced to GitHub Actions workflow";
+        }
+      } else {
+        githubSynced = true;
+        syncNote = "Already matched GitHub workflow";
+      }
+    }
+  } catch {}
+
   const { data: row } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
-  const settings = { ...(row?.settings || {}), schedule: { enabled, time, days: localDays, timezone: "Asia/Kolkata", cron } };
+  const scheduleObj = { enabled, time, days: localDays, timezone: "Asia/Kolkata", cron, github_synced: githubSynced };
+  const settings = { ...(row?.settings || {}), schedule: scheduleObj };
   const { error } = await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
   if (error) throw error;
-  return { ok: true, schedule: settings.schedule };
+
+  // Record in schedule_history
+  const prevHistory = await getScheduleHistory();
+  const entry = {
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+    username: session.user?.username || "superadmin",
+    enabled,
+    time,
+    days: localDays,
+    github_synced: githubSynced,
+    note: syncNote,
+  };
+  await db.from("state").upsert({
+    key: "schedule_history",
+    value: JSON.stringify([entry, ...prevHistory].slice(0, 40)),
+  });
+
+  return {
+    ok: true,
+    schedule: scheduleObj,
+    message: githubSynced
+      ? "Schedule saved and synced to GitHub Actions workflow."
+      : "Schedule saved in studio settings. (Grant Contents & Workflows write permission on GitHub token to auto-update YAML cron.)",
+  };
 }
 
 function cloudinaryConfig() {
@@ -749,7 +868,7 @@ Deno.serve(async (req) => {
       return json(await listUsers());
     }
     if (action === "create_user") return json(await createUser(body, session, req));
-    if (action === "update_user_role") return json(await updateUserRole(body, session, req));
+    if (action === "update_user" || action === "update_user_role") return json(await updateUser(body, session, req));
     if (action === "delete_user") return json(await deleteUser(body, session, req));
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
@@ -759,7 +878,7 @@ Deno.serve(async (req) => {
     }
     if (action === "save_schedule") {
       requireSuperadmin(session);
-      return json(await saveSchedule(body));
+      return json(await saveSchedule(body, session));
     }
     if (action === "manual_upload_signature") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -771,8 +890,11 @@ Deno.serve(async (req) => {
     }
     if (action === "overview") return json(await overview());
     if (action === "history") {
-      const { data = [] } = await db.from("jobs").select("*").order("created_at", { ascending: false }).limit(100);
-      return json({ jobs: data });
+      const [{ data = [] }, scheduleHistory] = await Promise.all([
+        db.from("jobs").select("*").order("created_at", { ascending: false }).limit(100),
+        getScheduleHistory(),
+      ]);
+      return json({ jobs: data, schedule_history: scheduleHistory });
     }
     if (action === "analytics") return json(await analytics(body));
 
@@ -831,8 +953,19 @@ Deno.serve(async (req) => {
     }
     if (action === "save_settings") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      const cities = Array.isArray(body.settings?.cities)
+        ? body.settings.cities.map((c: any) => String(c).trim()).filter(Boolean)
+        : String(body.settings?.city || "")
+            .split(",")
+            .map((c: string) => c.trim())
+            .filter(Boolean);
+
       const clean = {
         ...body.settings,
+        cities,
+        city: cities.join(", "),
+        country: String(body.settings?.country || "IN").slice(0, 2).toUpperCase(),
+        llm_provider: body.settings?.llm_provider === "anthropic" ? "anthropic" : "gemini",
         duration: [45, 60].includes(Number(body.settings?.duration)) ? Number(body.settings.duration) : 60,
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
@@ -842,7 +975,6 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-    // LIVE Connection & Workflow Health Check
     if (action === "secrets_status") {
       let webhook = false;
       let telegramBotOk = false;
@@ -854,8 +986,14 @@ Deno.serve(async (req) => {
 
       const gh = await probeGithubAndYoutube();
       const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
-      const { data: used = [] } = await db.from("usage_events").select("provider").in("provider", ["gemini", "tavily", "youtube"]).limit(50);
+      const { data: used = [] } = await db
+        .from("usage_events")
+        .select("provider")
+        .in("provider", ["gemini", "anthropic", "claude", "tavily", "youtube"])
+        .limit(80);
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
+      const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
+      const activeLlm = setting?.settings?.llm_provider || "gemini";
 
       const usedProviders = new Set(used.map((x: any) => x.provider));
       const c = cloudinaryConfig();
@@ -865,52 +1003,50 @@ Deno.serve(async (req) => {
         (gh.secretNames.has("YOUTUBE_TOKEN_JSON") || gh.secretNames.has("YOUTUBE_REFRESH_TOKEN")) &&
         (gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON") || gh.secretNames.has("YOUTUBE_CLIENT_JSON"));
 
-      // Verified via secret list OR GitHub Actions "Validate upload secrets" step OR completed YouTube upload
-      const youtubeSecretsVerified =
-        hasYoutubeSecretNames || gh.uploadSecretsStepPassed || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
+      const youtubeOk = hasYoutubeSecretNames || gh.uploadSecretsStepPassed || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
+      const anthropicOk =
+        gh.secretNames.has("ANTHROPIC_API_KEY") ||
+        Boolean(env("ANTHROPIC_API_KEY")) ||
+        usedProviders.has("anthropic") ||
+        usedProviders.has("claude");
 
-      const secrets = {
+      const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
         github: gh.repoLive,
         telegram: telegramBotOk && Boolean(env("TELEGRAM_CHAT_ID")),
         cloudinary: cloudinaryLive,
         database: true,
         gemini: gh.secretNames.has("GEMINI_API_KEY") || usedProviders.has("gemini"),
+        ...(activeLlm === "anthropic" || anthropicOk ? { anthropic: anthropicOk } : {}),
         tavily: gh.secretNames.has("TAVILY_API_KEY") || usedProviders.has("tavily"),
-        youtube: youtubeSecretsVerified,
+        youtube: youtubeOk,
         approval_webhook: webhook,
       };
 
-      const locations = {
+      const locations: Record<string, string> = {
         login_credentials: "Supabase database",
-        github: "GitHub API live probe",
-        telegram: "Telegram Bot API live",
+        github: "GitHub API",
+        telegram: "Telegram Bot API",
         cloudinary: "Supabase & GitHub Actions",
-        database: "Supabase live query",
+        database: "Supabase database",
         gemini: "GitHub Actions",
+        anthropic: "GitHub Actions",
         tavily: "GitHub Actions",
         youtube: "GitHub Actions",
         approval_webhook: "Telegram → Supabase",
       };
 
-      const details: Record<string, { label?: string; note?: string; warning?: boolean }> = {};
-      if (youtubeSecretsVerified && gh.latestUploadConclusion === "failure" && gh.failedStepName) {
-        details.youtube = {
-          label: "Secrets OK · Runner failed",
-          warning: true,
-          note: `Secrets passed validation, but workflow failed at "${gh.failedStepName}". Fix Python dependencies (e.g. apscheduler) in upload-approved.yml.`,
+      const details: Record<string, { label?: string; note?: string }> = {};
+      if (!anthropicOk && activeLlm === "anthropic") {
+        details.anthropic = {
+          label: "Needs API key",
+          note: "Add ANTHROPIC_API_KEY to GitHub Actions secrets before generating with Claude.",
         };
-      } else if (youtubeSecretsVerified) {
-        details.youtube = {
-          label: "Ready",
-          note: gh.uploadSecretsStepPassed ? "Confirmed via GitHub Actions secret validation." : "Credentials verified.",
-        };
-      } else {
+      }
+      if (!youtubeOk) {
         details.youtube = {
           label: "Needs setup",
-          note: gh.secretsReadable
-            ? "Add YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON in GitHub Actions secrets."
-            : "Trigger one upload test or grant Secrets: Read to GITHUB_TOKEN.",
+          note: "Add YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON in GitHub Actions secrets.",
         };
       }
 
