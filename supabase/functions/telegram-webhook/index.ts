@@ -28,11 +28,13 @@ Deno.serve(async(req)=>{
     if(!job) { await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Video not found."}); return response(); }
     if(action==="reject"&&job.status==="awaiting_approval") { await db.from("jobs").update({status:"rejected",error:null}).eq("id",jobId).eq("status","awaiting_approval"); await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Rejected. Nothing was uploaded."}); return response(); }
     if(action!=="approve") { await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"This request was already handled."}); return response(); }
+    if(job.status!=="awaiting_approval") { await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"This video was already handled."}); return response(); }
     if(new Date(job.expires_at)<=new Date()) { await db.from("jobs").update({status:"expired"}).eq("id",jobId).eq("status","awaiting_approval"); await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Approval expired. Resend it from History."}); return response(); }
+    await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Approval received. Starting the YouTube upload…"});
     const {data:claimed}=await db.from("jobs").update({status:"approved",error:null}).eq("id",jobId).eq("status","awaiting_approval").select("id");
-    if(!claimed?.length) { await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"This video is already being handled."}); return response(); }
-    try { await dispatchUpload(jobId); await db.from("state").upsert([{key:"generation_status",value:"approved"},{key:"generation_stage",value:"approved in Telegram; YouTube upload queued"},{key:"current_job_id",value:jobId}]); await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Approved. YouTube upload is starting now."}); }
-    catch(error) { await db.from("jobs").update({status:"awaiting_approval",error:"Upload dispatch failed; please approve again."}).eq("id",jobId).eq("status","approved"); await telegram("answerCallbackQuery",{callback_query_id:cb.id,text:"Could not start upload. Please try again.",show_alert:true}); throw error; }
+    if(!claimed?.length) return response();
+    try { await dispatchUpload(jobId); await db.from("state").upsert([{key:"generation_status",value:"approved"},{key:"generation_stage",value:"approved in Telegram; YouTube upload queued"},{key:"current_job_id",value:jobId}]); await telegram("sendMessage",{chat_id:allowed,text:`Approved: ${job.title}\n\nThe YouTube upload job has started. You can close Telegram and follow progress in the dashboard.`}); }
+    catch(error) { await db.from("jobs").update({status:"awaiting_approval",error:"Upload dispatch failed; please approve again."}).eq("id",jobId).eq("status","approved"); await telegram("sendMessage",{chat_id:allowed,text:`Could not start the YouTube upload for ${job.title}. Please use Resend approval in the dashboard and try again.`}); throw error; }
     return response();
   } catch(error) { console.error(error instanceof Error?error.name:"WebhookError"); return response(500); }
 });
