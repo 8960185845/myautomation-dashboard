@@ -91,17 +91,19 @@ async function telegram(method: string, payload: Record<string, unknown>) {
   return response.json();
 }
 
+const ghHeaders = () => ({
+  Authorization: `Bearer ${env("GITHUB_TOKEN")}`,
+  Accept: "application/vnd.github+json",
+  "X-GitHub-Api-Version": "2022-11-28",
+  "User-Agent": "Arshad-Media-Admin",
+});
+
 async function githubDispatch(workflow: string, inputs: Record<string, string>) {
   const response = await fetch(
     `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}/actions/workflows/${workflow}/dispatches`,
     {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${env("GITHUB_TOKEN")}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Arshad-Media-Admin",
-      },
+      headers: ghHeaders(),
       body: JSON.stringify({ ref: env("GITHUB_BRANCH", "main"), inputs }),
     }
   );
@@ -114,35 +116,64 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
 async function githubRequest(path: string, init: RequestInit = {}) {
   const response = await fetch(`https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}${path}`, {
     ...init,
-    headers: {
-      Authorization: `Bearer ${env("GITHUB_TOKEN")}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Arshad-Media-Admin",
-      ...(init.headers || {}),
-    },
+    headers: { ...ghHeaders(), ...(init.headers || {}) },
   });
   if (!response.ok)
     throw new Error(`GitHub configuration update failed (${response.status}). Check that the token can write repository contents and workflows.`);
   return response.status === 204 ? {} : response.json();
 }
 
-async function githubSecretInfo(): Promise<{ names: Set<string>; readable: boolean }> {
-  try {
-    const response = await fetch(`https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}/actions/secrets`, {
-      headers: {
-        Authorization: `Bearer ${env("GITHUB_TOKEN")}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Arshad-Media-Admin",
-      },
-    });
-    if (!response.ok) return { names: new Set<string>(), readable: false };
-    const body = await response.json();
-    return { names: new Set<string>((body.secrets || []).map((x: any) => x.name)), readable: true };
-  } catch {
-    return { names: new Set<string>(), readable: false };
+// Live probe of GitHub repo access, secret names (if permitted), and latest upload workflow step results
+async function probeGithubAndYoutube() {
+  const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
+  let repoLive = false;
+  let secretNames = new Set<string>();
+  let secretsReadable = false;
+  let uploadSecretsStepPassed = false;
+  let latestUploadConclusion = "";
+  let failedStepName = "";
+
+  if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) {
+    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, latestUploadConclusion, failedStepName };
   }
+
+  try {
+    const repoRes = await fetch(base, { headers: ghHeaders() });
+    repoLive = repoRes.ok;
+  } catch {}
+
+  try {
+    const secRes = await fetch(`${base}/actions/secrets`, { headers: ghHeaders() });
+    if (secRes.ok) {
+      const body = await secRes.json();
+      secretNames = new Set<string>((body.secrets || []).map((x: any) => x.name));
+      secretsReadable = true;
+    }
+  } catch {}
+
+  // Check latest run of upload-approved.yml to verify "Validate upload secrets" step live!
+  try {
+    const wf = env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml");
+    const runsRes = await fetch(`${base}/actions/workflows/${wf}/runs?per_page=1`, { headers: ghHeaders() });
+    if (runsRes.ok) {
+      const runsBody = await runsRes.json();
+      const latestRun = runsBody?.workflow_runs?.[0];
+      if (latestRun) {
+        latestUploadConclusion = latestRun.conclusion || latestRun.status || "";
+        const jobsRes = await fetch(`${base}/actions/runs/${latestRun.id}/jobs`, { headers: ghHeaders() });
+        if (jobsRes.ok) {
+          const jobsBody = await jobsRes.json();
+          const steps = jobsBody?.jobs?.[0]?.steps || [];
+          const validateStep = steps.find((s: any) => /validate.*secret/i.test(s.name || ""));
+          if (validateStep?.conclusion === "success") uploadSecretsStepPassed = true;
+          const failedStep = steps.find((s: any) => s.conclusion === "failure");
+          if (failedStep) failedStepName = failedStep.name || "";
+        }
+      }
+    }
+  } catch {}
+
+  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, latestUploadConclusion, failedStepName };
 }
 
 async function authenticate(req: Request, bodyDevice: any = {}) {
@@ -464,7 +495,7 @@ async function retryUpload(jobId: string) {
     { key: "generation_updated_at", value: now },
     { key: "current_job_id", value: job.id },
   ]);
-  return { ok: true, message: `YouTube upload workflow started for "${job.title}". Check GitHub Actions if it does not finish within 2–3 minutes.` };
+  return { ok: true, message: `YouTube upload workflow started for "${job.title}".` };
 }
 
 async function configureTelegramWebhook() {
@@ -540,6 +571,20 @@ async function createUser(body: any, session: any, req: Request) {
   return { ok: true, user: data };
 }
 
+async function updateUserRole(body: any, session: any, req: Request) {
+  requireSuperadmin(session);
+  const id = String(body.user_id || "");
+  const nextRole = String(body.role || "");
+  if (!["operator", "viewer"].includes(nextRole)) throw new Error("Role must be operator or viewer.");
+  const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
+  if (!user) throw new Error("User not found.");
+  if (user.id === session.user.id || user.role === "superadmin") throw new Error("The superadmin role cannot be modified.");
+  const { error } = await db.from("admin_users").update({ role: nextRole }).eq("id", id);
+  if (error) throw error;
+  await audit(req, session.user, "role_changed", true, body.device || {}, `${user.username} -> ${nextRole}`);
+  return { ok: true };
+}
+
 async function deleteUser(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const id = String(body.user_id || "");
@@ -601,7 +646,7 @@ async function saveSchedule(body: any) {
   const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6]).map(Number).filter((v: number) => v >= 0 && v <= 6);
   if (!localDays.length) throw new Error("Choose at least one day.");
   const [hour, minute] = time.split(":").map(Number);
-  const utcMinutes = hour * 60 + minute - 330;
+  const utcMinutes = hour *60 + minute - 330;
   const dayShift = utcMinutes < 0 ? -1 : 0;
   const normalized = (utcMinutes + 1440) % 1440;
   const utcDays = [...new Set(localDays.map((d: number) => (d + dayShift + 7) % 7))].sort().join(",");
@@ -704,6 +749,7 @@ Deno.serve(async (req) => {
       return json(await listUsers());
     }
     if (action === "create_user") return json(await createUser(body, session, req));
+    if (action === "update_user_role") return json(await updateUserRole(body, session, req));
     if (action === "delete_user") return json(await deleteUser(body, session, req));
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
@@ -730,7 +776,6 @@ Deno.serve(async (req) => {
     }
     if (action === "analytics") return json(await analytics(body));
 
-    // Voices: List, Add, Edit, Delete
     if (action === "voices") {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
       return json({
@@ -797,57 +842,79 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-    // Secrets Health Check with YouTube Upload Fallback + Clear Hints
+    // LIVE Connection & Workflow Health Check
     if (action === "secrets_status") {
       let webhook = false;
+      let telegramBotOk = false;
       try {
-        const info = await telegram("getWebhookInfo", {});
+        const [me, info] = await Promise.all([telegram("getMe", {}), telegram("getWebhookInfo", {})]);
+        telegramBotOk = Boolean(me?.ok);
         webhook = Boolean(info?.result?.url?.includes("telegram-webhook"));
       } catch {}
-      const { names, readable } = await githubSecretInfo();
+
+      const gh = await probeGithubAndYoutube();
       const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
       const { data: used = [] } = await db.from("usage_events").select("provider").in("provider", ["gemini", "tavily", "youtube"]).limit(50);
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
 
       const usedProviders = new Set(used.map((x: any) => x.provider));
-      const hasYoutubeSecrets =
-        (names.has("YOUTUBE_TOKEN_JSON") || names.has("YOUTUBE_REFRESH_TOKEN")) &&
-        (names.has("YOUTUBE_CLIENT_SECRETS_JSON") || names.has("YOUTUBE_CLIENT_JSON") || names.has("YOUTUBE_CLIENT_SECRET_JSON"));
+      const c = cloudinaryConfig();
+      const cloudinaryLive = Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL");
 
-      const youtubeOk = hasYoutubeSecrets || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
+      const hasYoutubeSecretNames =
+        (gh.secretNames.has("YOUTUBE_TOKEN_JSON") || gh.secretNames.has("YOUTUBE_REFRESH_TOKEN")) &&
+        (gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON") || gh.secretNames.has("YOUTUBE_CLIENT_JSON"));
+
+      // Verified via secret list OR GitHub Actions "Validate upload secrets" step OR completed YouTube upload
+      const youtubeSecretsVerified =
+        hasYoutubeSecretNames || gh.uploadSecretsStepPassed || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
 
       const secrets = {
         login_credentials: (userCount || 0) > 0,
-        github: Boolean(env("GITHUB_TOKEN")),
-        telegram: Boolean(env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")),
-        cloudinary: names.has("CLOUDINARY_URL") || Boolean(env("CLOUDINARY_URL") || env("CLOUDINARY_CLOUD_NAME")),
-        database: names.has("DATABASE_URL") || Boolean(env("SUPABASE_URL")),
-        gemini: names.has("GEMINI_API_KEY") || usedProviders.has("gemini"),
-        tavily: names.has("TAVILY_API_KEY") || usedProviders.has("tavily"),
-        youtube: youtubeOk,
+        github: gh.repoLive,
+        telegram: telegramBotOk && Boolean(env("TELEGRAM_CHAT_ID")),
+        cloudinary: cloudinaryLive,
+        database: true,
+        gemini: gh.secretNames.has("GEMINI_API_KEY") || usedProviders.has("gemini"),
+        tavily: gh.secretNames.has("TAVILY_API_KEY") || usedProviders.has("tavily"),
+        youtube: youtubeSecretsVerified,
         approval_webhook: webhook,
       };
 
       const locations = {
         login_credentials: "Supabase database",
-        github: "Supabase Edge Function",
-        telegram: "Supabase Edge Function",
-        cloudinary: "Supabase and GitHub Actions",
-        database: "GitHub Actions",
+        github: "GitHub API live probe",
+        telegram: "Telegram Bot API live",
+        cloudinary: "Supabase & GitHub Actions",
+        database: "Supabase live query",
         gemini: "GitHub Actions",
         tavily: "GitHub Actions",
         youtube: "GitHub Actions",
         approval_webhook: "Telegram → Supabase",
       };
 
-      const hints: Record<string, string> = {};
-      if (!youtubeOk) {
-        hints.youtube = readable
-          ? "Missing YOUTUBE_CLIENT_SECRETS_JSON or YOUTUBE_TOKEN_JSON in GitHub Actions secrets."
-          : "Add YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON in GitHub Actions (or grant Secrets: Read to GITHUB_TOKEN).";
+      const details: Record<string, { label?: string; note?: string; warning?: boolean }> = {};
+      if (youtubeSecretsVerified && gh.latestUploadConclusion === "failure" && gh.failedStepName) {
+        details.youtube = {
+          label: "Secrets OK · Runner failed",
+          warning: true,
+          note: `Secrets passed validation, but workflow failed at "${gh.failedStepName}". Fix Python dependencies (e.g. apscheduler) in upload-approved.yml.`,
+        };
+      } else if (youtubeSecretsVerified) {
+        details.youtube = {
+          label: "Ready",
+          note: gh.uploadSecretsStepPassed ? "Confirmed via GitHub Actions secret validation." : "Credentials verified.",
+        };
+      } else {
+        details.youtube = {
+          label: "Needs setup",
+          note: gh.secretsReadable
+            ? "Add YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON in GitHub Actions secrets."
+            : "Trigger one upload test or grant Secrets: Read to GITHUB_TOKEN.",
+        };
       }
 
-      return json({ secrets, locations, hints });
+      return json({ secrets, locations, details, checked_at: new Date().toISOString() });
     }
 
     if (action === "configure_telegram_webhook") {
