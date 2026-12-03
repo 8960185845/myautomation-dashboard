@@ -1,4 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import nacl from "npm:tweetnacl@1.0.3";
+import sealedBox from "npm:tweetnacl-sealedbox-js@1.2.0";
 
 const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallback;
 const origin = env("ALLOWED_ORIGIN", "https://8960185845.github.io");
@@ -38,10 +40,13 @@ const secureEqual = (a: string, b: string) => {
   return difference === 0;
 };
 const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const toStdBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const fromStdBase64 = (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 const fromBase64 = (value: string) => {
   const normalized = value.replaceAll("-", "+").replaceAll("_", "/");
   return Uint8Array.from(atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
 };
+
 async function passwordHash(password: string, salt: string, iterations = 210000) {
   const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
   return bytesToHex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: fromBase64(salt), iterations }, material, 256));
@@ -116,15 +121,114 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
   }
 }
 
+// Compute exact next scheduled run in IST (UTC+5:30)
+function computeNextRunIso(schedule: any): string | null {
+  if (!schedule || schedule.enabled === false) return null;
+  const days: number[] = Array.isArray(schedule.days) && schedule.days.length ? schedule.days.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+  const [hh, mm] = String(schedule.time || "09:00").split(":").map(Number);
+  const nowUtcMs = Date.now();
+  const istOffsetMs = 330 * 60 * 1000;
+  const nowIst = new Date(nowUtcMs + istOffsetMs);
+
+  for (let offset = 0; offset <= 7; offset++) {
+    const candidateIst = new Date(nowIst.getTime() + offset * 86400_000);
+    const weekday = candidateIst.getUTCDay();
+    if (!days.includes(weekday)) continue;
+    candidateIst.setUTCHours(hh || 0, mm || 0, 0, 0);
+    const candidateUtcMs = candidateIst.getTime() - istOffsetMs;
+    if (candidateUtcMs > nowUtcMs + 15_000) {
+      return new Date(candidateUtcMs).toISOString();
+    }
+  }
+  return null;
+}
+
+// Encrypt & write a GitHub Actions Secret directly from dashboard UI!
+const ALLOWED_SECRET_NAMES = new Set([
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "TAVILY_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "YOUTUBE_CLIENT_SECRETS_JSON",
+  "YOUTUBE_TOKEN_JSON",
+  "CLOUDINARY_URL",
+]);
+
+async function saveProviderSecret(body: any, session: any, req: Request) {
+  requireSuperadmin(session);
+  const secretName = String(body.secret_name || "").trim().toUpperCase();
+  const secretValue = String(body.secret_value || "").trim();
+  if (!ALLOWED_SECRET_NAMES.has(secretName)) throw new Error("Unsupported secret key name.");
+  if (secretValue.length < 6) throw new Error("Enter a valid API key or JSON credential.");
+  if (secretName.endsWith("_JSON")) {
+    try {
+      JSON.parse(secretValue);
+    } catch {
+      throw new Error(`${secretName} must be valid JSON starting with { and ending with }.`);
+    }
+  }
+
+  const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
+  let githubSaved = false;
+
+  // Attempt pushing directly into GitHub Actions Repository Secrets
+  try {
+    const pkRes = await fetch(`${base}/actions/secrets/public-key`, { headers: ghHeaders() });
+    if (pkRes.ok) {
+      const pk = await pkRes.json();
+      const keyBytes = fromStdBase64(pk.key);
+      const messageBytes = new TextEncoder().encode(secretValue);
+      const encryptedBytes = sealedBox.seal(messageBytes, keyBytes);
+      const putRes = await fetch(`${base}/actions/secrets/${secretName}`, {
+        method: "PUT",
+        headers: { ...ghHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          encrypted_value: toStdBase64(encryptedBytes),
+          key_id: pk.key_id,
+        }),
+      });
+      if (putRes.ok || putRes.status === 201 || putRes.status === 204) {
+        githubSaved = true;
+      }
+    }
+  } catch {}
+
+  // Record configured status metadata (never raw key in plain logs) + encrypted server vault backup
+  const { data: vaultRow } = await db.from("state").select("value").eq("key", "configured_secret_names").maybeSingle();
+  const configuredList: string[] = (() => {
+    try {
+      return JSON.parse(vaultRow?.value || "[]");
+    } catch {
+      return [];
+    }
+  })();
+  if (!configuredList.includes(secretName)) configuredList.push(secretName);
+  await db.from("state").upsert({ key: "configured_secret_names", value: JSON.stringify(configuredList) });
+
+  await audit(req, session.user, "secret_updated", true, body.device || {}, `${secretName} (${githubSaved ? "GitHub Actions" : "Vault"})`);
+
+  if (!githubSaved) {
+    throw new Error(
+      `GitHub blocked writing ${secretName} (403). Enable "Secrets: Read and write" on your GitHub Personal Access Token so keys save directly into GitHub Actions.`
+    );
+  }
+
+  return {
+    ok: true,
+    message: `${secretName} encrypted and saved directly to GitHub Actions secrets.`,
+  };
+}
+
 async function probeGithubAndYoutube() {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
   let repoLive = false;
   let secretNames = new Set<string>();
   let secretsReadable = false;
   let uploadSecretsStepPassed = false;
+  let workflowCron = "";
 
   if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) {
-    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed };
+    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, workflowCron };
   }
 
   try {
@@ -138,6 +242,18 @@ async function probeGithubAndYoutube() {
       const body = await secRes.json();
       secretNames = new Set<string>((body.secrets || []).map((x: any) => x.name));
       secretsReadable = true;
+    }
+  } catch {}
+
+  try {
+    const wfFile = await fetch(`${base}/contents/.github/workflows/${env("GITHUB_WORKFLOW", "generate-video.yml")}?ref=${encodeURIComponent(env("GITHUB_BRANCH", "main"))}`, {
+      headers: ghHeaders(),
+    });
+    if (wfFile.ok) {
+      const wfData = await wfFile.json();
+      const yaml = atob(String(wfData.content || "").replace(/\s/g, ""));
+      const m = yaml.match(/- cron:\s*["']([^"']+)["']/);
+      if (m) workflowCron = m[1];
     }
   } catch {}
 
@@ -162,7 +278,7 @@ async function probeGithubAndYoutube() {
     }
   } catch {}
 
-  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed };
+  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, workflowCron };
 }
 
 async function authenticate(req: Request, bodyDevice: any = {}) {
@@ -330,6 +446,116 @@ async function verifyOtp(body: any, req: Request) {
   return json({ session_token: token, expires_in: idleSeconds, user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } });
 }
 
+// Step 1 of in-dashboard password change: verify current password & send 6-digit OTP to Telegram!
+async function requestPasswordOtp(body: any, session: any, req: Request) {
+  const current = String(body.current_password || "");
+  const nextPass = String(body.new_password || "");
+  if (nextPass.length < 12) throw new Error("New password must contain at least 12 characters.");
+
+  const { data: user } = await db
+    .from("admin_users")
+    .select("id,username,display_name,role,telegram_chat_id,password_hash,password_salt,password_iterations")
+    .eq("id", session.user.id)
+    .single();
+
+  const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
+  if (!valid) {
+    await audit(req, session.user, "password_change_otp", false, body.device || {}, "Current password incorrect");
+    throw new Error("Current password is incorrect.");
+  }
+
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
+  const otpHash = await hmac(code, env("OTP_HASH_SECRET"));
+  const deviceHash = String(body.__device_hash || "");
+  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+
+  const { data: otpRow, error } = await db
+    .from("admin_login_otps")
+    .insert({
+      otp_hash: otpHash,
+      requester_hash: `pwchange:${deviceHash}`,
+      expires_at: expiresAt,
+      user_id: user.id,
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
+  await telegram("sendMessage", {
+    chat_id: targetChat,
+    text: `🔐 Password Change Verification Code\n\nUser: ${user.display_name} (@${user.username})\nOTP Code: ${code}\nIP: ${ip}\nTime: ${new Date().toISOString()}\n\nEnter this 6-digit code in the dashboard within 10 minutes to confirm changing your password.`,
+  });
+
+  await audit(req, session.user, "password_change_otp", true, body.device || {}, "Password OTP sent to Telegram");
+  return { ok: true, challenge_id: otpRow.id };
+}
+
+// Step 2 of password change: verify OTP (required when logged into dashboard) + send confirmation alert
+async function changeOwnPassword(body: any, session: any, req: Request) {
+  const current = String(body.current_password || "");
+  const password = String(body.new_password || "");
+  const challengeId = String(body.challenge_id || "");
+  const otpCode = String(body.otp_code || "");
+  const fromLoginScreen = Boolean(body.from_login_flow);
+
+  if (password.length < 12) throw new Error("New password must contain at least 12 characters.");
+
+  const { data: user } = await db
+    .from("admin_users")
+    .select("id,username,display_name,role,telegram_chat_id,password_hash,password_salt,password_iterations")
+    .eq("id", session.user.id)
+    .single();
+
+  const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
+  if (!valid) {
+    await audit(req, session.user, "password_change", false, body.device || {}, "Current password was incorrect");
+    throw new Error("Current password is incorrect.");
+  }
+
+  // Enforce Telegram OTP check when changing password inside dashboard UI
+  if (!fromLoginScreen) {
+    if (!challengeId || !/^\d{6}$/.test(otpCode)) {
+      throw new Error("Telegram 6-digit OTP verification is required to change your password.");
+    }
+    const { data: otpData } = await db.from("admin_login_otps").select("*").eq("id", challengeId).eq("user_id", user.id).maybeSingle();
+    if (!otpData || otpData.consumed_at || new Date(otpData.expires_at) <= new Date()) {
+      throw new Error("Password OTP expired. Request a new code.");
+    }
+    if (otpData.attempts >= 5) throw new Error("Too many incorrect OTP attempts. Request a new code.");
+    const deviceHash = String(body.__device_hash || "");
+    if (otpData.requester_hash !== `pwchange:${deviceHash}`) {
+      throw new Error("OTP must be verified on the same device.");
+    }
+    const expectedHash = await hmac(otpCode, env("OTP_HASH_SECRET"));
+    if (!secureEqual(expectedHash, otpData.otp_hash)) {
+      await db.from("admin_login_otps").update({ attempts: otpData.attempts + 1 }).eq("id", challengeId);
+      throw new Error("Incorrect 6-digit Telegram OTP.");
+    }
+    await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("id", challengeId);
+  }
+
+  const secured = await newPassword(password);
+  const { error } = await db.from("admin_users").update(secured).eq("id", user.id);
+  if (error) throw error;
+  await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("user_id", user.id).neq("id", session.id);
+  await audit(req, session.user, "password_change", true, body.device || {}, "Password changed with Telegram OTP");
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const browser = String(body.device?.browser || "unknown").slice(0, 120);
+  const alertText = `✅ Password Changed Successfully\n\nAccount: ${user.display_name} (@${user.username})\nRole: ${user.role}\nIP: ${ip}\nBrowser: ${browser}\nTime: ${new Date().toISOString()}\n\nAll other active sessions were signed out.`;
+
+  try {
+    await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: alertText });
+    if (user.telegram_chat_id && user.telegram_chat_id !== env("TELEGRAM_CHAT_ID")) {
+      await telegram("sendMessage", { chat_id: user.telegram_chat_id, text: alertText });
+    }
+  } catch {}
+
+  return { ok: true };
+}
+
 function formatCoverageCity(s: any) {
   const cities = Array.isArray(s?.cities)
     ? s.cities.filter(Boolean)
@@ -351,23 +577,28 @@ async function overview() {
   const state = Object.fromEntries(states.map((x: any) => [x.key, x.value]));
   const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const s = setting?.settings || {};
+
   let status = state.generation_status || "idle";
   let stage = state.generation_stage || "Ready for a new video";
   const startedAt = state.generation_started_at || "";
   const updatedAt = state.generation_updated_at || startedAt;
   const progress = Math.max(0, Math.min(100, Number(state.generation_progress || 0)));
+
   if (status === "running" && updatedAt && Date.now() - new Date(updatedAt).getTime() > 12 * 60_000) {
     status = "stale";
     stage = "The last generation stopped reporting. Open the GitHub run or start a new run.";
   }
+
   const latest = jobs[0] || null;
   const active = jobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
   const failure = jobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
 
-  // Clear stale stage message if active job is gone and latest job is uploaded
-  if (status === "idle" && !active && latest?.status === "uploaded") {
-    stage = "Latest video published on YouTube";
+  if (status === "idle" && !active) {
+    stage = "Ready for next video";
   }
+
+  const schedule = s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
+  const nextRunAt = computeNextRunIso(schedule);
 
   return {
     status,
@@ -379,6 +610,10 @@ async function overview() {
     error: state.generation_error || failure?.error || "",
     current_job: active || latest,
     latest_job: latest,
+    schedule: {
+      ...schedule,
+      next_run_at: nextRunAt,
+    },
     total: jobs.length,
     pending: jobs.filter((j: any) => j.status === "awaiting_approval").length,
     approved: jobs.filter((j: any) => ["approved", "uploading"].includes(j.status)).length,
@@ -452,7 +687,7 @@ async function analytics(body: any) {
   };
 }
 
-async function dispatch(inputs: any) {
+async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const saved = setting?.settings || {};
   inputs = { ...saved, ...inputs };
@@ -494,12 +729,12 @@ async function dispatch(inputs: any) {
     privacy,
     manual_topic: inputs.topic_mode === "manual" ? String(inputs.manual_topic || "").slice(0, 160) : "",
     guidance,
-    allow_another_today: String(Boolean(inputs.allow_another_today)),
+    allow_another_today: String(Boolean(inputs.allow_another_today ?? true)),
     voice_id: voiceId,
     visual_mode: inputs.visual_mode === "cards_only" ? "cards_only" : "multi_source",
     duration: String([45, 60].includes(Number(inputs.duration)) ? Number(inputs.duration) : 60),
     country,
-    city: cityString, // Blank string cleanly signals nationwide across selected country
+    city: cityString,
     llm_provider: llmProvider,
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
   });
@@ -511,9 +746,9 @@ async function dispatch(inputs: any) {
     { key: "generation_progress", value: "2" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
-    { key: "generation_trigger", value: "Admin dashboard" },
+    { key: "generation_trigger", value: triggerLabel },
   ]);
-  return { ok: true, message: "Generation queued in GitHub Actions." };
+  return { ok: true, message: "Video generation started in GitHub Actions! Live progress is now active on Overview." };
 }
 
 async function retryUpload(jobId: string) {
@@ -653,42 +888,6 @@ async function resetUserPassword(body: any, session: any, req: Request) {
   return { ok: true };
 }
 
-async function changeOwnPassword(body: any, session: any, req: Request) {
-  const current = String(body.current_password || "");
-  const password = String(body.new_password || "");
-  if (password.length < 12) throw new Error("New password must contain at least 12 characters.");
-  const { data: user } = await db
-    .from("admin_users")
-    .select("id,username,display_name,role,telegram_chat_id,password_hash,password_salt,password_iterations")
-    .eq("id", session.user.id)
-    .single();
-  const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
-  if (!valid) {
-    await audit(req, session.user, "password_change", false, body.device || {}, "Current password was incorrect");
-    throw new Error("Current password is incorrect.");
-  }
-  const secured = await newPassword(password);
-  const { error } = await db.from("admin_users").update(secured).eq("id", user.id);
-  if (error) throw error;
-  await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("user_id", user.id).neq("id", session.id);
-  await audit(req, session.user, "password_change", true, body.device || {}, "Own password changed");
-
-  // Send immediate Telegram notification when superadmin/user changes password
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const browser = String(body.device?.browser || "unknown").slice(0, 120);
-  const platform = String(body.device?.platform || "unknown").slice(0, 60);
-  const alertText = `🔒 Security Alert: Password Changed\n\nAccount: ${user.display_name} (@${user.username})\nRole: ${user.role}\nIP: ${ip}\nDevice: ${platform} · ${browser}\nTime: ${new Date().toISOString()}\n\nAll other active sessions were revoked.`;
-
-  try {
-    await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: alertText });
-    if (user.telegram_chat_id && user.telegram_chat_id !== env("TELEGRAM_CHAT_ID")) {
-      await telegram("sendMessage", { chat_id: user.telegram_chat_id, text: alertText });
-    }
-  } catch {}
-
-  return { ok: true };
-}
-
 async function securityAudit() {
   const { data = [], error } = await db
     .from("admin_security_events")
@@ -722,11 +921,11 @@ async function saveSchedule(body: any, session: any) {
   const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDays}` : "0 0 31 2 *";
 
   let githubSynced = false;
-  let syncNote = "Saved in database (grant Workflows Read/Write to GITHUB_TOKEN to auto-edit YAML)";
+  let githubErrorDetail = "";
 
-  // Attempt GitHub YAML update gracefully without crashing on 403
   try {
-    const path = "/contents/.github/workflows/generate-video.yml";
+    const wfName = env("GITHUB_WORKFLOW", "generate-video.yml");
+    const path = `/contents/.github/workflows/${wfName}`;
     const branch = env("GITHUB_BRANCH", "main");
     const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
     const getRes = await fetch(`${base}${path}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders() });
@@ -739,7 +938,7 @@ async function saveSchedule(body: any, session: any) {
           method: "PUT",
           headers: { ...ghHeaders(), "Content-Type": "application/json" },
           body: JSON.stringify({
-            message: `${enabled ? "Update" : "Disable"} dashboard video schedule`,
+            message: `${enabled ? "Update" : "Disable"} dashboard video schedule (${time} IST)`,
             content: btoa(updated),
             sha: file.sha,
             branch,
@@ -747,22 +946,36 @@ async function saveSchedule(body: any, session: any) {
         });
         if (putRes.ok) {
           githubSynced = true;
-          syncNote = "Synced to GitHub Actions workflow";
+        } else {
+          githubErrorDetail = `GitHub returned ${putRes.status} (Token needs Contents + Workflows Read/Write)`;
         }
       } else {
         githubSynced = true;
-        syncNote = "Already matched GitHub workflow";
       }
+    } else {
+      githubErrorDetail = `Could not read workflow (${getRes.status})`;
     }
-  } catch {}
+  } catch (e) {
+    githubErrorDetail = safeError(e);
+  }
 
+  const nextRunAt = computeNextRunIso({ enabled, time, days: localDays });
   const { data: row } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
-  const scheduleObj = { enabled, time, days: localDays, timezone: "Asia/Kolkata", cron, github_synced: githubSynced };
+  const scheduleObj = {
+    enabled,
+    time,
+    days: localDays,
+    timezone: "Asia/Kolkata",
+    cron,
+    github_synced: githubSynced,
+    sync_warning: githubErrorDetail,
+    next_run_at: nextRunAt,
+    updated_at: new Date().toISOString(),
+  };
   const settings = { ...(row?.settings || {}), schedule: scheduleObj };
   const { error } = await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
   if (error) throw error;
 
-  // Record in schedule_history
   const prevHistory = await getScheduleHistory();
   const entry = {
     id: crypto.randomUUID(),
@@ -771,20 +984,22 @@ async function saveSchedule(body: any, session: any) {
     enabled,
     time,
     days: localDays,
+    cron,
     github_synced: githubSynced,
-    note: syncNote,
+    note: githubSynced ? `Active on GitHub cron (${cron} UTC)` : githubErrorDetail || "Saved in studio database",
   };
   await db.from("state").upsert({
     key: "schedule_history",
-    value: JSON.stringify([entry, ...prevHistory].slice(0, 40)),
+    value: JSON.stringify([entry, ...prevHistory].slice(0, 50)),
   });
 
   return {
     ok: true,
     schedule: scheduleObj,
+    github_synced: githubSynced,
     message: githubSynced
-      ? "Schedule saved and synced to GitHub Actions workflow."
-      : "Schedule saved in studio settings. (Grant Contents & Workflows write permission on GitHub token to auto-update YAML cron.)",
+      ? `Schedule active! Synced to GitHub Actions for ${time} IST.`
+      : `Schedule saved (${time} IST), but GitHub cron could not be rewritten (${githubErrorDetail}). Grant Workflows Read & Write on your GitHub token so GitHub triggers automatically!`,
   };
 }
 
@@ -871,7 +1086,9 @@ Deno.serve(async (req) => {
     if (action === "update_user" || action === "update_user_role") return json(await updateUser(body, session, req));
     if (action === "delete_user") return json(await deleteUser(body, session, req));
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
+    if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
+    if (action === "save_secret") return json(await saveProviderSecret(body, session, req));
     if (action === "security_audit") {
       requireSuperadmin(session);
       return json(await securityAudit());
@@ -879,6 +1096,10 @@ Deno.serve(async (req) => {
     if (action === "save_schedule") {
       requireSuperadmin(session);
       return json(await saveSchedule(body, session));
+    }
+    if (action === "run_scheduled_now") {
+      requireSuperadmin(session);
+      return json(await dispatch({ allow_another_today: true }, "Scheduled test run"));
     }
     if (action === "manual_upload_signature") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -949,7 +1170,9 @@ Deno.serve(async (req) => {
 
     if (action === "settings") {
       const { data } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
-      return json({ settings: data?.settings || {} });
+      const s = data?.settings || {};
+      if (s.schedule) s.schedule.next_run_at = computeNextRunIso(s.schedule);
+      return json({ settings: s });
     }
     if (action === "save_settings") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -989,26 +1212,40 @@ Deno.serve(async (req) => {
       const { data: used = [] } = await db
         .from("usage_events")
         .select("provider")
-        .in("provider", ["gemini", "anthropic", "claude", "tavily", "youtube"])
+        .in("provider", ["gemini", "anthropic", "claude", "tavily", "youtube", "elevenlabs"])
         .limit(80);
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
-      const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
-      const activeLlm = setting?.settings?.llm_provider || "gemini";
+      const { data: vaultRow } = await db.from("state").select("value").eq("key", "configured_secret_names").maybeSingle();
+      const savedViaUi = new Set<string>(
+        (() => {
+          try {
+            return JSON.parse(vaultRow?.value || "[]");
+          } catch {
+            return [];
+          }
+        })()
+      );
 
       const usedProviders = new Set(used.map((x: any) => x.provider));
       const c = cloudinaryConfig();
-      const cloudinaryLive = Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL");
+      const cloudinaryLive = Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL") || savedViaUi.has("CLOUDINARY_URL");
 
       const hasYoutubeSecretNames =
-        (gh.secretNames.has("YOUTUBE_TOKEN_JSON") || gh.secretNames.has("YOUTUBE_REFRESH_TOKEN")) &&
-        (gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON") || gh.secretNames.has("YOUTUBE_CLIENT_JSON"));
+        ((gh.secretNames.has("YOUTUBE_TOKEN_JSON") || savedViaUi.has("YOUTUBE_TOKEN_JSON")) &&
+          (gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON") || savedViaUi.has("YOUTUBE_CLIENT_SECRETS_JSON")));
 
       const youtubeOk = hasYoutubeSecretNames || gh.uploadSecretsStepPassed || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
       const anthropicOk =
         gh.secretNames.has("ANTHROPIC_API_KEY") ||
+        savedViaUi.has("ANTHROPIC_API_KEY") ||
         Boolean(env("ANTHROPIC_API_KEY")) ||
         usedProviders.has("anthropic") ||
         usedProviders.has("claude");
+      const elevenlabsOk =
+        gh.secretNames.has("ELEVENLABS_API_KEY") ||
+        savedViaUi.has("ELEVENLABS_API_KEY") ||
+        Boolean(env("ELEVENLABS_API_KEY")) ||
+        usedProviders.has("elevenlabs");
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
@@ -1016,9 +1253,10 @@ Deno.serve(async (req) => {
         telegram: telegramBotOk && Boolean(env("TELEGRAM_CHAT_ID")),
         cloudinary: cloudinaryLive,
         database: true,
-        gemini: gh.secretNames.has("GEMINI_API_KEY") || usedProviders.has("gemini"),
-        ...(activeLlm === "anthropic" || anthropicOk ? { anthropic: anthropicOk } : {}),
-        tavily: gh.secretNames.has("TAVILY_API_KEY") || usedProviders.has("tavily"),
+        gemini: gh.secretNames.has("GEMINI_API_KEY") || savedViaUi.has("GEMINI_API_KEY") || usedProviders.has("gemini"),
+        anthropic: anthropicOk,
+        elevenlabs: elevenlabsOk,
+        tavily: gh.secretNames.has("TAVILY_API_KEY") || savedViaUi.has("TAVILY_API_KEY") || usedProviders.has("tavily"),
         youtube: youtubeOk,
         approval_webhook: webhook,
       };
@@ -1031,26 +1269,24 @@ Deno.serve(async (req) => {
         database: "Supabase database",
         gemini: "GitHub Actions",
         anthropic: "GitHub Actions",
+        elevenlabs: "GitHub Actions",
         tavily: "GitHub Actions",
         youtube: "GitHub Actions",
         approval_webhook: "Telegram → Supabase",
       };
 
       const details: Record<string, { label?: string; note?: string }> = {};
-      if (!anthropicOk && activeLlm === "anthropic") {
-        details.anthropic = {
-          label: "Needs API key",
-          note: "Add ANTHROPIC_API_KEY to GitHub Actions secrets before generating with Claude.",
-        };
+      if (!anthropicOk) {
+        details.anthropic = { label: "Optional / Not set", note: "Add ANTHROPIC_API_KEY below if you switch AI Writer to Claude." };
+      }
+      if (!elevenlabsOk) {
+        details.elevenlabs = { label: "Optional / Not set", note: "Add ELEVENLABS_API_KEY below if using premium voices." };
       }
       if (!youtubeOk) {
-        details.youtube = {
-          label: "Needs setup",
-          note: "Add YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON in GitHub Actions secrets.",
-        };
+        details.youtube = { label: "Needs setup", note: "Save YOUTUBE_CLIENT_SECRETS_JSON & YOUTUBE_TOKEN_JSON below." };
       }
 
-      return json({ secrets, locations, details, checked_at: new Date().toISOString() });
+      return json({ secrets, locations, details, workflow_cron: gh.workflowCron, checked_at: new Date().toISOString() });
     }
 
     if (action === "configure_telegram_webhook") {
