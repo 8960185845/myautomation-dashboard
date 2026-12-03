@@ -11,6 +11,12 @@ const hmac = async (value: string, secret: string) => {
   return bytesToHex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
 };
 const randomToken = () => { const b = crypto.getRandomValues(new Uint8Array(32)); return btoa(String.fromCharCode(...b)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", ""); };
+const secureEqual = (a:string,b:string) => { if(a.length!==b.length)return false; let difference=0; for(let i=0;i<a.length;i++)difference|=a.charCodeAt(i)^b.charCodeAt(i); return difference===0; };
+const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const fromBase64 = (value: string) => { const normalized=value.replaceAll("-", "+").replaceAll("_", "/"); return Uint8Array.from(atob(normalized.padEnd(Math.ceil(normalized.length/4)*4,"=")),c=>c.charCodeAt(0)); };
+async function passwordHash(password:string,salt:string,iterations=210000){const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);return bytesToHex(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:fromBase64(salt),iterations},material,256));}
+async function newPassword(password:string){const salt=toBase64(crypto.getRandomValues(new Uint8Array(16)));const iterations=210000;return{password_salt:salt,password_hash:await passwordHash(password,salt,iterations),password_iterations:iterations};}
+const normalizeUsername=(value:string)=>value.trim().toLowerCase();
 
 function serviceKey() {
   const direct = env("SUPABASE_SERVICE_ROLE_KEY") || env("SB_SECRET_KEY");
@@ -52,46 +58,68 @@ async function githubSecretNames() {
 async function authenticate(req: Request, bodyDevice: any = {}) {
   const raw = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || ""; if (!raw) return null;
   const now = new Date(); const deviceHash=await hmac(`${String(bodyDevice.id||"")}|${req.headers.get("user-agent")||""}`,env("OTP_HASH_SECRET")); const tokenHash = await digest(`${raw}|${deviceHash}`);
-  const { data } = await db.from("admin_sessions").select("id,expires_at,revoked_at").eq("token_hash", tokenHash).maybeSingle();
-  if (!data || data.revoked_at || new Date(data.expires_at) <= now) return null;
+  const { data } = await db.from("admin_sessions").select("id,user_id,expires_at,revoked_at,admin_users(id,username,display_name,role,active)").eq("token_hash", tokenHash).maybeSingle();
+  const user:any=Array.isArray(data?.admin_users)?data?.admin_users[0]:data?.admin_users;
+  if (!data || data.revoked_at || new Date(data.expires_at) <= now || !user?.active) return null;
   const expires = new Date(now.getTime() + idleSeconds * 1000).toISOString();
   await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id);
-  return { id: data.id, tokenHash };
+  return { id: data.id, tokenHash, user };
 }
 
-async function requestOtp(req: Request, device: any = {}) {
+async function audit(req:Request,user:any,eventType:string,success:boolean,device:any={},details=""){
+  const ip=req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||"unknown";const masked=ip.includes(":")?ip.split(":").slice(0,4).join(":")+"::":ip.split(".").map((v,i)=>i===3?"x":v).join(".");
+  await db.from("admin_security_events").insert({user_id:user?.id||null,username:user?.username||null,event_type:eventType,success,ip_address:ip,ip_masked:masked,device_metadata:device,details:String(details||"").slice(0,300)});
+}
+
+async function findOrBootstrapUser(username:string,password:string){
+  const name=normalizeUsername(username);let {data:user}=await db.from("admin_users").select("*").eq("username",name).maybeSingle();
+  if(user)return user;
+  const {count}=await db.from("admin_users").select("id",{count:"exact",head:true});
+  if((count||0)!==0)return null;
+  const expected=normalizeUsername(env("ADMIN_USERNAME"));const configuredHash=env("ADMIN_PASSWORD_SHA256").toLowerCase();const plain=env("ADMIN_PASSWORD");
+  const validUser=expected&&secureEqual(await digest(name),await digest(expected));const validPassword=configuredHash?secureEqual(await digest(password),configuredHash):Boolean(plain)&&secureEqual(await digest(password),await digest(plain));
+  if(!validUser||!validPassword)return null;
+  const secured=await newPassword(password);const result=await db.from("admin_users").insert({username:name,display_name:"Super administrator",role:"superadmin",...secured}).select("*").single();if(result.error)throw result.error;return result.data;
+}
+
+async function requestOtp(req: Request, device: any = {}, username="", password="") {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const userAgent=req.headers.get("user-agent")||""; const deviceHash=await hmac(`${String(device.id||"")}|${userAgent}`,env("OTP_HASH_SECRET"));
+  const maskedIp=ip.includes(":")?ip.split(":").slice(0,4).join(":")+"::":ip.split(".").map((v,i)=>i===3?"x":v).join(".");
+  const metadata={browser:String(device.browser||"").slice(0,180),platform:String(device.platform||"").slice(0,80),timezone:String(device.timezone||"").slice(0,80),language:String(device.language||"").slice(0,30),screen:String(device.screen||"").slice(0,30)};
   const requesterHash = await hmac(ip, env("OTP_HASH_SECRET")); const requesterKey=`${requesterHash}:${deviceHash}`; const since = new Date(Date.now() - 60_000).toISOString(); const hourAgo=new Date(Date.now()-3600_000).toISOString();
   const { count } = await db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterKey).gte("created_at", since);
   if ((count || 0) > 0) return json({ error: "Please wait one minute before requesting another code." }, 429);
   const {count:ipHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).like("requester_hash",`${requesterHash}:%`).gte("created_at",hourAgo); const {count:deviceHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).like("requester_hash",`%:${deviceHash}`).gte("created_at",hourAgo); const {count:globalHourly}=await db.from("admin_login_otps").select("id",{count:"exact",head:true}).gte("created_at",hourAgo);
   if((ipHourly||0)>=5||(deviceHourly||0)>=5||(globalHourly||0)>=20) return json({error:"Too many login requests. Try again later."},429);
+  const user=await findOrBootstrapUser(username,password);const suppliedValid=user?.active&&secureEqual(await passwordHash(password,user.password_salt,user.password_iterations),user.password_hash);
+  if(!suppliedValid){ const expiresAt=new Date(Date.now()+60_000).toISOString(); await db.from("admin_login_otps").insert({otp_hash:await hmac(randomToken(),env("OTP_HASH_SECRET")),requester_hash:requesterKey,expires_at:expiresAt,consumed_at:new Date().toISOString(),attempts:5}); await audit(req,user,"password_login",false,metadata,"Invalid username, password, or disabled account"); try{await telegram("sendMessage",{chat_id:env("TELEGRAM_CHAT_ID"),text:`Blocked dashboard login\n\nUsername: ${normalizeUsername(username)||"not supplied"}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nScreen: ${metadata.screen}\nLanguage: ${metadata.language}\nTimezone: ${metadata.timezone}\nTime: ${new Date().toISOString()}\n\nNo OTP was issued.`})}catch{} return json({error:"Invalid login details."},401); }
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
   const otpHash = await hmac(code, env("OTP_HASH_SECRET")); const expiresAt = new Date(Date.now() + otpSeconds * 1000).toISOString();
-  const maskedIp=ip.includes(":")?ip.split(":").slice(0,4).join(":")+"::":ip.split(".").map((v,i)=>i===3?"x":v).join(".");
-  const metadata={browser:String(device.browser||"").slice(0,180),platform:String(device.platform||"").slice(0,80),timezone:String(device.timezone||"").slice(0,80),language:String(device.language||"").slice(0,30),screen:String(device.screen||"").slice(0,30)};
-  const { data, error } = await db.from("admin_login_otps").insert({ otp_hash: otpHash, requester_hash: requesterKey, expires_at: expiresAt }).select("id").single();
+  const { data, error } = await db.from("admin_login_otps").insert({ otp_hash: otpHash, requester_hash: requesterKey, expires_at: expiresAt, user_id:user.id }).select("id").single();
   if (error) throw error;
   await db.from("state").upsert({key:`admin_security:otp:${data.id}`,value:JSON.stringify({created_at:new Date().toISOString(),ip_masked:maskedIp,...metadata})});
-  try { await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: `Arshad Media Studio login code: ${code}\n\nUse it only on your admin website. It expires in 15 minutes.` }); }
+  await audit(req,user,"otp_requested",true,metadata,"OTP issued");
+  try { await telegram("sendMessage", { chat_id: user.telegram_chat_id||env("TELEGRAM_CHAT_ID"), text: `Arshad Media Studio login request\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nScreen: ${metadata.screen}\nLanguage: ${metadata.language}\nTimezone: ${metadata.timezone}\nTime: ${new Date().toISOString()}\n\nThe code works only on this requesting device and expires in 15 minutes. If this was not you, do not share the code.` }); }
   catch (error) { await db.from("admin_login_otps").delete().eq("id", data.id); throw error; }
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
 
-async function verifyOtp(body: any) {
+async function verifyOtp(body: any,req:Request) {
   const id = String(body.challenge_id || ""); const code = String(body.code || ""); if (!/^\d{6}$/.test(code)) return json({ error: "Enter the 6-digit code." }, 400);
-  const { data } = await db.from("admin_login_otps").select("*").eq("id", id).maybeSingle();
+  const { data } = await db.from("admin_login_otps").select("*,admin_users(id,username,display_name,role,active)").eq("id", id).maybeSingle();
   if (!data || data.consumed_at || new Date(data.expires_at) <= new Date()) return json({ error: "OTP expired. Request a new code." }, 401);
   if (data.attempts >= 5) return json({ error: "Too many attempts. Request a new code." }, 429);
   const actual = await hmac(code, env("OTP_HASH_SECRET"));
   const deviceHash=String(body.__device_hash||""); if(!String(data.requester_hash||"").endsWith(`:${deviceHash}`)) return json({error:"This code must be used on the same device that requested it."},401);
-  if (actual !== data.otp_hash) { await db.from("admin_login_otps").update({ attempts: data.attempts + 1 }).eq("id", id); return json({ error: "Incorrect OTP." }, 401); }
+  const user:any=Array.isArray(data.admin_users)?data.admin_users[0]:data.admin_users;if(!user?.active)return json({error:"This account is disabled."},401);
+  if (!secureEqual(actual,data.otp_hash)) { await db.from("admin_login_otps").update({ attempts: data.attempts + 1 }).eq("id", id);await audit(req,user,"otp_verified",false,body.device||{},"Incorrect OTP"); return json({ error: "Incorrect OTP." }, 401); }
   await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("id", id);
   const token = randomToken(); const tokenHash = await digest(`${token}|${deviceHash}`); const expires = new Date(Date.now() + idleSeconds * 1000).toISOString();
-  const { data:sessionRow,error } = await db.from("admin_sessions").insert({ token_hash: tokenHash, expires_at: expires }).select("id").single(); if (error) throw error;
+  const { data:sessionRow,error } = await db.from("admin_sessions").insert({ token_hash: tokenHash, expires_at: expires, user_id:user.id }).select("id").single(); if (error) throw error;
   await db.from("state").upsert({key:`admin_security:session:${sessionRow.id}`,value:JSON.stringify({created_at:new Date().toISOString(),device_bound:true})});
-  return json({ session_token: token, expires_in: idleSeconds });
+  await audit(req,user,"login_completed",true,body.device||{},"Password and OTP accepted");
+  return json({ session_token: token, expires_in: idleSeconds, user:{id:user.id,username:user.username,display_name:user.display_name,role:user.role} });
 }
 
 async function overview() {
@@ -99,12 +127,12 @@ async function overview() {
   const { data: states = [] } = await db.from("state").select("key,value"); const state = Object.fromEntries(states.map((x:any)=>[x.key,x.value]));
   const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle(); const s = setting?.settings || {};
   let status = state.generation_status || "idle"; let stage = state.generation_stage || "Ready for a new video";
-  const startedAt = state.generation_started_at || "";
-  if (status === "running" && startedAt && Date.now() - new Date(startedAt).getTime() > 30 * 60_000) { status = "stale"; stage = "The last generation stopped reporting. Open History or start a new run."; }
+  const startedAt = state.generation_started_at || ""; const updatedAt=state.generation_updated_at||startedAt; const progress=Math.max(0,Math.min(100,Number(state.generation_progress||0)));
+  if (status === "running" && updatedAt && Date.now() - new Date(updatedAt).getTime() > 12 * 60_000) { status = "stale"; stage = "The last generation stopped reporting. Open the GitHub run or start a new run."; }
   const latest = jobs[0] || null;
   const active = jobs.find((j:any)=>["awaiting_approval","approved","uploading"].includes(j.status)) || null;
   const failure = jobs.find((j:any)=>["failed","upload_failed"].includes(j.status)) || null;
-  return { status, stage, started_at:startedAt, trigger:state.generation_trigger || "", error:state.generation_error || failure?.error || "", current_job:active || latest, latest_job:latest,
+  return { status, stage, progress, started_at:startedAt, updated_at:updatedAt, trigger:state.generation_trigger || "", error:state.generation_error || failure?.error || "", current_job:active || latest, latest_job:latest,
     total: jobs.length, pending: jobs.filter((j:any)=>j.status === "awaiting_approval").length, approved:jobs.filter((j:any)=>["approved","uploading"].includes(j.status)).length, uploaded: jobs.filter((j:any)=>j.status === "uploaded").length, failed: jobs.filter((j:any)=>["failed","upload_failed","expired"].includes(j.status)).length,
     selection: { audio: state.requested_language || s.audio_language || "English", subtitles: state.requested_subtitles || s.subtitle_language || "Hindi", privacy: state.requested_privacy || s.privacy || "private", visuals: state.requested_visuals || (s.visual_mode === "cards_only" ? "Designed cards" : "Multi-source images"), voice: state.requested_voice || "Automatic matching voice", duration:Number(s.duration || 60), city:s.city || "India-wide" } };
 }
@@ -136,7 +164,7 @@ async function dispatch(inputs: any) {
   await githubDispatch(env("GITHUB_WORKFLOW","generate-video.yml"), { audio_language:allowedLanguage, subtitle_language:subtitles, privacy,
     manual_topic:inputs.topic_mode === "manual" ? String(inputs.manual_topic||"").slice(0,160) : "", guidance, allow_another_today:String(Boolean(inputs.allow_another_today)),
     voice_id:voiceId, visual_mode:inputs.visual_mode === "cards_only" ? "cards_only" : "multi_source", duration:String([45,60].includes(Number(inputs.duration))?Number(inputs.duration):60), country:String(inputs.country||"IN").slice(0,2).toUpperCase(), city:String(inputs.city||"").slice(0,80), llm_provider:inputs.llm_provider==="anthropic"?"anthropic":"gemini", tts_provider:["local","auto","elevenlabs"].includes(inputs.tts_provider)?inputs.tts_provider:"local" });
-  await db.from("state").upsert([{key:"generation_status",value:"queued"},{key:"generation_stage",value:"GitHub accepted the request; a runner will start shortly"},{key:"generation_started_at",value:new Date().toISOString()},{key:"generation_trigger",value:"Admin dashboard"}]);
+  const now=new Date().toISOString();await db.from("state").upsert([{key:"generation_status",value:"queued"},{key:"generation_stage",value:"GitHub accepted the request; a runner will start shortly"},{key:"generation_progress",value:"2"},{key:"generation_started_at",value:now},{key:"generation_updated_at",value:now},{key:"generation_trigger",value:"Admin dashboard"}]);
   return { ok:true, message:"Generation queued. Refresh Overview in a few seconds to follow progress." };
 }
 
@@ -156,23 +184,47 @@ async function resend(jobId: string) {
   await db.from("jobs").update({ status:"awaiting_approval", error:null }).eq("id",jobId); return {ok:true};
 }
 
+const canWrite=(role:string)=>role==="superadmin"||role==="operator";
+const requireSuperadmin=(session:any)=>{if(session.user.role!=="superadmin")throw new Error("Superadmin access is required.");};
+async function listUsers(){const{data=[],error}=await db.from("admin_users").select("id,username,display_name,role,telegram_chat_id,active,created_at").order("created_at");if(error)throw error;return{users:data};}
+async function createUser(body:any,session:any,req:Request){
+  requireSuperadmin(session);const username=normalizeUsername(String(body.username||""));const displayName=String(body.display_name||"").trim().slice(0,80);const password=String(body.password||"");const role=["operator","viewer"].includes(body.role)?body.role:"viewer";
+  if(!/^[a-z0-9._-]{3,40}$/.test(username))throw new Error("Username must be 3–40 letters, numbers, dots, underscores or hyphens.");if(displayName.length<2)throw new Error("Enter the user's display name.");if(password.length<12)throw new Error("Password must contain at least 12 characters.");
+  const secured=await newPassword(password);const{data,error}=await db.from("admin_users").insert({username,display_name:displayName,role,telegram_chat_id:String(body.telegram_chat_id||"").trim()||null,created_by:session.user.id,...secured}).select("id,username,display_name,role,telegram_chat_id,active,created_at").single();if(error)throw error;await audit(req,session.user,"user_created",true,body.device||{},`${username} (${role})`);return{ok:true,user:data};
+}
+async function deleteUser(body:any,session:any,req:Request){requireSuperadmin(session);const id=String(body.user_id||"");const{data:user}=await db.from("admin_users").select("id,username,role").eq("id",id).maybeSingle();if(!user)throw new Error("User not found.");if(user.id===session.user.id||user.role==="superadmin")throw new Error("The protected superadmin cannot be deleted.");const{error}=await db.from("admin_users").delete().eq("id",id);if(error)throw error;await audit(req,session.user,"user_deleted",true,body.device||{},user.username);return{ok:true};}
+async function resetUserPassword(body:any,session:any,req:Request){requireSuperadmin(session);const id=String(body.user_id||"");const password=String(body.password||"");if(password.length<12)throw new Error("Password must contain at least 12 characters.");const{data:user}=await db.from("admin_users").select("id,username,role").eq("id",id).maybeSingle();if(!user||user.role==="superadmin")throw new Error("Only Operator and Viewer passwords can be reset here.");const secured=await newPassword(password);const{error}=await db.from("admin_users").update(secured).eq("id",id);if(error)throw error;await db.from("admin_sessions").update({revoked_at:new Date().toISOString()}).eq("user_id",id);await audit(req,session.user,"password_reset",true,body.device||{},user.username);return{ok:true};}
+async function securityAudit(){const{data=[],error}=await db.from("admin_security_events").select("id,username,event_type,success,ip_address,ip_masked,device_metadata,details,created_at").order("created_at",{ascending:false}).limit(100);if(error)throw error;return{events:data};}
+function cloudinaryConfig(){const raw=env("CLOUDINARY_URL");if(raw){const parsed=new URL(raw);return{cloud_name:parsed.hostname,api_key:decodeURIComponent(parsed.username),api_secret:decodeURIComponent(parsed.password)}}return{cloud_name:env("CLOUDINARY_CLOUD_NAME"),api_key:env("CLOUDINARY_API_KEY"),api_secret:env("CLOUDINARY_API_SECRET")};}
+async function manualUploadSignature(){const c=cloudinaryConfig();if(!c.cloud_name||!c.api_key||!c.api_secret)throw new Error("Cloudinary upload credentials are not configured in Supabase.");const timestamp=Math.floor(Date.now()/1000);const public_id=`manual-${crypto.randomUUID()}`;const folder="arshad-media/manual";const signature=bytesToHex(await crypto.subtle.digest("SHA-1",new TextEncoder().encode(`folder=${folder}&public_id=${public_id}&timestamp=${timestamp}${c.api_secret}`)));return{cloud_name:c.cloud_name,api_key:c.api_key,timestamp,folder,public_id,signature};}
+async function completeManualUpload(body:any){const url=String(body.video_url||"");const publicId=String(body.public_id||"");if(!/^https:\/\/res\.cloudinary\.com\//.test(url)||!publicId.startsWith("arshad-media/manual/manual-"))throw new Error("The uploaded Cloudinary video could not be verified.");const id=`manual-${crypto.randomUUID().slice(0,8)}`;const now=new Date();const title=String(body.title||"").trim().slice(0,120);const description=String(body.description||"").trim().slice(0,4000);const privacy=["private","unlisted","public"].includes(body.privacy)?body.privacy:"private";if(!title||!description)throw new Error("Title and description are required.");const job={id,run_date:`${now.toISOString().slice(0,10)}-${id}`,topic:"Manual upload",title,description,script:"",upload_target:"Configured YouTube channel",sources_json:"[]",video_path:url,thumbnail_path:"",status:"awaiting_approval",created_at:now.toISOString(),expires_at:new Date(now.getTime()+24*3600_000).toISOString(),privacy_status:privacy,narration_language:"Existing video",subtitle_language:"Existing video",voice_label:"Existing video",visual_mode:"Manual upload"};const{error}=await db.from("jobs").insert(job);if(error)throw error;await resend(id);return{ok:true,job_id:id};}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status:204, headers:cors });
   if (req.method !== "POST" || req.headers.get("origin") !== origin) return json({ error:"Not allowed." }, 403);
   try {
     const body = await req.json(); const action = String(body.action || ""); body.__device_hash=await hmac(`${String(body.device?.id||"")}|${req.headers.get("user-agent")||""}`,env("OTP_HASH_SECRET"));
-    if (action === "request_otp") return requestOtp(req,body.device||{}); if (action === "verify_otp") return verifyOtp(body);
+    if (action === "request_otp") return requestOtp(req,body.device||{},String(body.username||""),String(body.password||"")); if (action === "verify_otp") return verifyOtp(body,req);
     const session = await authenticate(req,body.device||{}); if (!session) return json({ error:"Session expired or device changed. Login again." }, 401);
     if (action === "logout") { await db.from("admin_sessions").update({ revoked_at:new Date().toISOString() }).eq("id",session.id); return json({ok:true}); }
+    if(action==="me")return json({user:session.user});
+    if(action==="list_users"){requireSuperadmin(session);return json(await listUsers());}
+    if(action==="create_user")return json(await createUser(body,session,req));
+    if(action==="delete_user")return json(await deleteUser(body,session,req));
+    if(action==="reset_user_password")return json(await resetUserPassword(body,session,req));
+    if(action==="security_audit"){requireSuperadmin(session);return json(await securityAudit());}
+    if(action==="manual_upload_signature"){if(!canWrite(session.user.role))return json({error:"Viewer accounts are read-only."},403);return json(await manualUploadSignature());}
+    if(action==="manual_upload_complete"){if(!canWrite(session.user.role))return json({error:"Viewer accounts are read-only."},403);return json(await completeManualUpload(body));}
     if (action === "overview") return json(await overview());
     if (action === "history") { const {data=[]}=await db.from("jobs").select("*").order("created_at",{ascending:false}).limit(100); return json({jobs:data}); }
     if (action === "analytics") return json(await analytics(body));
     if (action === "voices") { const {data=[]}=await db.from("voice_profiles").select("*").order("language").order("name"); return json({voices:[{id:"en-in",name:"Aman",language:"English",provider:"Free local"},{id:"hi",name:"Lekha",language:"Hindi",provider:"Free local"},...data.map((v:any)=>({...v,provider:"ElevenLabs"}))]}); }
-    if (action === "add_voice") { const {error}=await db.from("voice_profiles").insert({name:String(body.name||"").slice(0,60),language:String(body.language||"Multilingual"),voice_id:String(body.voice_id||"").slice(0,100),created_at:new Date().toISOString()});if(error)throw error;return json({ok:true}); }
+    if (action === "add_voice") { if(!canWrite(session.user.role))return json({error:"Viewer accounts are read-only."},403);const {error}=await db.from("voice_profiles").insert({name:String(body.name||"").slice(0,60),language:String(body.language||"Multilingual"),voice_id:String(body.voice_id||"").slice(0,100),created_at:new Date().toISOString()});if(error)throw error;return json({ok:true}); }
     if (action === "settings") { const {data}=await db.from("app_settings").select("settings").eq("id","default").single();return json({settings:data?.settings||{}}); }
-    if (action === "save_settings") { const clean={...body.settings,duration:[45,60].includes(Number(body.settings?.duration))?Number(body.settings.duration):60,privacy:["private","unlisted","public"].includes(body.settings?.privacy)?body.settings.privacy:"private",family_safe:true};const {error}=await db.from("app_settings").upsert({id:"default",settings:clean,updated_at:new Date().toISOString()});if(error)throw error;return json({ok:true}); }
-    if (action === "secrets_status") { let webhook=false; try { const info=await telegram("getWebhookInfo",{}); webhook=Boolean(info?.result?.url?.includes("telegram-webhook")); } catch {} const names=await githubSecretNames(); return json({secrets:{github:Boolean(env("GITHUB_TOKEN")),telegram:Boolean(env("TELEGRAM_BOT_TOKEN")&&env("TELEGRAM_CHAT_ID")),cloudinary:names.has("CLOUDINARY_URL")||Boolean(env("CLOUDINARY_URL")),database:names.has("DATABASE_URL")||Boolean(env("SUPABASE_URL")),gemini:names.has("GEMINI_API_KEY"),tavily:names.has("TAVILY_API_KEY"),youtube:names.has("YOUTUBE_TOKEN_JSON")&&names.has("YOUTUBE_CLIENT_SECRETS_JSON"),approval_webhook:webhook}}); }
-    if (action === "configure_telegram_webhook") return json(await configureTelegramWebhook());
+    if (action === "save_settings") { if(!canWrite(session.user.role))return json({error:"Viewer accounts are read-only."},403);const clean={...body.settings,duration:[45,60].includes(Number(body.settings?.duration))?Number(body.settings.duration):60,privacy:["private","unlisted","public"].includes(body.settings?.privacy)?body.settings.privacy:"private",family_safe:true};const {error}=await db.from("app_settings").upsert({id:"default",settings:clean,updated_at:new Date().toISOString()});if(error)throw error;return json({ok:true}); }
+    if (action === "secrets_status") { let webhook=false; try { const info=await telegram("getWebhookInfo",{}); webhook=Boolean(info?.result?.url?.includes("telegram-webhook")); } catch {} const names=await githubSecretNames();const{count:userCount}=await db.from("admin_users").select("id",{count:"exact",head:true}); return json({secrets:{login_credentials:(userCount||0)>0,github:Boolean(env("GITHUB_TOKEN")),telegram:Boolean(env("TELEGRAM_BOT_TOKEN")&&env("TELEGRAM_CHAT_ID")),cloudinary:names.has("CLOUDINARY_URL")||Boolean(env("CLOUDINARY_URL")),database:names.has("DATABASE_URL")||Boolean(env("SUPABASE_URL")),gemini:names.has("GEMINI_API_KEY"),tavily:names.has("TAVILY_API_KEY"),youtube:names.has("YOUTUBE_TOKEN_JSON")&&names.has("YOUTUBE_CLIENT_SECRETS_JSON"),approval_webhook:webhook}}); }
+    if (action === "configure_telegram_webhook") {requireSuperadmin(session);return json(await configureTelegramWebhook());}
+    if (["generate","resend_approval","delete_job"].includes(action)&&!canWrite(session.user.role))return json({error:"Viewer accounts are read-only."},403);
     if (action === "generate") return json(await dispatch(body.inputs||{}));
     if (action === "resend_approval") return json(await resend(String(body.job_id||"")));
     if (action === "delete_job") { const id=String(body.job_id||"");const {error}=await db.from("jobs").delete().eq("id",id);if(error)throw error;return json({ok:true}); }
