@@ -112,15 +112,6 @@ code {
   color: var(--muted);
 }
 
-.inline-link-btn {
-  border: 0;
-  background: transparent;
-  color: var(--blue);
-  font-weight: 600;
-  padding: 0;
-  font-size: inherit;
-}
-
 /* Top-Middle Green Dismissible Toast Banner */
 .top-toast {
   position: fixed;
@@ -367,7 +358,7 @@ code {
   position: absolute;
   right: 0;
   top: calc(100% + 8px);
-  width: 260px;
+  width: 256px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -648,6 +639,7 @@ code {
   max-width: 1440px;
 }
 
+/* Loading Skeleton */
 .loading-skeleton {
   display: grid;
   gap: 20px;
@@ -655,8 +647,9 @@ code {
 
 .skeleton-card,
 .skeleton-box {
-  background: var(--surface);
-  opacity: 0.65;
+  background: linear-gradient(90deg, var(--surface) 25%, var(--surface-subtle) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
   border-radius: 18px;
   border: 1px solid var(--line);
 }
@@ -675,6 +668,15 @@ code {
   height: 112px;
 }
 
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 .panel,
 .metric {
   background: var(--surface);
@@ -690,119 +692,6 @@ code {
   gap: 20px;
 }
 
-/* Overview Scheduled Video Widget */
-.overview-schedule-card {
-  margin-top: 20px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 24px;
-  flex-wrap: wrap;
-  border-left: 4px solid var(--blue);
-}
-
-.overview-schedule-main {
-  flex: 1;
-  min-width: 280px;
-}
-
-.overview-schedule-main h3 {
-  font-size: 1.15rem;
-  margin: 8px 0 6px;
-}
-
-.overview-schedule-main p {
-  margin: 0;
-  font-size: 0.88rem;
-  line-height: 1.5;
-}
-
-.sync-pill {
-  font-size: 0.74rem;
-  font-weight: 700;
-  padding: 3px 9px;
-  border-radius: 999px;
-}
-
-.sync-pill.ok {
-  background: #dcfce7;
-  color: #166534;
-}
-
-.sync-pill.warn {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-/* Dedicated Schedule Control Center Grid */
-.schedule-grid-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(340px, 0.75fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.upcoming-run-list {
-  list-style: none;
-  padding: 0;
-  margin: 14px 0 22px;
-  display: grid;
-  gap: 10px;
-}
-
-.upcoming-run-list li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 11px 14px;
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
-  border-radius: 11px;
-}
-
-.upcoming-run-list li.next-up {
-  border-color: var(--blue);
-  background: rgba(37, 99, 235, 0.06);
-}
-
-.upcoming-run-list li strong {
-  display: block;
-  font-size: 0.88rem;
-}
-
-.upcoming-run-list li small {
-  color: var(--muted);
-  font-size: 0.77rem;
-}
-
-.schedule-blueprint {
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-}
-
-.schedule-blueprint dl {
-  display: grid;
-  gap: 10px;
-  margin: 12px 0 0;
-}
-
-.schedule-blueprint dl div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 0.84rem;
-}
-
-.schedule-blueprint dt {
-  color: var(--muted);
-}
-
-.schedule-blueprint dd {
-  margin: 0;
-  font-weight: 600;
-  text-align: right;
-}
-
 .status-panel h2 {
   font-size: clamp(1.4rem, 2.2vw, 2rem);
   margin: 18px 0 10px;
@@ -816,10 +705,35 @@ code {
 .status-line {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 12px;
   color: var(--muted);
   font-size: 0.82rem;
+}
+
+.live-progress {
+  margin: 18px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+.live-progress > div {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.live-progress progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--blue);
+}
+
+.live-progress small {
+  display: block;
+  color: var(--muted);
+  margin-top: 7px;
 }
 
 .stage-track {
@@ -916,15 +830,9 @@ code {
 
 .status.queued,
 .status.approved,
-.status.uploading,
-.status.scheduled {
+.status.uploading {
   color: #1d4ed8;
   background: #dbeafe;
-}
-
-.status.paused {
-  color: #475569;
-  background: #e2e8f0;
 }
 
 .status.idle,
@@ -970,6 +878,10 @@ code {
   letter-spacing: -0.02em;
 }
 
+.compact-metrics .metric strong {
+  font-size: 1.45rem;
+}
+
 .current-job {
   display: flex;
   justify-content: space-between;
@@ -978,12 +890,59 @@ code {
   margin: 0 0 20px;
 }
 
+.current-job h3 {
+  margin: 8px 0 4px;
+  font-size: 1.06rem;
+}
+
+.current-job p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
 .current-job > div:last-child {
   display: grid;
   justify-items: end;
   gap: 6px;
 }
 
+/* Overview Schedule Card & Upcoming IST Slots */
+.schedule-overview-card {
+  margin-top: 20px;
+  border-left: 4px solid var(--blue);
+}
+
+.schedule-overview-card > div:last-child {
+  display: flex;
+  justify-items: initial;
+}
+
+.upcoming-list {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+  display: grid;
+  gap: 8px;
+}
+
+.upcoming-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.upcoming-list li span {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* Collapsible & History Dropdown Arrow */
 .collapsible {
   margin-top: 18px;
   padding: 0;
@@ -1222,17 +1181,6 @@ code {
   border: 1px solid var(--line);
 }
 
-.telegram-help-strip {
-  margin-top: 18px;
-  padding: 12px 16px;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  font-size: 0.82rem;
-  color: var(--muted);
-  line-height: 1.5;
-}
-
 .schedule-current-banner {
   display: flex;
   justify-content: space-between;
@@ -1282,6 +1230,19 @@ code {
   padding: 10px 13px;
   min-height: 44px;
   outline: none;
+}
+
+.form-panel input:focus,
+.form-panel select:focus,
+.form-panel textarea:focus,
+.login-card input:focus,
+.toolbar input:focus,
+.toolbar select:focus,
+.collapsible input:focus,
+.collapsible select:focus,
+.collapsible textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .file-input {
@@ -1399,6 +1360,11 @@ code {
   min-height: 18px !important;
   accent-color: var(--blue);
   margin: 0;
+  flex-shrink: 0;
+}
+
+.schedule-check {
+  margin-top: 12px !important;
 }
 
 .notice {
@@ -1406,23 +1372,28 @@ code {
   padding: 12px 14px;
   margin: 14px 0 0;
   font-size: 0.88rem;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .notice.success {
   background: #e5f8ee;
   color: #08643c;
+  border: 1px solid #bbf0d2;
 }
 
 .notice.error {
   background: #fff0ef;
   color: #b42318;
+  border: 1px solid #fecdd3;
 }
 
 .notice.warning {
-  background: #fef3c7;
-  color: #92400e;
-  border: 1px solid #fde68a;
+  background: #fff6d7;
+  color: #795500;
+}
+
+.global-error {
+  margin-bottom: 18px;
 }
 
 .text-action,
@@ -1449,6 +1420,10 @@ code {
 
 .toolbar select {
   max-width: 240px;
+}
+
+.history-list {
+  display: grid;
 }
 
 .history-row {
@@ -1553,6 +1528,12 @@ code {
   font-weight: 600;
 }
 
+.scale-toggle.active,
+.scale-toggle:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
 .chart-stage {
   position: relative;
   cursor: crosshair;
@@ -1572,6 +1553,11 @@ code {
 .grid-lines line {
   stroke: var(--line);
   stroke-width: 1;
+}
+
+.chart circle {
+  transition: r 0.12s ease;
+  filter: drop-shadow(0 1px 2px rgba(17, 29, 53, 0.22));
 }
 
 .chart-tooltip {
@@ -1615,6 +1601,7 @@ code {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .chart-legend {
@@ -1655,6 +1642,10 @@ code {
 }
 
 /* Voices & Secrets */
+.voices-panel {
+  padding-bottom: 20px;
+}
+
 .panel-heading {
   display: flex;
   align-items: flex-start;
@@ -1727,6 +1718,11 @@ code {
   gap: 6px;
 }
 
+.voice-edit-box {
+  max-width: 100%;
+  margin-top: 20px;
+}
+
 .save-bar {
   display: flex;
   align-items: center;
@@ -1761,6 +1757,11 @@ code {
   border-color: #fca5a5;
 }
 
+.secret-grid strong {
+  display: block;
+  text-transform: capitalize;
+}
+
 .secret-grid p {
   margin: 3px 0 0;
   color: var(--muted);
@@ -1772,6 +1773,7 @@ code {
   margin-top: 6px;
   color: var(--danger);
   font-size: 0.74rem;
+  line-height: 1.35;
 }
 
 .health-dot {
@@ -1789,6 +1791,10 @@ code {
 
 .health-dot.warn {
   background: #d97706;
+}
+
+.connect-button {
+  margin-top: 20px;
 }
 
 .day-picker {
@@ -1821,26 +1827,6 @@ code {
   background: var(--surface-subtle);
 }
 
-.live-progress {
-  margin: 18px 0;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-subtle);
-}
-
-.live-progress > div {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.live-progress progress {
-  width: 100%;
-  height: 12px;
-  accent-color: var(--blue);
-}
-
 /* Login */
 .login-shell {
   min-height: 100vh;
@@ -1856,8 +1842,26 @@ code {
   color: #fff;
 }
 
+.login-brand .brand-mark {
+  margin-bottom: 34px;
+}
+
 .login-brand h1 {
   font-size: clamp(2.5rem, 5.5vw, 4.8rem);
+}
+
+.login-brand > p:first-of-type {
+  color: #9bb0d1;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+  font-weight: 700;
+}
+
+.login-copy {
+  color: #bdcbe1;
+  font-size: 1.08rem;
+  max-width: 540px;
+  line-height: 1.65;
 }
 
 .login-card {
@@ -1866,6 +1870,11 @@ code {
   padding: clamp(26px, 4vw, 44px);
   border-radius: 22px;
   max-width: 520px;
+}
+
+.login-card h2 {
+  font-size: 1.85rem;
+  margin: 10px 0 12px;
 }
 
 .login-card input {
@@ -1878,16 +1887,25 @@ code {
   display: none;
 }
 
+/* Responsive Breakpoints */
 @media (max-width: 1050px) {
   .overview-grid,
   .generate-layout,
-  .schedule-grid-layout,
   .analytics-grid,
   .login-shell {
     grid-template-columns: 1fr;
   }
-  .metrics-grid {
+  .metrics-grid,
+  .skeleton-metrics {
     grid-template-columns: 1fr 1fr;
+  }
+  .login-brand .login-copy {
+    display: none;
+  }
+  .login-brand,
+  .login-card {
+    margin: auto;
+    width: min(100%, 520px);
   }
 }
 
@@ -1904,10 +1922,14 @@ code {
   .sidebar.open {
     left: 0;
   }
+  .workspace {
+    padding: 22px 16px 48px;
+  }
   .menu-button {
     display: inline-block;
     border: 0;
     background: var(--surface);
+    border: 1px solid var(--line);
     color: var(--text);
     padding: 6px 12px;
     border-radius: 8px;
@@ -1926,43 +1948,36 @@ code {
     z-index: 10;
   }
   .two-col,
-  .selection-card dl {
+  .selection-card dl,
+  .voice-grid,
+  .secret-grid {
     grid-template-columns: 1fr;
   }
   .span-two {
     grid-column: auto;
   }
-  .history-row {
+  .toolbar,
+  .filter-bar,
+  .history-row,
+  .current-job {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .toolbar input,
+  .toolbar select,
+  .narrow-field,
+  .lm-search-box {
+    max-width: none;
+    min-width: 0;
+  }
+  .row-actions {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 430px) {
+  .metrics-grid,
+  .skeleton-metrics {
     grid-template-columns: 1fr;
   }
 }
-/* Overview Schedule Card & Upcoming IST Slots */
-.schedule-overview-card {
-  margin-top: 20px;
-  border-left: 4px solid var(--blue);
-}
-
-.upcoming-list {
-  list-style: none;
-  padding: 0;
-  margin: 10px 0 0;
-  display: grid;
-  gap: 8px;
-}
-
-.upcoming-list li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  font-size: 0.85rem;
-}
-
-.upcoming-list li span {
-  color: var(--muted);
-  font-weight: 600;
-}
-
