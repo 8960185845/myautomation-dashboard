@@ -276,7 +276,6 @@ code {
   max-width: 1440px;
 }
 
-/* Loading skeleton on refresh so fake data never flashes */
 .loading-skeleton {
   display: grid;
   gap: 20px;
@@ -1071,6 +1070,30 @@ th {
   font-weight: 700;
 }
 
+/* Role Selector in Users Table */
+.role-select {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  border-radius: 8px;
+  padding: 6px 10px !important;
+  min-height: 36px !important;
+  width: auto !important;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.role-badge.super {
+  display: inline-block;
+  background: #eff6ff;
+  color: #1d4ed8;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
 .failure-row {
   margin: 16px 0;
 }
@@ -1211,10 +1234,16 @@ th {
   margin: 0;
 }
 
-/* Secrets Grid */
+/* Live Secrets Grid */
+.live-check-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .secret-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
   gap: 12px;
   margin-top: 20px;
 }
@@ -1231,6 +1260,11 @@ th {
 .secret-card.is-missing {
   border-color: #fecdd3;
   background: #fffafa;
+}
+
+.secret-card.is-warning {
+  border-color: #fde68a;
+  background: #fffdf5;
 }
 
 .secret-grid strong {
@@ -1252,6 +1286,18 @@ th {
   line-height: 1.35;
 }
 
+.secret-card.is-warning .secret-hint {
+  color: #92400e;
+}
+
+.secret-note-ok {
+  display: block;
+  margin-top: 6px;
+  color: #087443;
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+
 .health-dot {
   width: 10px;
   height: 10px;
@@ -1263,6 +1309,10 @@ th {
 
 .health-dot.ok {
   background: #10a260;
+}
+
+.health-dot.warn {
+  background: #d97706;
 }
 
 /* Login Screen */
@@ -1411,7 +1461,6 @@ th {
   color: #fff;
 }
 
-/* Responsive Breakpoints */
 @media (max-width: 1050px) {
   .overview-grid,
   .generate-layout,
