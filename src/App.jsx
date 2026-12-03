@@ -33,7 +33,6 @@ function getUpcomingRunsIST(schedule, count = 3) {
 
   for (let offset = 0; offset < 14 && results.length < count; offset++) {
     const candidate = new Date(now.getTime() + offset * 86400_000);
-    // Convert candidate date parts in IST
     const istParts = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Kolkata",
       year: "numeric",
@@ -451,6 +450,11 @@ function Login({ onLogin }) {
         )}
         {notice && <p className="notice success">{notice}</p>}
         {error && <p className="notice error">{error}</p>}
+        {!PUBLIC_KEY && !PREVIEW && (
+          <p className="notice warning">
+            Deployment is waiting for the public Supabase key. Add the GitHub repository variable, then redeploy Pages.
+          </p>
+        )}
       </section>
     </main>
   );
@@ -787,6 +791,7 @@ function Metric({ label, value, hint }) {
 
 function Overview({ data, settings, navigate, user, session, notify, reload }) {
   const [triggering, setTriggering] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const current = data.selection || {};
   const steps = ["Queued", "Research", "Video", "Your approval", "YouTube"];
   const progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
@@ -795,6 +800,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
   const nextRuns = getUpcomingRunsIST(sched, 2);
 
   const isRunningNow = ["queued", "running", "approved", "uploading"].includes(data.status);
+  const canCancelQueue = ["queued", "running", "uploading", "stale"].includes(data.status) && user?.role !== "viewer";
   const latestUploaded =
     data.status === "uploaded" ||
     (data.status === "idle" &&
@@ -836,6 +842,20 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
       notify(e.message, "error");
     } finally {
       setTriggering(false);
+    }
+  };
+
+  const cancelQueue = async () => {
+    if (!confirm("Stop active GitHub runner(s) and clear the current queue?")) return;
+    setCancelling(true);
+    try {
+      const res = await callApi("cancel_queue", {}, session);
+      notify(res.message || "Queue cleared.");
+      reload?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -900,6 +920,11 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             {data.current_job && (
               <button className="secondary" onClick={() => navigate("History")}>
                 View in History
+              </button>
+            )}
+            {canCancelQueue && (
+              <button className="danger" disabled={cancelling} onClick={cancelQueue}>
+                {cancelling ? "Stopping…" : "Cancel queue"}
               </button>
             )}
           </div>
@@ -1299,7 +1324,7 @@ function ManualUpload({ session, onDone, notify }) {
   );
 }
 
-function History({ jobs, scheduleHistory = [], settings, session, reload, notify }) {
+function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify }) {
   const [tab, setTab] = useState("videos");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -1324,6 +1349,20 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
             ? "Approval message sent to Telegram."
             : "Video record deleted.")
       );
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const deleteScheduleLog = async (id, clearAll = false) => {
+    if (clearAll && !confirm("Clear all schedule history logs?")) return;
+    setWorking(clearAll ? "clear_sched" : id);
+    try {
+      const res = await callApi("delete_schedule_history", clearAll ? { clear_all: true } : { id }, session);
+      notify(res.message || "Schedule history updated.");
       await reload();
     } catch (e) {
       notify(e.message, "error");
@@ -1436,7 +1475,22 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
             <StatusPill status={settings?.schedule?.enabled ? "queued" : "idle"} />
           </div>
 
-          <h3 className="sub-heading">Schedule configuration audit log</h3>
+          <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px" }}>
+            <h3 className="sub-heading" style={{ margin: 0 }}>
+              Schedule configuration audit log
+            </h3>
+            {user?.role === "superadmin" && scheduleHistory.length > 0 && (
+              <button
+                type="button"
+                className="danger compact-btn"
+                disabled={Boolean(working)}
+                onClick={() => deleteScheduleLog("", true)}
+              >
+                Clear all logs
+              </button>
+            )}
+          </div>
+
           {scheduleHistory.length ? (
             <div className="table-scroll">
               <table className="lm-table">
@@ -1448,6 +1502,7 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
                     <th>Time (IST)</th>
                     <th>Days</th>
                     <th>GitHub Workflow Sync</th>
+                    {user?.role === "superadmin" && <th>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -1465,6 +1520,20 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
                           {item.note || (item.github_synced ? "Synced" : "Token needs Workflows write scope")}
                         </span>
                       </td>
+                      {user?.role === "superadmin" && (
+                        <td>
+                          {item.id && (
+                            <button
+                              type="button"
+                              className="danger compact-btn"
+                              disabled={Boolean(working)}
+                              onClick={() => deleteScheduleLog(item.id, false)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1706,6 +1775,63 @@ function Analytics({ data, reload }) {
         <article className="panel">
           <LineChart points={data.job_daily || []} label="Video outcomes over time" />
         </article>
+        <article className="panel">
+          <LineChart
+            points={data.failure_daily || []}
+            label="Failures over time by reason"
+            empty="No failures in this period."
+          />
+        </article>
+        <article className="panel">
+          <div className="chart-heading">
+            <span>Failure reasons</span>
+            <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
+          </div>
+          {(data.failures || []).map((row) => (
+            <div key={row.reason} style={{ margin: "14px 0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
+                <span>{row.reason}</span>
+                <strong>{row.total}</strong>
+              </div>
+              <progress
+                style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
+                max={Math.max(...data.failures.map((r) => r.total), 1)}
+                value={row.total}
+              />
+            </div>
+          ))}
+          {!data.failures?.length && <p className="muted">No failures in this period.</p>}
+        </article>
+      </section>
+      <section className="panel" style={{ marginTop: "20px" }}>
+        <span className="section-label">DIAGNOSTICS</span>
+        <h2>Recent failures</h2>
+        {data.recent_failures?.length ? (
+          <div className="table-scroll">
+            <table className="lm-table">
+              <thead>
+                <tr>
+                  <th>Video</th>
+                  <th>Stage</th>
+                  <th>Time</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recent_failures.map((row) => (
+                  <tr key={row.id}>
+                    <td><strong>{row.title}</strong></td>
+                    <td><StatusPill status={row.status} /></td>
+                    <td>{formatDate(row.created_at)}</td>
+                    <td>{row.error || "Approval expired"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="muted">No failures need investigation.</p>
+        )}
       </section>
     </>
   );
@@ -2278,7 +2404,6 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         )}
       </section>
 
-      {/* Direct API Key Entry Form for Superadmin */}
       {user?.role === "superadmin" && (
         <details className="panel collapsible" open>
           <summary>Add or update AI & narration API keys (Anthropic, Gemini, Tavily, ElevenLabs)</summary>
@@ -2515,6 +2640,13 @@ function UsersRolesPage({ session, notify }) {
                 <td><StatusPill status={u.active !== false ? "uploaded" : "failed"} /></td>
               </tr>
             ))}
+            {!loading && !visible.length && (
+              <tr>
+                <td colSpan="7" className="empty-state">
+                  No users match your filters.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -2690,6 +2822,13 @@ function SecurityAuditPage({ session, notify }) {
                 <td className="muted">{event.details || "—"}</td>
               </tr>
             ))}
+            {!loading && !visible.length && (
+              <tr>
+                <td colSpan="7" className="empty-state">
+                  No matching audit events.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -2876,6 +3015,7 @@ export function App() {
         jobs={store.jobs}
         scheduleHistory={store.scheduleHistory}
         settings={store.settings}
+        user={store.user}
         session={session}
         reload={() => load({}, false)}
         notify={notify}
