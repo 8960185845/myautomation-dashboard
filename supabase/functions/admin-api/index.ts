@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import sodium from "npm:libsodium-wrappers";
 
 const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallback;
 const origin = env("ALLOWED_ORIGIN", "https://8960185845.github.io");
@@ -175,21 +176,56 @@ async function getStoredApiKeys(): Promise<Record<string, string>> {
   }
 }
 
+async function syncGithubSecret(secretName: string, secretValue: string) {
+  const owner = env("GITHUB_OWNER");
+  const repo = env("GITHUB_REPOSITORY");
+  const token = env("GITHUB_TOKEN");
+  if (!owner || !repo || !token) return { ok: false, reason: "GitHub token/repo not configured" };
+
+  const base = `https://api.github.com/repos/${owner}/${repo}/actions/secrets`;
+  const keyRes = await fetch(`${base}/public-key`, { headers: ghHeaders() });
+  if (!keyRes.ok) return { ok: false, reason: `Public key fetch failed (${keyRes.status})` };
+  const { key, key_id } = await keyRes.json();
+
+  await sodium.ready;
+  const binKey = sodium.from_base64(key, sodium.base64_variants.ORIGINAL);
+  const binSec = sodium.from_string(secretValue);
+  const encrypted = sodium.crypto_box_seal(binSec, binKey);
+  const encryptedValue = sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL);
+
+  const putRes = await fetch(`${base}/${encodeURIComponent(secretName)}`, {
+    method: "PUT",
+    headers: { ...ghHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ encrypted_value: encryptedValue, key_id }),
+  });
+  if (!putRes.ok && putRes.status !== 201 && putRes.status !== 204) {
+    return { ok: false, reason: `GitHub secret write failed (${putRes.status})` };
+  }
+  return { ok: true };
+}
+
 async function saveProviderKeys(body: any, session: any, req: Request) {
   requireSuperadmin(session);
-  const allowed = ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "TAVILY_API_KEY", "ELEVENLABS_API_KEY"];
   const current = await getStoredApiKeys();
   const updatedNames: string[] = [];
+  const githubSynced: string[] = [];
+  const githubFailed: string[] = [];
+  const wantGithubSync = Boolean(body.sync_github_secrets || body.update_github_secrets);
 
-  for (const key of allowed) {
-    if (typeof body.keys?.[key] === "string") {
-      const trimmed = body.keys[key].trim();
-      if (trimmed === "__CLEAR__") {
-        delete current[key];
-        updatedNames.push(`${key} (removed)`);
-      } else if (trimmed.length > 0) {
-        current[key] = trimmed;
-        updatedNames.push(key);
+  for (const [rawKey, rawVal] of Object.entries(body.keys || {})) {
+    const key = String(rawKey).trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{2,63}$/.test(key) || typeof rawVal !== "string") continue;
+    const trimmed = rawVal.trim();
+    if (trimmed === "__CLEAR__") {
+      delete current[key];
+      updatedNames.push(`${key} (removed)`);
+    } else if (trimmed.length > 0) {
+      current[key] = trimmed;
+      updatedNames.push(key);
+      if (wantGithubSync) {
+        const res = await syncGithubSecret(key, trimmed);
+        if (res.ok) githubSynced.push(key);
+        else githubFailed.push(`${key}: ${res.reason}`);
       }
     }
   }
@@ -205,9 +241,15 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   return {
     ok: true,
     configured: Object.keys(current),
-    message: `Saved server-side credentials (${updatedNames.join(", ")}).`,
+    github_synced: githubSynced,
+    message: githubFailed.length
+      ? `Saved in Studio (${updatedNames.join(", ")}), but GitHub sync failed: ${githubFailed.join("; ")}`
+      : githubSynced.length
+      ? `Saved & synced to GitHub Secrets (${githubSynced.join(", ")}).`
+      : `Saved server-side credentials (${updatedNames.join(", ")}).`,
   };
 }
+
 
 async function probeGithubAndYoutube() {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
@@ -1191,7 +1233,10 @@ Deno.serve(async (req) => {
         cities,
         city: cities.join(", "),
         country: String(body.settings?.country || "IN").slice(0, 2).toUpperCase(),
-        llm_provider: body.settings?.llm_provider === "anthropic" ? "anthropic" : "gemini",
+          llm_provider: ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.settings?.llm_provider)
+          ? body.settings.llm_provider
+          : "gemini",
+
         duration: [45, 60].includes(Number(body.settings?.duration)) ? Number(body.settings.duration) : 60,
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
@@ -1237,6 +1282,9 @@ Deno.serve(async (req) => {
       const tavilyOk = gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY) || usedProviders.has("tavily");
       const elevenlabsOk =
         gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY) || usedProviders.has("elevenlabs");
+      const openrouterOk = gh.secretNames.has("OPENROUTER_API_KEY") || Boolean(storedKeys.OPENROUTER_API_KEY);
+      const groqOk = gh.secretNames.has("GROQ_API_KEY") || Boolean(storedKeys.GROQ_API_KEY);
+      const openaiOk = gh.secretNames.has("OPENAI_API_KEY") || Boolean(storedKeys.OPENAI_API_KEY);
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
@@ -1246,6 +1294,9 @@ Deno.serve(async (req) => {
         database: true,
         gemini: geminiOk,
         anthropic: anthropicOk,
+        openrouter: openrouterOk,
+        groq: groqOk,
+        openai: openaiOk,
         tavily: tavilyOk,
         elevenlabs: elevenlabsOk,
         youtube: youtubeOk,
@@ -1260,11 +1311,27 @@ Deno.serve(async (req) => {
         database: "Supabase database",
         gemini: storedKeys.GEMINI_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
         anthropic: storedKeys.ANTHROPIC_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
+        openrouter: storedKeys.OPENROUTER_API_KEY
+          ? "Saved in Studio & GitHub"
+          : gh.secretNames.has("OPENROUTER_API_KEY")
+          ? "GitHub Actions"
+          : "Optional",
+        groq: storedKeys.GROQ_API_KEY
+          ? "Saved in Studio & GitHub"
+          : gh.secretNames.has("GROQ_API_KEY")
+          ? "GitHub Actions"
+          : "Optional",
+        openai: storedKeys.OPENAI_API_KEY
+          ? "Saved in Studio & GitHub"
+          : gh.secretNames.has("OPENAI_API_KEY")
+          ? "GitHub Actions"
+          : "Optional",
         tavily: storedKeys.TAVILY_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
         elevenlabs: storedKeys.ELEVENLABS_API_KEY ? "Saved in Studio & GitHub" : "Optional (ElevenLabs)",
         youtube: "GitHub Actions",
         approval_webhook: "Telegram → Supabase",
       };
+
 
       const details: Record<string, { label?: string; note?: string }> = {};
       if (!anthropicOk) {
