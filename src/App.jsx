@@ -910,7 +910,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               <small>Last update: {formatDate(data.updated_at || data.started_at)}</small>
             </div>
           )}
-          {data.error && <p className="notice error">{data.error}</p>}
+          {data.error && !isRunningNow && <p className="notice error">{data.error}</p>}
           <ol className="stage-track">
             {steps.map((label, index) => (
               <li key={label} className={index < active ? "done" : index === active ? "active" : ""}>
@@ -1383,16 +1383,90 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   return (
     <section className="panel history-panel">
-      <div className="lm-tabs">
+           <div className="lm-tabs">
         <button type="button" className={tab === "videos" ? "active" : ""} onClick={() => setTab("videos")}>
           Video history ({jobs.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "failed" ? "active" : ""}
+          onClick={() => {
+            setTab("failed");
+            setStatus("all");
+          }}
+        >
+          Failed jobs ({jobs.filter((j) => ["failed", "upload_failed", "rejected", "expired"].includes(j.status)).length})
         </button>
         <button type="button" className={tab === "schedule" ? "active" : ""} onClick={() => setTab("schedule")}>
           Schedule history ({scheduleHistory.length})
         </button>
       </div>
 
-      {tab === "videos" ? (
+           {tab === "failed" ? (
+        <>
+          <div className="toolbar">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search failed jobs by title, topic, or error…"
+            />
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">All failed statuses</option>
+              <option value="failed">Failed</option>
+              <option value="upload_failed">Upload failed</option>
+              <option value="rejected">Rejected</option>
+              <option value="expired">Expired</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {jobs
+              .filter((j) => ["failed", "upload_failed", "rejected", "expired"].includes(j.status))
+              .filter(
+                (j) =>
+                  (status === "all" || j.status === status) &&
+                  `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
+              )
+              .map((job) => (
+                <article className="history-row" key={job.id}>
+                  <div className="history-main">
+                    <div className="history-title">
+                      <h3>{job.title || "Untitled failed job"}</h3>
+                      <StatusPill status={job.status} />
+                    </div>
+                    <p>
+                      {job.topic || "Video generation"} · {formatDate(job.created_at)}
+                    </p>
+                    {job.error && <p className="notice error">{job.error}</p>}
+                  </div>
+                  <div className="row-actions">
+                    {job.status === "upload_failed" && (
+                      <button
+                        className="primary"
+                        disabled={Boolean(working)}
+                        onClick={() => act("retry_upload", job.id)}
+                      >
+                        {working === job.id + "retry_upload" ? "Starting…" : "Retry upload"}
+                      </button>
+                    )}
+                    <button
+                      className="danger"
+                      disabled={Boolean(working)}
+                      onClick={() => act("delete_job", job.id)}
+                    >
+                      {working === job.id + "delete_job" ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            {!jobs.filter((j) => ["failed", "upload_failed", "rejected", "expired"].includes(j.status)).length && (
+              <div className="empty-state">
+                <h3>No failed jobs</h3>
+                <p>Failed, rejected, or expired runs will appear here.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "videos" ? (
         <>
           <div className="toolbar">
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search videos by title or topic…" />
