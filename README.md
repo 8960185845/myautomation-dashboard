@@ -1,0 +1,32 @@
+# Arshad Media Studio dashboard
+
+Static GitHub Pages admin UI backed by a protected Supabase Edge Function.
+
+## One-time deployment
+
+1. In Supabase SQL Editor, run `supabase/migrations/202612030001_admin_portal.sql`.
+2. Deploy `supabase/functions/admin-api` with JWT verification disabled.
+3. In this GitHub repository, open **Settings → Secrets and variables → Actions**.
+4. Add variable `SUPABASE_URL` with `https://urmbhwxlqdixvhajoimp.supabase.co`.
+5. Add repository secret `SUPABASE_PUBLISHABLE_KEY` with the Supabase publishable/anon key. This key is designed for browser use; sensitive access remains behind the Edge Function and RLS.
+6. Open **Settings → Pages → Build and deployment** and choose **GitHub Actions**.
+7. Run **Actions → Deploy admin dashboard → Run workflow**, or push to `main`.
+
+The site URL is `https://8960185845.github.io/myautomation-dashboard/`.
+
+## Local preview
+
+```bash
+npm install
+npm run dev
+```
+
+Append `?preview=1` to inspect the UI without calling Supabase.
+
+## Security
+
+- GitHub, Telegram, Cloudinary and database secrets remain in Supabase Edge Function secrets.
+- The public repository contains no private credentials.
+- OTP codes expire after 15 minutes, attempts are limited, and admin sessions expire after 15 minutes of inactivity.
+- Row Level Security blocks browser access to the underlying tables.
+
