@@ -550,20 +550,19 @@ function Login({ onLogin }) {
 
 function RefreshArrowIcon({ spinning }) {
   return (
-    <span
+    <svg
+      className={`refresh-icon ${spinning ? "is-spinning" : ""}`}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        fontSize: "1.05rem",
-        lineHeight: 1,
-        transformOrigin: "center",
-        animation: spinning ? "amRefreshSpin 0.75s linear infinite" : "none",
-      }}
     >
-      ↻
-    </span>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
   );
 }
 
@@ -1165,6 +1164,15 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
 
 function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
+  const getModelForProvider = (provider, src = defaults) => {
+    if (provider === "anthropic") return src.anthropic_model || PROVIDER_CONFIG.anthropic.defaultModel;
+    if (provider === "groq") return src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
+    if (provider === "openrouter") return src.openrouter_model || PROVIDER_CONFIG.openrouter.defaultModel;
+    if (provider === "openai") return src.openai_model || PROVIDER_CONFIG.openai.defaultModel;
+    return src.gemini_model || PROVIDER_CONFIG.gemini.defaultModel;
+  };
+
+  const initialProvider = defaults.llm_provider || "gemini";
   const [form, setForm] = useState({
     topic_mode: "auto",
     manual_topic: "",
@@ -1175,8 +1183,8 @@ function Generate({ data, voices, session, onDone, notify }) {
     duration: Number(defaults.duration || 60),
     voice_id: "",
     visual_mode: defaults.visual_mode || "multi_source",
-    llm_provider: defaults.llm_provider || "gemini",
-    gemini_model: defaults.gemini_model || "gemini-4-hydrogen",
+    llm_provider: initialProvider,
+    llm_model: getModelForProvider(initialProvider, defaults),
     cities: parseCities(defaults),
     country: defaults.country || "IN",
     allow_another_today: false,
@@ -1184,6 +1192,7 @@ function Generate({ data, voices, session, onDone, notify }) {
 
   useEffect(() => {
     if (!data) return;
+    const prov = data.llm_provider || "gemini";
     setForm((prev) => ({
       ...prev,
       audio_language: data.audio_language || prev.audio_language,
@@ -1191,8 +1200,8 @@ function Generate({ data, voices, session, onDone, notify }) {
       privacy: data.privacy || prev.privacy,
       duration: Number(data.duration || prev.duration || 60),
       visual_mode: data.visual_mode || prev.visual_mode,
-      llm_provider: data.llm_provider || prev.llm_provider || "gemini",
-      gemini_model: data.gemini_model || prev.gemini_model || "gemini-4-hydrogen",
+      llm_provider: prov,
+      llm_model: getModelForProvider(prov, data),
       country: data.country || prev.country || "IN",
       cities: parseCities(data),
     }));
@@ -1205,7 +1214,11 @@ function Generate({ data, voices, session, onDone, notify }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const payload = { ...form, city: form.cities.join(", ") };
+      const payload = {
+        ...form,
+        city: form.cities.join(", "),
+        gemini_model: form.llm_provider === "gemini" ? form.llm_model : defaults.gemini_model,
+      };
       const result = await callApi("generate", { inputs: payload }, session);
       notify(result.message || "Generation queued in GitHub Actions.");
       onDone?.();
@@ -1217,6 +1230,7 @@ function Generate({ data, voices, session, onDone, notify }) {
   };
 
   const compatible = voices.filter((v) => v.language === form.audio_language || v.language === "Multilingual");
+  const activeProviderCfg = PROVIDER_CONFIG[form.llm_provider] || PROVIDER_CONFIG.gemini;
 
   return (
     <form className="generate-layout" onSubmit={submit}>
@@ -1296,7 +1310,17 @@ function Generate({ data, voices, session, onDone, notify }) {
             </label>
             <label>
               AI writing provider
-              <select value={form.llm_provider} onChange={(e) => set("llm_provider", e.target.value)}>
+              <select
+                value={form.llm_provider}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    llm_provider: nextProv,
+                    llm_model: getModelForProvider(nextProv, defaults),
+                  }));
+                }}
+              >
                 {Object.entries(PROVIDER_CONFIG).map(([k, cfg]) => (
                   <option value={k} key={k}>
                     {cfg.label}
@@ -1305,13 +1329,16 @@ function Generate({ data, voices, session, onDone, notify }) {
               </select>
             </label>
             <label>
-              Gemini model
-              <select value={form.gemini_model} onChange={(e) => set("gemini_model", e.target.value)}>
-                {PROVIDER_CONFIG.gemini.models.map((m) => (
+              {activeProviderCfg.label} model
+              <select value={form.llm_model} onChange={(e) => set("llm_model", e.target.value)}>
+                {activeProviderCfg.models.map((m) => (
                   <option value={m.value} key={m.value}>
                     {m.label}
                   </option>
                 ))}
+                {!activeProviderCfg.models.some((m) => m.value === form.llm_model) && form.llm_model && (
+                  <option value={form.llm_model}>{form.llm_model}</option>
+                )}
               </select>
             </label>
             <label className="span-two">
@@ -2729,17 +2756,13 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
               Click any card to add or replace its API key/secret, or use <strong>+ Add API</strong> to add another provider.
             </p>
           </div>
-          <div className="live-check-bar">
+              <div className="live-check-bar">
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
-            {user?.role === "superadmin" && (
-              <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
-                + Add API
-              </button>
-            )}
             <button type="button" className="secondary compact-btn" disabled={checking} onClick={() => runLiveCheck(true)}>
               {checking ? "Verifying…" : "Verify connections now"}
             </button>
           </div>
+
         </div>
 
         <div className="secret-grid">
