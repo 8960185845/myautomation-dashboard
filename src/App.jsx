@@ -20,25 +20,36 @@ const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const formatDate = (value) =>
   value
-    ? new Intl.DateTimeFormat("en-IN", {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: "Asia/Kolkata",
-      }).format(new Date(value))
+    ? new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
     : "—";
 
-const formatRelativeTime = (iso) => {
-  if (!iso) return "";
-  const diffMs = new Date(iso).getTime() - Date.now();
-  if (diffMs <= 0) return "Starting shortly…";
-  const mins = Math.round(diffMs / 60000);
-  if (mins < 60) return `in ${mins} min`;
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  if (hrs < 24) return `in ${hrs}h ${remMins}m`;
-  const days = Math.floor(hrs / 24);
-  return `in ${days}d ${hrs % 24}h`;
-};
+// Compute next upcoming scheduled run(s) in Asia/Kolkata (IST)
+function getUpcomingRunsIST(schedule, count = 3) {
+  if (!schedule?.enabled) return [];
+  const allowedDays = Array.isArray(schedule.days) && schedule.days.length ? schedule.days : [0, 1, 2, 3, 4, 5, 6];
+  const [hh, mm] = String(schedule.time || "09:00").split(":").map(Number);
+  const now = new Date();
+  const results = [];
+
+  for (let offset = 0; offset < 14 && results.length < count; offset++) {
+    const candidate = new Date(now.getTime() + offset * 86400_000);
+    // Convert candidate date parts in IST
+    const istParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(candidate);
+    const runDate = new Date(`${istParts}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+05:30`);
+    const istWeekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
+      new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", weekday: "short" }).format(runDate)
+    );
+    if (allowedDays.includes(istWeekday) && runDate.getTime() > now.getTime()) {
+      results.push(runDate);
+    }
+  }
+  return results;
+}
 
 const parseCities = (settings) => {
   if (Array.isArray(settings?.cities)) return settings.cities.filter(Boolean);
@@ -58,7 +69,7 @@ const formatCitySummary = (cities, country = "IN") => {
 
 const readCachedUser = () => {
   try {
-    const raw = localStorage.getItem("admin_user_meta");
+    const raw = localStorage.getItem("admin_user");
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -86,7 +97,7 @@ const deviceMeta = () => {
 const emptyStore = {
   overview: {
     status: "idle",
-    stage: "Ready for next video",
+    stage: "Ready for a new video",
     total: 0,
     pending: 0,
     approved: 0,
@@ -94,7 +105,7 @@ const emptyStore = {
     failed: 0,
     current_job: null,
     latest_job: null,
-    schedule: { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], next_run_at: null },
+    schedule: { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
     selection: {
       audio: "English",
       subtitles: "Hindi",
@@ -135,6 +146,7 @@ const emptyStore = {
   secrets: {},
   secretLocations: {},
   secretDetails: {},
+  workflowCron: "",
   secretsCheckedAt: "",
   user: readCachedUser(),
 };
@@ -143,15 +155,11 @@ const demo = {
   ...emptyStore,
   overview: {
     ...emptyStore.overview,
+    status: "idle",
+    stage: "Latest video published on YouTube",
     total: 1,
     uploaded: 1,
-    schedule: {
-      enabled: true,
-      time: "18:30",
-      days: [0, 1, 2, 3, 4, 5, 6],
-      github_synced: true,
-      next_run_at: new Date(Date.now() + 5400_000).toISOString(),
-    },
+    schedule: { enabled: true, time: "09:00", days: [1, 2, 3, 4, 5], github_synced: true },
     latest_job: {
       id: "sample-2",
       title: "Mumbai Assembly Adjourned Amid Severe Monsoon",
@@ -167,7 +175,7 @@ const demo = {
       created_at: new Date().toISOString(),
     },
   },
-  user: { username: "superadmin", display_name: "Arshad Kamal", role: "superadmin" },
+  user: { username: "superadmin", display_name: "Super Administrator", role: "superadmin" },
 };
 
 async function callApi(action, payload = {}, session = "") {
@@ -176,7 +184,7 @@ async function callApi(action, payload = {}, session = "") {
     if (action === "secrets_status")
       return { secrets: demo.secrets, locations: {}, details: {}, checked_at: new Date().toISOString() };
     if (action === "me") return { user: demo.user };
-    if (action === "request_password_otp") return { challenge_id: "demo-pw-otp" };
+    if (action === "request_password_otp") return { challenge_id: "demo-cid" };
     return demo[action] ?? { ok: true };
   }
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
@@ -303,11 +311,7 @@ function Login({ onLogin }) {
         if (nextPassword.password !== nextPassword.confirm) throw new Error("New passwords do not match.");
         await callApi(
           "change_own_password",
-          {
-            current_password: credentials.password,
-            new_password: nextPassword.password,
-            from_login_flow: true,
-          },
+          { current_password: credentials.password, new_password: nextPassword.password },
           data.session_token
         );
         await callApi("logout", {}, data.session_token);
@@ -341,7 +345,7 @@ function Login({ onLogin }) {
         <p className="muted">
           {mode === "change"
             ? "Confirm your current password and Telegram OTP before setting a new password."
-            : "Every account requires its password and a device-bound OTP."}
+            : "Every account requires its password and a device-bound OTP. Login alerts include the account, IP, browser and device details."}
         </p>
         {!challenge ? (
           <form
@@ -610,19 +614,20 @@ function Header({
   );
 }
 
-/* 2-Step Password Change Modal Requiring Telegram OTP */
+/* Two-Step Password Change Modal Requiring Live 6-Digit Telegram OTP */
 function PasswordModal({ open, onClose, session, notify }) {
   const [own, setOwn] = useState({ current_password: "", new_password: "", confirm: "" });
   const [challengeId, setChallengeId] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const resetAndClose = () => {
-    setOwn({ current_password: "", new_password: "", confirm: "" });
-    setChallengeId("");
-    setOtpCode("");
-    onClose();
-  };
+  useEffect(() => {
+    if (!open) {
+      setChallengeId("");
+      setOtpCode("");
+      setOwn({ current_password: "", new_password: "", confirm: "" });
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -640,7 +645,7 @@ function PasswordModal({ open, onClose, session, notify }) {
         session
       );
       setChallengeId(res.challenge_id);
-      notify("6-digit verification code sent to your Telegram chat.");
+      notify("6-digit verification OTP sent to your Telegram.");
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -648,7 +653,7 @@ function PasswordModal({ open, onClose, session, notify }) {
     }
   };
 
-  const confirmWithOtp = async (e) => {
+  const confirmOtpStep = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
@@ -658,12 +663,13 @@ function PasswordModal({ open, onClose, session, notify }) {
           current_password: own.current_password,
           new_password: own.new_password,
           challenge_id: challengeId,
-          otp_code: otpCode,
+          code: otpCode,
+          require_otp: true,
         },
         session
       );
-      notify("Password changed securely after Telegram OTP verification!");
-      resetAndClose();
+      notify("Password updated after OTP verification. Security confirmation sent to Telegram.");
+      onClose();
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -672,11 +678,11 @@ function PasswordModal({ open, onClose, session, notify }) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={resetAndClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{challengeId ? "Enter Telegram OTP to confirm" : "Change password (requires Telegram OTP)"}</h3>
-          <button type="button" className="toast-close" onClick={resetAndClose}>
+          <button type="button" className="toast-close" onClick={onClose}>
             ×
           </button>
         </div>
@@ -684,7 +690,7 @@ function PasswordModal({ open, onClose, session, notify }) {
         {!challengeId ? (
           <>
             <p className="muted">
-              Step 1 of 2: Verify your current password. We will send a 6-digit OTP to Telegram before updating your password.
+              Step 1 of 2: Verify your current password and choose a new password. We will send a 6-digit OTP to Telegram before applying the change.
             </p>
             <form onSubmit={requestOtpStep}>
               <label>
@@ -722,9 +728,9 @@ function PasswordModal({ open, onClose, session, notify }) {
               </label>
               <div className="button-row form-actions-row">
                 <button className="primary" disabled={saving}>
-                  {saving ? "Sending OTP…" : "Send OTP to Telegram →"}
+                  {saving ? "Sending OTP…" : "Send Telegram OTP →"}
                 </button>
-                <button type="button" className="secondary" onClick={resetAndClose}>
+                <button type="button" className="secondary" onClick={onClose}>
                   Cancel
                 </button>
               </div>
@@ -733,9 +739,9 @@ function PasswordModal({ open, onClose, session, notify }) {
         ) : (
           <>
             <p className="muted">
-              Step 2 of 2: Enter the 6-digit OTP sent to your Telegram chat to finalize the password change.
+              Step 2 of 2: Enter the 6-digit OTP sent to your Telegram chat to finalize your password update.
             </p>
-            <form onSubmit={confirmWithOtp}>
+            <form onSubmit={confirmOtpStep}>
               <label>
                 6-digit Telegram OTP
                 <input
@@ -751,7 +757,7 @@ function PasswordModal({ open, onClose, session, notify }) {
               </label>
               <div className="button-row form-actions-row">
                 <button className="primary" disabled={saving || otpCode.length !== 6}>
-                  {saving ? "Verifying…" : "Verify OTP & Save Password"}
+                  {saving ? "Verifying & updating…" : "Verify OTP & Save Password"}
                 </button>
                 <button type="button" className="secondary" onClick={() => setChallengeId("")}>
                   Back
@@ -779,47 +785,53 @@ function Metric({ label, value, hint }) {
   );
 }
 
-function Overview({ data, navigate, session, reload, notify, isSuperadmin }) {
+function Overview({ data, settings, navigate, user, session, notify, reload }) {
+  const [triggering, setTriggering] = useState(false);
   const current = data.selection || {};
-  const sched = data.schedule || {};
   const steps = ["Queued", "Research", "Video", "Your approval", "YouTube"];
   const progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
-  const [triggering, setTriggering] = useState(false);
 
-  const isRunningPipeline = ["queued", "running", "approved", "uploading"].includes(data.status);
-  const hasAwaiting = data.pending > 0 || data.status === "awaiting_approval";
+  const sched = settings?.schedule || data.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6] };
+  const nextRuns = getUpcomingRunsIST(sched, 2);
 
-  const active = ["approved", "uploading"].includes(data.status)
-    ? 4
-    : hasAwaiting
-    ? 3
-    : ["queued", "running"].includes(data.status)
-    ? progress >= 94
+  const isRunningNow = ["queued", "running", "approved", "uploading"].includes(data.status);
+  const latestUploaded =
+    data.status === "uploaded" ||
+    (data.status === "idle" &&
+      (data.latest_job?.status === "uploaded" ||
+        data.current_job?.status === "uploaded" ||
+        /uploaded to youtube/i.test(String(data.stage || ""))));
+
+  const active = isRunningNow
+    ? ["approved", "uploading"].includes(data.status)
+      ? 4
+      : progress >= 94
       ? 3
       : progress >= 55
       ? 2
       : progress >= 5
       ? 1
       : 0
-    : data.latest_job?.status === "uploaded"
+    : data.pending > 0 || data.status === "awaiting_approval"
+    ? 3
+    : latestUploaded
     ? 5
     : -1;
 
-  const pillStatus = isRunningPipeline ? data.status : hasAwaiting ? "awaiting_approval" : "idle";
-  const headline = isRunningPipeline
-    ? data.stage
-    : hasAwaiting
-    ? "Draft ready — awaiting your Telegram approval"
-    : sched.enabled && sched.next_run_at
-    ? `Idle · Next scheduled video ${formatRelativeTime(sched.next_run_at)}`
-    : "Ready to generate a new video";
+  const displayHeadline = isRunningNow
+    ? data.stage || "Video generation in progress"
+    : sched?.enabled && nextRuns[0]
+    ? `Next scheduled video: ${formatDate(nextRuns[0])}`
+    : latestUploaded
+    ? "Latest video published on YouTube"
+    : data.stage || "Ready for a new video";
 
-  const runScheduledNow = async () => {
+  const triggerScheduledNow = async () => {
     setTriggering(true);
     try {
-      const res = await callApi("run_scheduled_now", {}, session);
-      notify(res.message || "Scheduled video run triggered!");
-      await reload();
+      const res = await callApi("run_schedule_now", {}, session);
+      notify(res.message || "Scheduled video generation started now!");
+      reload?.();
     } catch (e) {
       notify(e.message, "error");
     } finally {
@@ -832,14 +844,30 @@ function Overview({ data, navigate, session, reload, notify, isSuperadmin }) {
       <section className="overview-grid">
         <article className="panel status-panel">
           <div className="status-line">
-            <StatusPill status={pillStatus} />
-            {data.started_at && <span>Last pipeline run: {formatDate(data.updated_at || data.started_at)}</span>}
+            <StatusPill
+              status={
+                isRunningNow
+                  ? data.status
+                  : sched?.enabled
+                  ? "queued"
+                  : latestUploaded
+                  ? "uploaded"
+                  : data.status
+              }
+            />
+            {isRunningNow && data.started_at ? (
+              <span>Started {formatDate(data.started_at)}</span>
+            ) : (
+              data.started_at && <span>Last run {formatDate(data.updated_at || data.started_at)}</span>
+            )}
           </div>
-          <h2>{headline}</h2>
+          <h2>{displayHeadline}</h2>
           <p>
-            {isRunningPipeline
-              ? "Live status refreshes every 5 seconds while GitHub Actions builds your video."
-              : "Every generated or scheduled video stops privately in Telegram for your approval before publishing to YouTube."}
+            {isRunningNow
+              ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
+              : sched?.enabled
+              ? `Automatic schedule is active at ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}). Every generated draft still pauses in Telegram for your approval.`
+              : "Automatic schedule is paused. Create a video anytime or enable daily scheduling."}
           </p>
           {["queued", "running"].includes(data.status) && (
             <div className="live-progress">
@@ -862,16 +890,16 @@ function Overview({ data, navigate, session, reload, notify, isSuperadmin }) {
           </ol>
           <div className="button-row">
             <button className="primary" onClick={() => navigate("Generate")}>
-              Create video now
+              Create video
             </button>
-            {isSuperadmin && (
+            {user?.role === "superadmin" && (
               <button className="secondary" onClick={() => navigate("Schedule")}>
-                {sched.enabled ? "Edit schedule" : "Set up schedule"}
+                {sched?.enabled ? `Scheduled · ${sched.time} IST` : "Set up schedule"}
               </button>
             )}
             {data.current_job && (
               <button className="secondary" onClick={() => navigate("History")}>
-                Open History
+                View in History
               </button>
             )}
           </div>
@@ -913,59 +941,59 @@ function Overview({ data, navigate, session, reload, notify, isSuperadmin }) {
         </article>
       </section>
 
-      {/* Dedicated Scheduled Video Card Right on Overview! */}
-      <article className="panel overview-schedule-card">
-        <div className="overview-schedule-left">
-          <div className="status-line">
-            <span className="section-label">SCHEDULED VIDEO AUTOMATION</span>
-            <StatusPill status={sched.enabled ? "queued" : "idle"} />
-            {sched.enabled && (
-              <span className={`sync-pill ${sched.github_synced ? "ok" : "warn"}`}>
-                {sched.github_synced ? "✓ GitHub Cron Synced" : "⚠ Needs GitHub Workflows Write Scope"}
-              </span>
-            )}
-          </div>
+      {/* Dedicated Scheduled Video Card right on Overview */}
+      <article className="panel current-job schedule-overview-card">
+        <div>
+          <span className="section-label">SCHEDULED VIDEO AUTOMATION</span>
           <h3>
-            {sched.enabled && sched.next_run_at
-              ? `Next automatic creation: ${formatDate(sched.next_run_at)} IST (${formatRelativeTime(sched.next_run_at)})`
-              : "Automatic schedule is currently paused"}
+            {sched?.enabled
+              ? nextRuns[0]
+                ? `Upcoming run: ${formatDate(nextRuns[0])} IST`
+                : `Scheduled at ${sched.time} IST`
+              : "No automatic schedule enabled"}
           </h3>
-          <p className="muted">
-            {sched.enabled
-              ? `Runs at ${sched.time || "09:00"} IST on ${(sched.days || [0, 1, 2, 3, 4, 5, 6])
-                  .map((d) => dayNames[d])
-                  .join(", ")} · Coverage: ${current.city || "Nationwide"}`
-              : "Enable a daily or weekly schedule to automatically research, narrate, and send drafts to Telegram."}
+          <p>
+            {sched?.enabled ? (
+              <>
+                Days: <strong>{(sched.days || []).map((d) => dayNames[d]).join(", ")}</strong> ·{" "}
+                {sched.github_synced === false ? (
+                  <span style={{ color: "var(--danger)" }}>
+                    GitHub workflow sync blocked (grant Workflows write permission to GITHUB_TOKEN)
+                  </span>
+                ) : (
+                  <span style={{ color: "var(--green)" }}>Synced with GitHub Actions cron</span>
+                )}
+              </>
+            ) : (
+              "Turn on automatic scheduling to generate daily drafts at your preferred IST time."
+            )}
           </p>
         </div>
-        {isSuperadmin && (
-          <div className="button-row">
-            <button
-              type="button"
-              className="primary"
-              disabled={triggering || isRunningPipeline}
-              onClick={runScheduledNow}
-            >
-              {triggering ? "Starting…" : "Run scheduled job now"}
-            </button>
-            <button type="button" className="secondary" onClick={() => navigate("Schedule")}>
-              Configure schedule
-            </button>
-          </div>
-        )}
+        <div className="button-row">
+          {user?.role === "superadmin" && (
+            <>
+              <button className="secondary compact-btn" disabled={triggering} onClick={triggerScheduledNow}>
+                {triggering ? "Starting…" : "Run scheduled job now"}
+              </button>
+              <button className="primary compact-btn" onClick={() => navigate("Schedule")}>
+                Configure schedule
+              </button>
+            </>
+          )}
+        </div>
       </article>
 
       <section className="metrics-grid">
         <Metric label="Total videos" value={data.total} />
         <Metric label="Awaiting your approval" value={data.pending} />
-        <Metric label="Uploaded to YouTube" value={data.uploaded} />
+        <Metric label="Uploaded" value={data.uploaded} />
         <Metric label="Needs attention" value={data.failed} />
       </section>
 
       {data.current_job && (
         <article className="panel current-job">
           <div>
-            <span className="section-label">RECENT COMPLETED / ACTIVE VIDEO</span>
+            <span className="section-label">LATEST COMPLETED / ACTIVE VIDEO</span>
             <h3>{data.current_job.title}</h3>
             <p>
               {data.current_job.topic || "Video generation"} · {formatDate(data.current_job.created_at)}
@@ -983,7 +1011,7 @@ function Overview({ data, navigate, session, reload, notify, isSuperadmin }) {
   );
 }
 
-function Generate({ data, voices, session, onDone, notify, navigate }) {
+function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
   const [form, setForm] = useState({
     topic_mode: "auto",
@@ -1026,8 +1054,7 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
       const payload = { ...form, city: form.cities.join(", ") };
       const result = await callApi("generate", { inputs: payload }, session);
       notify(result.message || "Generation queued in GitHub Actions.");
-      await onDone?.();
-      navigate("Overview");
+      onDone?.();
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -1348,11 +1375,6 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
                     <span>Subtitles: {job.subtitle_language || "—"}</span>
                     <span>{job.privacy_status || "private"}</span>
                   </div>
-                  {job.status === "approved" && (
-                    <p className="approved-hint">
-                      Approved in Telegram. Click <strong>Upload to YouTube</strong> to start or retry the GitHub Actions upload runner.
-                    </p>
-                  )}
                   <details className="dropdown-details">
                     <summary>Description and diagnostics</summary>
                     <div className="details-body">
@@ -1403,30 +1425,29 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
               <span className="section-label">CURRENT ACTIVE SCHEDULE</span>
               <h3>
                 {settings?.schedule?.enabled
-                  ? `Next run: ${formatDate(settings.schedule.next_run_at)} IST (${formatRelativeTime(settings.schedule.next_run_at)})`
+                  ? `Active · ${settings?.schedule?.time || "09:00"} IST`
                   : "Automatic schedule is paused"}
               </h3>
               <p className="muted">
-                Time: {settings?.schedule?.time || "09:00"} IST · Days:{" "}
-                {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Coverage:{" "}
+                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Coverage:{" "}
                 {formatCitySummary(parseCities(settings), settings?.country)}
               </p>
             </div>
             <StatusPill status={settings?.schedule?.enabled ? "queued" : "idle"} />
           </div>
 
-          <h3 className="sub-heading">Schedule audit & cron sync log</h3>
+          <h3 className="sub-heading">Schedule configuration audit log</h3>
           {scheduleHistory.length ? (
             <div className="table-scroll">
               <table className="lm-table">
                 <thead>
                   <tr>
-                    <th>Changed At (IST)</th>
-                    <th>User</th>
-                    <th>State</th>
-                    <th>Scheduled Time</th>
+                    <th>Updated at</th>
+                    <th>Changed by</th>
+                    <th>Schedule state</th>
+                    <th>Time (IST)</th>
                     <th>Days</th>
-                    <th>GitHub Cron Status</th>
+                    <th>GitHub Workflow Sync</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1437,9 +1458,13 @@ function History({ jobs, scheduleHistory = [], settings, session, reload, notify
                       <td>
                         <StatusPill status={item.enabled ? "queued" : "idle"} />
                       </td>
-                      <td>{item.time || "09:00"} IST</td>
-                      <td>{(item.days || []).map((d) => dayNames[d]).join(", ")}</td>
-                      <td>{item.note}</td>
+                      <td>{item.time || "09:00"}</td>
+                      <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
+                      <td>
+                        <span style={{ color: item.github_synced ? "var(--green)" : "var(--danger)", fontWeight: 600 }}>
+                          {item.note || (item.github_synced ? "Synced" : "Token needs Workflows write scope")}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1585,15 +1610,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
                     const isHovered = idx === hoverIndex;
                     if (p.value === 0 && !isHovered) return null;
                     return (
-                      <circle
-                        key={p.day}
-                        cx={p.x}
-                        cy={p.y}
-                        r={isHovered ? "7.5" : "5.5"}
-                        fill={color}
-                        stroke="#fff"
-                        strokeWidth="2.5"
-                      />
+                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "7.5" : "5.5"} fill={color} stroke="#fff" strokeWidth="2.5" />
                     );
                   })}
                 </g>
@@ -1696,13 +1713,11 @@ function Analytics({ data, reload }) {
 
 function Voices({ voices, session, reload, notify }) {
   const [filter, setFilter] = useState("All");
-  const [showAll, setShowAll] = useState(false);
   const [form, setForm] = useState({ name: "", language: "English", voice_id: "" });
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const filtered = voices.filter((v) => filter === "All" || v.language === filter);
-  const shown = showAll ? filtered : filtered.slice(0, 9);
   const isCustomVoice = (v) => v.provider === "ElevenLabs" || typeof v.id === "number" || /^\d+$/.test(String(v.id));
 
   const add = async (e) => {
@@ -1765,15 +1780,7 @@ function Voices({ voices, session, reload, notify }) {
           </div>
           <div className="segmented small">
             {["All", "Hindi", "English", "Multilingual"].map((x) => (
-              <button
-                key={x}
-                type="button"
-                className={filter === x ? "active" : ""}
-                onClick={() => {
-                  setFilter(x);
-                  setShowAll(false);
-                }}
-              >
+              <button key={x} type="button" className={filter === x ? "active" : ""} onClick={() => setFilter(x)}>
                 {x}
               </button>
             ))}
@@ -1781,7 +1788,7 @@ function Voices({ voices, session, reload, notify }) {
         </div>
 
         <div className="voice-grid">
-          {shown.map((v) => {
+          {filtered.map((v) => {
             const custom = isCustomVoice(v);
             return (
               <article className="voice-card" key={v.id}>
@@ -1799,14 +1806,7 @@ function Voices({ voices, session, reload, notify }) {
                       type="button"
                       className="secondary compact-btn"
                       disabled={busy}
-                      onClick={() =>
-                        setEditing({
-                          id: v.id,
-                          name: v.name,
-                          language: v.language || "English",
-                          voice_id: v.voice_id || "",
-                        })
-                      }
+                      onClick={() => setEditing({ id: v.id, name: v.name, language: v.language || "English", voice_id: v.voice_id || "" })}
                     >
                       Edit
                     </button>
@@ -1843,7 +1843,7 @@ function Voices({ voices, session, reload, notify }) {
             </div>
             <div className="button-row form-actions-row">
               <button className="primary" disabled={busy}>
-                {busy ? "Saving…" : "Save changes"}
+                Save changes
               </button>
               <button type="button" className="secondary" onClick={() => setEditing(null)}>
                 Cancel
@@ -1874,7 +1874,7 @@ function Voices({ voices, session, reload, notify }) {
           </label>
           <div className="span-two form-actions-row">
             <button className="primary" disabled={busy}>
-              {busy ? "Saving…" : "Save voice"}
+              Save voice
             </button>
           </div>
         </form>
@@ -1901,11 +1901,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
   const save = async (e) => {
     e.preventDefault();
     try {
-      const payload = {
-        ...form,
-        cities: form.cities,
-        city: form.cities.join(", "),
-      };
+      const payload = { ...form, cities: form.cities, city: form.cities.join(", ") };
       await callApi("save_settings", { settings: payload }, session);
       notify("Settings saved and will be used for the next generation.");
       reload();
@@ -1927,8 +1923,6 @@ function Customization({ settings, session, reload, notify, navigate }) {
               <option value="GB">United Kingdom (GB)</option>
               <option value="AE">UAE (AE)</option>
               <option value="SG">Singapore (SG)</option>
-              <option value="AU">Australia (AU)</option>
-              <option value="CA">Canada (CA)</option>
             </select>
           </label>
           <div className="span-two">
@@ -1989,14 +1983,12 @@ function Customization({ settings, session, reload, notify, navigate }) {
               <option value="gemini">Google Gemini</option>
               <option value="anthropic">Claude / Anthropic</option>
             </select>
-            {form.llm_provider === "anthropic" && (
-              <small className="muted">
-                Need to add your Claude key?{" "}
-                <button type="button" className="text-action" style={{ padding: 0 }} onClick={() => navigate("Secrets")}>
-                  Add ANTHROPIC_API_KEY in Secrets →
-                </button>
-              </small>
-            )}
+            <small className="muted">
+              Need to add or update your Anthropic or Gemini API key?{" "}
+              <button type="button" className="text-action" style={{ padding: 0 }} onClick={() => navigate("Secrets")}>
+                Open Secrets & API Keys →
+              </button>
+            </small>
           </label>
           <label>
             Narration provider
@@ -2015,15 +2007,16 @@ function Customization({ settings, session, reload, notify, navigate }) {
   );
 }
 
-/* Detailed, Rich Schedule Control Center */
-function Schedule({ settings, session, reload, notify, navigate }) {
+/* Detailed, Actionable Schedule Center */
+function Schedule({ settings, workflowCron, session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
-  const saved = settings?.schedule || fallback;
-  const [form, setForm] = useState(saved);
+  const [form, setForm] = useState(settings?.schedule || fallback);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
 
   useEffect(() => setForm(settings?.schedule || fallback), [settings]);
+
+  const upcoming = getUpcomingRunsIST(form, 5);
 
   const toggle = (day) =>
     setForm((x) => ({
@@ -2037,7 +2030,7 @@ function Schedule({ settings, session, reload, notify, navigate }) {
     try {
       const res = await callApi("save_schedule", form, session);
       notify(res.message, res.github_synced === false ? "error" : "success");
-      await reload();
+      reload();
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -2045,12 +2038,12 @@ function Schedule({ settings, session, reload, notify, navigate }) {
     }
   };
 
-  const triggerTestRun = async () => {
+  const runNow = async () => {
     setTesting(true);
     try {
-      const res = await callApi("run_scheduled_now", {}, session);
-      notify(res.message || "Scheduled generation started!");
-      await reload();
+      const res = await callApi("run_schedule_now", {}, session);
+      notify(res.message || "Scheduled generation started now!");
+      reload();
       navigate("Overview");
     } catch (e) {
       notify(e.message, "error");
@@ -2064,15 +2057,13 @@ function Schedule({ settings, session, reload, notify, navigate }) {
       <section className="panel form-panel">
         <div className="panel-heading">
           <div>
-            <span className="section-label">AUTOMATIC CREATION</span>
-            <h2>Schedule studio runs</h2>
+            <span className="section-label">AUTOMATIC VIDEO CREATION</span>
+            <h2>Schedule configuration</h2>
           </div>
-          <button type="button" className="secondary compact-btn" onClick={() => navigate("History")}>
-            Schedule history →
-          </button>
+          <StatusPill status={form.enabled ? "queued" : "idle"} />
         </div>
         <p className="muted">
-          Set the exact India Standard Time (IST) when your studio should research topics, generate narration, and send a draft to Telegram.
+          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Scheduled runs automatically use your saved Customization defaults (Country, Multi-city, AI Writer, Voice) and send the finished MP4 to Telegram for your approval.
         </p>
 
         <form onSubmit={save}>
@@ -2095,7 +2086,7 @@ function Schedule({ settings, session, reload, notify, navigate }) {
             />
           </label>
 
-          <label>Active days of the week</label>
+          <label>Active days of week</label>
           <div className="day-picker">
             {dayNames.map((name, index) => (
               <button
@@ -2111,67 +2102,78 @@ function Schedule({ settings, session, reload, notify, navigate }) {
 
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>
-              {busy ? "Syncing schedule…" : "Save & sync schedule"}
+              {busy ? "Saving & syncing…" : "Save schedule"}
             </button>
-            <button type="button" className="secondary" disabled={testing} onClick={triggerTestRun}>
-              {testing ? "Starting…" : "▶ Run scheduled job now"}
+            <button type="button" className="secondary" disabled={testing} onClick={runNow}>
+              {testing ? "Triggering…" : "▶ Test scheduled run now"}
+            </button>
+            <button type="button" className="secondary" onClick={() => navigate("History")}>
+              Schedule history
             </button>
           </div>
         </form>
       </section>
 
-      <aside className="panel selection-card">
-        <span className="section-label">LIVE SCHEDULE SUMMARY</span>
-        <h3 style={{ marginTop: "10px" }}>
-          {saved.enabled && saved.next_run_at
-            ? `${formatDate(saved.next_run_at)} (${formatRelativeTime(saved.next_run_at)})`
-            : "Paused"}
-        </h3>
-        <dl>
-          <div>
-            <dt>GitHub Cron Sync</dt>
-            <dd>{saved.github_synced ? "✓ Synced" : "⚠ Pending scope"}</dd>
-          </div>
-          <div>
-            <dt>UTC Cron Expression</dt>
-            <dd><code>{saved.cron || "—"}</code></dd>
-          </div>
-          <div>
-            <dt>AI Writer</dt>
-            <dd>{settings?.llm_provider === "anthropic" ? "Claude" : "Gemini"}</dd>
-          </div>
-          <div>
-            <dt>Location Scope</dt>
-            <dd>{formatCitySummary(parseCities(settings), settings?.country)}</dd>
-          </div>
-          <div>
-            <dt>Audio / Subtitles</dt>
-            <dd>
-              {settings?.audio_language || "English"} / {settings?.subtitle_language || "Hindi"}
-            </dd>
-          </div>
-          <div>
-            <dt>Post-Approval Privacy</dt>
-            <dd>{settings?.privacy || "private"}</dd>
-          </div>
-        </dl>
-        {saved.sync_warning && (
-          <p className="notice error" style={{ fontSize: ".8rem" }}>
-            <strong>Why cron didn't trigger on GitHub:</strong> {saved.sync_warning}. Open GitHub → Personal Access Tokens → enable <strong>Contents: Read & write</strong> and <strong>Workflows: Read & write</strong>, then click Save & sync schedule again.
+      <aside className="panel">
+        <span className="section-label">UPCOMING RUNS & WORKFLOW STATUS</span>
+        <h2>Live schedule status</h2>
+
+        <div className="selection-card" style={{ marginBottom: "18px" }}>
+          <dl>
+            <div>
+              <dt>GitHub Workflow Sync</dt>
+              <dd style={{ color: settings?.schedule?.github_synced === false ? "var(--danger)" : "var(--green)" }}>
+                {settings?.schedule?.github_synced === false ? "Needs token scope" : "Synced"}
+              </dd>
+            </div>
+            <div>
+              <dt>Active GitHub Cron (UTC)</dt>
+              <dd><code>{workflowCron || settings?.schedule?.cron || "—"}</code></dd>
+            </div>
+            <div>
+              <dt>Default AI / Voice</dt>
+              <dd>{settings?.llm_provider === "anthropic" ? "Claude" : "Gemini"} · {settings?.audio_language || "English"}</dd>
+            </div>
+            <div>
+              <dt>Location Coverage</dt>
+              <dd>{formatCitySummary(parseCities(settings), settings?.country)}</dd>
+            </div>
+          </dl>
+        </div>
+
+        {settings?.schedule?.github_synced === false && (
+          <p className="notice error" style={{ marginBottom: "16px" }}>
+            <strong>Why automatic schedule hasn't fired on GitHub yet:</strong> Your <code>GITHUB_TOKEN</code> in Supabase returned <code>403</code> when updating <code>generate-video.yml</code>. On GitHub → Fine-grained tokens, set <strong>Contents: Read & write</strong> and <strong>Workflows: Read & write</strong>, then click <strong>Save schedule</strong> once.
           </p>
+        )}
+
+        <h3 className="sub-heading">Next 5 scheduled slots (IST)</h3>
+        {form.enabled && upcoming.length ? (
+          <ul className="upcoming-list">
+            {upcoming.map((dt, i) => (
+              <li key={dt.toISOString()}>
+                <span>#{i + 1}</span>
+                <strong>{formatDate(dt)} IST</strong>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">Enable automatic creation and choose at least one day to preview upcoming slots.</p>
         )}
       </aside>
     </div>
   );
 }
 
-/* Secrets Page WITH Direct Encrypted API Key Configuration Form! */
-function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, isSuperadmin }) {
+/* Secrets Page + Server-Side API Key Manager (Anthropic, Gemini, Tavily, ElevenLabs) */
+function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, user }) {
   const [checking, setChecking] = useState(false);
-  const [savingKey, setSavingKey] = useState(false);
-  const [keyForm, setKeyForm] = useState({
-    secret_name: "ANTHROPIC_API_KEY",
-    secret_value: "",
+  const [savingKeys, setSavingKeys] = useState(false);
+  const [keys, setKeys] = useState({
+    ANTHROPIC_API_KEY: "",
+    GEMINI_API_KEY: "",
+    TAVILY_API_KEY: "",
+    ELEVENLABS_API_KEY: "",
   });
 
   const runLiveCheck = useCallback(
@@ -2196,22 +2198,22 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     return () => clearInterval(timer);
   }, [checkedAt, runLiveCheck]);
 
-  const saveSecretKey = async (e) => {
+  const saveApiKeys = async (e) => {
     e.preventDefault();
-    setSavingKey(true);
+    setSavingKeys(true);
     try {
-      const res = await callApi("save_secret", keyForm, session);
-      setKeyForm({ ...keyForm, secret_value: "" });
-      notify(res.message || "API key encrypted and saved!");
+      const res = await callApi("save_provider_keys", { keys }, session);
+      setKeys({ ANTHROPIC_API_KEY: "", GEMINI_API_KEY: "", TAVILY_API_KEY: "", ELEVENLABS_API_KEY: "" });
+      notify(res.message || "API keys saved securely on the server.");
       await runLiveCheck(false);
     } catch (err) {
       notify(err.message, "error");
     } finally {
-      setSavingKey(false);
+      setSavingKeys(false);
     }
   };
 
-  const configureWebhook = async () => {
+  const configure = async () => {
     try {
       await callApi("configure_telegram_webhook", {}, session);
       notify("Telegram approval connected.");
@@ -2226,16 +2228,14 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
       github: "GitHub",
       youtube: "YouTube",
       anthropic: "Claude / Anthropic",
-      elevenlabs: "ElevenLabs",
-      gemini: "Gemini",
-      tavily: "Tavily",
+      gemini: "Google Gemini",
+      tavily: "Tavily Search",
+      elevenlabs: "ElevenLabs TTS",
       login_credentials: "Login Credentials",
       approval_webhook: "Approval Webhook",
     };
     return map[name] || name.replaceAll("_", " ");
   };
-
-  const isJsonSecret = keyForm.secret_name.endsWith("_JSON");
 
   return (
     <>
@@ -2262,7 +2262,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 <div>
                   <strong>{formatSecretTitle(name)}</strong>
                   <p>
-                    {ok ? "Verified" : info.label || "Needs setup"} · {locations[name] || "Server-side"}
+                    {ok ? "Verified" : info.label || "Not configured"} · {locations[name] || "Server-side"}
                   </p>
                   {!ok && info.note && <small className="secret-hint">{info.note}</small>}
                 </div>
@@ -2272,72 +2272,67 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         </div>
 
         {status && status.approval_webhook === false && (
-          <button className="primary connect-button" onClick={configureWebhook}>
+          <button className="primary connect-button" onClick={configure}>
             Connect Telegram approval
           </button>
         )}
       </section>
 
-      {/* Add / Update Anthropic, Gemini, Tavily, ElevenLabs, or YouTube Keys Directly from UI! */}
-      {isSuperadmin && (
-        <section className="panel form-panel" style={{ marginTop: "20px" }}>
-          <span className="section-label">ADD OR ROTATE PROVIDER KEYS</span>
-          <h2>Configure API keys (Anthropic, Gemini, ElevenLabs, Tavily, YouTube)</h2>
-          <p className="muted">
-            Keys entered below are write-only: they are encrypted server-side using your repository public key and pushed directly to GitHub Actions Secrets. They can never be read back in the browser.
-          </p>
-          <form className="two-col" onSubmit={saveSecretKey}>
-            <label className="span-two">
-              Select provider credential
-              <select
-                value={keyForm.secret_name}
-                onChange={(e) => setKeyForm({ secret_name: e.target.value, secret_value: "" })}
-              >
-                <option value="ANTHROPIC_API_KEY">Claude / Anthropic API Key (ANTHROPIC_API_KEY)</option>
-                <option value="GEMINI_API_KEY">Google Gemini API Key (GEMINI_API_KEY)</option>
-                <option value="TAVILY_API_KEY">Tavily Search API Key (TAVILY_API_KEY)</option>
-                <option value="ELEVENLABS_API_KEY">ElevenLabs Voice API Key (ELEVENLABS_API_KEY)</option>
-                <option value="YOUTUBE_CLIENT_SECRETS_JSON">YouTube OAuth Client JSON (YOUTUBE_CLIENT_SECRETS_JSON)</option>
-                <option value="YOUTUBE_TOKEN_JSON">YouTube Refresh Token JSON (YOUTUBE_TOKEN_JSON)</option>
-                <option value="CLOUDINARY_URL">Cloudinary Connection URL (CLOUDINARY_URL)</option>
-              </select>
+      {/* Direct API Key Entry Form for Superadmin */}
+      {user?.role === "superadmin" && (
+        <details className="panel collapsible" open>
+          <summary>Add or update AI & narration API keys (Anthropic, Gemini, Tavily, ElevenLabs)</summary>
+          <form className="details-body two-col" onSubmit={saveApiKeys}>
+            <p className="muted span-two">
+              Enter any key you want to add or rotate. Leave other boxes blank to keep existing keys untouched. Values are write-only and never returned to the browser. (Also add keys used by GitHub runners under GitHub Repo → Settings → Secrets → Actions.)
+            </p>
+            <label>
+              Claude / Anthropic API Key (<code>ANTHROPIC_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="sk-ant-api03-…"
+                value={keys.ANTHROPIC_API_KEY}
+                onChange={(e) => setKeys({ ...keys, ANTHROPIC_API_KEY: e.target.value })}
+              />
             </label>
-
-            <label className="span-two">
-              {isJsonSecret ? "Paste complete JSON credential" : "Enter secret API key"}
-              {isJsonSecret ? (
-                <textarea
-                  required
-                  value={keyForm.secret_value}
-                  onChange={(e) => setKeyForm({ ...keyForm, secret_value: e.target.value })}
-                  placeholder='{"installed": { ... }} or {"refresh_token": "..."}'
-                />
-              ) : (
-                <input
-                  type="password"
-                  required
-                  autoComplete="off"
-                  value={keyForm.secret_value}
-                  onChange={(e) => setKeyForm({ ...keyForm, secret_value: e.target.value })}
-                  placeholder={
-                    keyForm.secret_name === "ANTHROPIC_API_KEY"
-                      ? "sk-ant-api03-..."
-                      : "Paste secret key value…"
-                  }
-                />
-              )}
+            <label>
+              Google Gemini API Key (<code>GEMINI_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="AIzaSy…"
+                value={keys.GEMINI_API_KEY}
+                onChange={(e) => setKeys({ ...keys, GEMINI_API_KEY: e.target.value })}
+              />
             </label>
-
+            <label>
+              Tavily Search API Key (<code>TAVILY_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="tvly-…"
+                value={keys.TAVILY_API_KEY}
+                onChange={(e) => setKeys({ ...keys, TAVILY_API_KEY: e.target.value })}
+              />
+            </label>
+            <label>
+              ElevenLabs API Key (<code>ELEVENLABS_API_KEY</code>)
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="sk_…"
+                value={keys.ELEVENLABS_API_KEY}
+                onChange={(e) => setKeys({ ...keys, ELEVENLABS_API_KEY: e.target.value })}
+              />
+            </label>
             <div className="span-two form-actions-row">
-              <button className="primary" disabled={savingKey}>
-                {savingKey ? "Encrypting & saving…" : `Save ${keyForm.secret_name}`}
+              <button className="primary" disabled={savingKeys}>
+                {savingKeys ? "Saving securely…" : "Save API keys"}
               </button>
-              <small className="muted">
-                Requires <strong>Secrets: Read & write</strong> permission on your GitHub token in Supabase.
-              </small>
             </div>
           </form>
-        </section>
+        </details>
       )}
     </>
   );
@@ -2456,4 +2451,537 @@ function UsersRolesPage({ session, notify }) {
               <option value="viewer">Viewer</option>
             </select>
           </div>
-          <div class
+          <div className="lm-pill-select">
+            <span>OTP Routing:</span>
+            <select value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="central">Central Telegram</option>
+              <option value="personal">Personal Chat ID</option>
+            </select>
+          </div>
+        </div>
+        <button type="button" className="primary" onClick={() => setShowAddModal(true)}>
+          + Add User
+        </button>
+      </div>
+
+      <div className="table-scroll">
+        <table className="lm-table">
+          <thead>
+            <tr>
+              <th style={{ width: "42px" }}>
+                <input
+                  type="checkbox"
+                  checked={visible.length > 0 && selectedIds.length === visible.length}
+                  onChange={(e) => setSelectedIds(e.target.checked ? visible.map((u) => u.id) : [])}
+                />
+              </th>
+              <th style={{ width: "68px" }}>Actions</th>
+              <th>Display Name</th>
+              <th>User Name</th>
+              <th>Role</th>
+              <th>Telegram OTP Routing</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((u) => (
+              <tr key={u.id}>
+                <td>
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(u.id)}
+                    onChange={(e) =>
+                      setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
+                    }
+                  />
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className="icon-action-btn"
+                    onClick={() => {
+                      setEditUser({ ...u, telegram_chat_id: u.telegram_chat_id || "" });
+                      setNewPass("");
+                    }}
+                  >
+                    ✎
+                  </button>
+                </td>
+                <td><strong>{u.display_name || "—"}</strong></td>
+                <td>@{u.username}</td>
+                <td><span className={`role-badge ${u.role}`}>{u.role}</span></td>
+                <td>{u.telegram_chat_id ? `Personal (${u.telegram_chat_id})` : <span className="muted">Central Admin Chat</span>}</td>
+                <td><StatusPill status={u.active !== false ? "uploaded" : "failed"} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {showAddModal && (
+        <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Create dashboard user</h3>
+              <button type="button" className="toast-close" onClick={() => setShowAddModal(false)}>×</button>
+            </div>
+            <form onSubmit={create}>
+              <div className="two-col">
+                <label>Display name<input required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></label>
+                <label>Username<input required pattern="[a-zA-Z0-9._-]{3,40}" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label>
+                <label>Initial password (12+ chars)<input required type="password" minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
+                <label>
+                  Role
+                  <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                    <option value="operator">Operator</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                </label>
+                <label className="span-two">
+                  Personal Telegram Chat ID <span className="optional">(optional)</span>
+                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank routes OTP to central chat" />
+                </label>
+              </div>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={saving}>Create user</button>
+                <button type="button" className="secondary" onClick={() => setShowAddModal(false)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editUser && (
+        <div className="modal-backdrop" onClick={() => setEditUser(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Manage user @{editUser.username}</h3>
+              <button type="button" className="toast-close" onClick={() => setEditUser(null)}>×</button>
+            </div>
+            {editUser.role === "superadmin" ? (
+              <p className="muted">Superadmin role is protected. Use the top-right menu → Change Password (OTP) to update your password.</p>
+            ) : (
+              <form onSubmit={saveEditUser}>
+                <div className="two-col">
+                  <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
+                  <label>
+                    Role
+                    <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
+                      <option value="operator">Operator</option>
+                      <option value="viewer">Viewer</option>
+                    </select>
+                  </label>
+                  <label className="span-two">
+                    Personal Telegram Chat ID
+                    <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} />
+                  </label>
+                  <label className="span-two">
+                    Reset password <span className="optional">(optional)</span>
+                    <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
+                  </label>
+                </div>
+                <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
+                  <div className="button-row">
+                    <button className="primary" disabled={saving}>Save changes</button>
+                    <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
+                  </div>
+                  <button type="button" className="danger" onClick={() => remove(editUser)}>Delete user</button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SecurityAuditPage({ session, notify }) {
+  const [events, setEvents] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState({ user: "all", event: "all", result: "all" });
+
+  useEffect(() => {
+    (async () => {
+      setLoading(true);
+      try {
+        const e = await callApi("security_audit", {}, session);
+        setEvents(e.events || []);
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [session, notify]);
+
+  const eventTypes = [...new Set(events.map((x) => x.event_type))];
+  const eventUsers = [...new Set(events.map((x) => x.username).filter(Boolean))];
+  const visible = events.filter(
+    (x) =>
+      (filters.user === "all" || x.username === filters.user) &&
+      (filters.event === "all" || x.event_type === filters.event) &&
+      (filters.result === "all" || String(x.success) === filters.result) &&
+      `${x.username || ""} ${x.event_type || ""} ${x.ip_address || ""} ${x.details || ""}`.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <section className="panel lm-users-panel">
+      <div className="lm-toolbar">
+        <div className="lm-filter-group">
+          <div className="lm-search-box">
+            <span>🔍</span>
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search IP, user, or event…" />
+          </div>
+          <div className="lm-pill-select">
+            <span>User:</span>
+            <select value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
+              <option value="all">All</option>
+              {eventUsers.map((x) => <option key={x}>{x}</option>)}
+            </select>
+          </div>
+          <div className="lm-pill-select">
+            <span>Event:</span>
+            <select value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
+              <option value="all">All</option>
+              {eventTypes.map((x) => <option key={x} value={x}>{x.replaceAll("_", " ")}</option>)}
+            </select>
+          </div>
+          <div className="lm-pill-select">
+            <span>Result:</span>
+            <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
+              <option value="all">All</option>
+              <option value="true">Success</option>
+              <option value="false">Blocked</option>
+            </select>
+          </div>
+        </div>
+        <span className="muted">{loading ? "Loading…" : `${visible.length} events`}</span>
+      </div>
+
+      <div className="table-scroll">
+        <table className="lm-table">
+          <thead>
+            <tr>
+              <th>Time (IST)</th>
+              <th>User</th>
+              <th>Event</th>
+              <th>Result</th>
+              <th>IP Address</th>
+              <th>Browser & Device</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((event) => (
+              <tr key={event.id}>
+                <td>{formatDate(event.created_at)}</td>
+                <td><strong>{event.username ? `@${event.username}` : "Unknown"}</strong></td>
+                <td>{event.event_type.replaceAll("_", " ")}</td>
+                <td><StatusPill status={event.success ? "uploaded" : "failed"} /></td>
+                <td>{event.ip_address || event.ip_masked || "—"}</td>
+                <td>
+                  {event.device_metadata?.browser || "—"}
+                  <br />
+                  <span className="muted">{event.device_metadata?.platform || ""} {event.device_metadata?.screen || ""}</span>
+                </td>
+                <td className="muted">{event.details || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export function App() {
+  const [session, setSession] = useState(() => localStorage.getItem("admin_session") || "");
+  const [page, setPage] = useState("Overview");
+  const [menu, setMenu] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [ready, setReady] = useState(PREVIEW);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState(null);
+  const [passwordModal, setPasswordModal] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
+  const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
+  const toastTimer = useRef(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("studio_theme", theme);
+  }, [theme]);
+
+  const notify = useCallback((text, type = "success") => {
+    clearTimeout(toastTimer.current);
+    setToast({ text, type });
+    toastTimer.current = setTimeout(() => setToast(null), 5500);
+  }, []);
+
+  const login = (token, user) => {
+    localStorage.setItem("admin_session", token);
+    if (user) localStorage.setItem("admin_user", JSON.stringify(user));
+    setReady(false);
+    setSession(token);
+    setStore((x) => ({ ...x, user }));
+  };
+
+  const logout = useCallback(async () => {
+    try {
+      if (session && !PREVIEW) await callApi("logout", {}, session);
+    } catch {}
+    localStorage.removeItem("admin_session");
+    localStorage.removeItem("admin_user");
+    setSession("");
+    setReady(false);
+    setStore(PREVIEW ? demo : { ...emptyStore, user: null });
+  }, [session]);
+
+  const loadSecretsLive = useCallback(async () => {
+    if (!session) return;
+    const res = await callApi("secrets_status", {}, session);
+    setStore((x) => ({
+      ...x,
+      secrets: res.secrets || {},
+      secretLocations: res.locations || {},
+      secretDetails: res.details || {},
+      workflowCron: res.workflow_cron || x.workflowCron,
+      secretsCheckedAt: res.checked_at || new Date().toISOString(),
+    }));
+  }, [session]);
+
+  const load = useCallback(
+    async (params = {}, isManual = false) => {
+      if (!session) return;
+      if (isManual) setManualRefreshing(true);
+      setError("");
+      try {
+        const names = ["overview", "history", "analytics", "voices", "settings", "secrets_status", "me"];
+        const values = await Promise.all(
+          names.map((action) => callApi(action, action === "analytics" ? params : {}, session))
+        );
+        if (values[6]?.user) {
+          localStorage.setItem("admin_user", JSON.stringify(values[6].user));
+        }
+        setStore((x) => ({
+          ...x,
+          overview: values[0],
+          jobs: values[1].jobs || values[1],
+          scheduleHistory: values[1].schedule_history || [],
+          analytics: values[2],
+          voices: values[3].voices || values[3],
+          settings: values[4].settings || values[4],
+          secrets: values[5].secrets || values[5],
+          secretLocations: values[5].locations || {},
+          secretDetails: values[5].details || {},
+          workflowCron: values[5].workflow_cron || "",
+          secretsCheckedAt: values[5].checked_at || new Date().toISOString(),
+          user: values[6].user || x.user,
+        }));
+        setReady(true);
+      } catch (e) {
+        if (/session|unauthorized|expired/i.test(e.message)) logout();
+        else {
+          setError(e.message);
+          setReady(true);
+        }
+      } finally {
+        if (isManual) setManualRefreshing(false);
+      }
+    },
+    [session, logout]
+  );
+
+  const loadOverview = useCallback(async () => {
+    if (!session) return;
+    try {
+      const value = await callApi("overview", {}, session);
+      setStore((x) => ({ ...x, overview: value }));
+    } catch (e) {
+      if (/session|unauthorized|expired/i.test(e.message)) logout();
+    }
+  }, [session, logout]);
+
+  useEffect(() => {
+    load({}, false);
+  }, [load]);
+
+  useEffect(() => {
+    if (!session || page !== "Overview" || !["queued", "running", "approved", "uploading"].includes(store.overview?.status))
+      return;
+    const timer = setInterval(loadOverview, 5000);
+    return () => clearInterval(timer);
+  }, [session, page, store.overview?.status, loadOverview]);
+
+  useEffect(() => {
+    if (!session) return;
+    let timer;
+    const touch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(logout, 15 * 60 * 1000);
+    };
+    ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true }));
+    touch();
+    return () => {
+      clearTimeout(timer);
+      ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch));
+    };
+  }, [session, logout]);
+
+  if (!session) return <Login onLogin={login} />;
+
+  const descriptions = {
+    Overview: "Automation, upcoming scheduled runs and publishing status.",
+    Generate: "Build one complete, source-backed video.",
+    Schedule: "Configure automatic daily IST creation and test scheduled runs.",
+    "Manual upload": "Send an existing MP4 through Telegram approval.",
+    History: "Video publishing history and automated schedule logs.",
+    Analytics: "Understand usage, tokens and failures.",
+    "Voice profiles": "Free Linux voices and saved premium profiles.",
+    Customization: "Defaults for multi-city coverage, AI providers and output.",
+    Secrets: "Hourly connection health and server-side API key management.",
+    "Users & roles": "Manage operator and viewer accounts, roles and OTP routing.",
+    "Security audit": "Dedicated access log of logins, OTP checks and role updates.",
+  };
+
+  const content = {
+    Overview: (
+      <Overview
+        data={store.overview}
+        settings={store.settings}
+        navigate={setPage}
+        user={store.user}
+        session={session}
+        notify={notify}
+        reload={() => load({}, false)}
+      />
+    ),
+    Generate: <Generate data={store.settings} voices={store.voices} session={session} onDone={() => load({}, false)} notify={notify} />,
+    Schedule: (
+      <Schedule
+        settings={store.settings}
+        workflowCron={store.workflowCron}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+        navigate={setPage}
+      />
+    ),
+    "Manual upload": <ManualUpload session={session} onDone={() => load({}, false)} notify={notify} />,
+    History: (
+      <History
+        jobs={store.jobs}
+        scheduleHistory={store.scheduleHistory}
+        settings={store.settings}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+      />
+    ),
+    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} />,
+    "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
+    Customization: (
+      <Customization
+        settings={store.settings}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+        navigate={setPage}
+      />
+    ),
+    Secrets: (
+      <Secrets
+        status={store.secrets}
+        locations={store.secretLocations}
+        details={store.secretDetails}
+        checkedAt={store.secretsCheckedAt}
+        session={session}
+        onCheckLive={loadSecretsLive}
+        notify={notify}
+        user={store.user}
+      />
+    ),
+    "Users & roles": <UsersRolesPage session={session} notify={notify} />,
+    "Security audit": <SecurityAuditPage session={session} notify={notify} />,
+  }[page];
+
+  const navItems =
+    store.user?.role === "superadmin"
+      ? [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"]
+      : store.user?.role === "viewer"
+      ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization"].includes(x))
+      : baseNav;
+
+  return (
+    <div className="app-shell">
+      <ToastBanner toast={toast} onClose={() => setToast(null)} />
+      <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
+
+      <aside className={`sidebar ${menu ? "open" : ""}`}>
+        <div className="brand">
+          <span className="brand-mark">AM</span>
+          <div>
+            <strong>ARSHAD MEDIA</strong>
+            <small>STUDIO</small>
+          </div>
+        </div>
+        <nav>
+          {navItems.map((item) => (
+            <button
+              key={item}
+              className={page === item ? "active" : ""}
+              onClick={() => {
+                setPage(item);
+                setMenu(false);
+              }}
+            >
+              {item}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <span>{store.user?.display_name || "Administrator"}</span>
+          <small>
+            @{store.user?.username || "admin"} · {store.user?.role || "secure session"}
+          </small>
+        </div>
+      </aside>
+
+      <main className="workspace">
+        <Header
+          title={page}
+          subtitle={descriptions[page]}
+          user={store.user}
+          theme={theme}
+          onToggleTheme={setTheme}
+          onRefresh={() => load({}, true)}
+          onLogout={logout}
+          manualRefreshing={manualRefreshing}
+          onMenu={() => setMenu(!menu)}
+          onOpenPasswordModal={() => setPasswordModal(true)}
+          onNavigate={setPage}
+        />
+        {error && <p className="notice error global-error">{error}</p>}
+        <div className="page-content">
+          {!ready ? (
+            <div className="loading-skeleton">
+              <div className="skeleton-card" />
+              <div className="skeleton-metrics">
+                <div className="skeleton-box" />
+                <div className="skeleton-box" />
+                <div className="skeleton-box" />
+                <div className="skeleton-box" />
+              </div>
+            </div>
+          ) : (
+            content
+          )}
+        </div>
+      </main>
+      {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
+    </div>
+  );
+}
