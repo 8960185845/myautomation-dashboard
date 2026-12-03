@@ -74,7 +74,8 @@ const emptyStore = {
   },
   secrets: {},
   secretLocations: {},
-  secretHints: {},
+  secretDetails: {},
+  secretsCheckedAt: "",
   user: null,
 };
 
@@ -119,51 +120,21 @@ const demo = {
       voice_label: "Aman",
       visual_mode: "Multi-source images",
     },
-    {
-      id: "sample-2",
-      title: "India’s renewable capacity reaches a new milestone",
-      topic: "Energy",
-      status: "uploaded",
-      privacy_status: "public",
-      created_at: new Date(Date.now() - 86400000).toISOString(),
-      description: "What changed, why it matters and what comes next for the grid.",
-      narration_language: "Hindi",
-      subtitle_language: "English",
-      voice_label: "Lekha",
-      visual_mode: "Multi-source images",
-      youtube_url: "#",
-    },
   ],
   analytics: {
     usage_daily: [
-      { day: "2026-11-30", series: "gemini · input tokens", total: 3200 },
       { day: "2026-12-01", series: "gemini · input tokens", total: 5100 },
       { day: "2026-12-02", series: "gemini · input tokens", total: 3900 },
       { day: "2026-12-03", series: "gemini · input tokens", total: 4700 },
-      { day: "2026-11-30", series: "gemini · output tokens", total: 780 },
-      { day: "2026-12-01", series: "gemini · output tokens", total: 1100 },
-      { day: "2026-12-02", series: "gemini · output tokens", total: 850 },
-      { day: "2026-12-03", series: "gemini · output tokens", total: 980 },
     ],
-    job_daily: [
-      { day: "2026-12-01", series: "uploaded", total: 1 },
-      { day: "2026-12-02", series: "uploaded", total: 2 },
-      { day: "2026-12-03", series: "awaiting approval", total: 1 },
-    ],
+    job_daily: [{ day: "2026-12-03", series: "uploaded", total: 1 }],
     failure_daily: [],
     failures: [],
     recent_failures: [],
-    status_totals: [
-      { status: "uploaded", total: 6 },
-      { status: "awaiting_approval", total: 1 },
-    ],
+    status_totals: [{ status: "uploaded", total: 6 }],
     providers: ["gemini", "tavily"],
     metrics: ["input_tokens", "output_tokens", "searches"],
-    summary: [
-      { provider: "gemini", metric: "input_tokens", total: 22800 },
-      { provider: "gemini", metric: "output_tokens", total: 5200 },
-      { provider: "tavily", metric: "searches", total: 18 },
-    ],
+    summary: [{ provider: "gemini", metric: "input_tokens", total: 22800 }],
   },
   voices: [
     { id: "en-in", name: "English India", language: "English", provider: "Free Linux voice" },
@@ -171,16 +142,28 @@ const demo = {
     { id: 101, name: "Roger", language: "English", provider: "ElevenLabs", voice_id: "CwhRBWXzGAHq8TQ4Fs17" },
   ],
   settings: emptyStore.settings,
-  secrets: { github: true, telegram: true, cloudinary: true, database: true, youtube: true, approval_webhook: true },
+  secrets: {
+    login_credentials: true,
+    github: true,
+    telegram: true,
+    cloudinary: true,
+    database: true,
+    gemini: true,
+    tavily: true,
+    youtube: true,
+    approval_webhook: true,
+  },
   secretLocations: {},
-  secretHints: {},
+  secretDetails: {},
+  secretsCheckedAt: new Date().toISOString(),
   user: { username: "preview", display_name: "Preview", role: "superadmin" },
 };
 
 async function callApi(action, payload = {}, session = "") {
   if (PREVIEW) {
     if (action === "history") return { jobs: demo.jobs };
-    if (action === "secrets_status") return { secrets: demo.secrets, locations: {}, hints: {} };
+    if (action === "secrets_status")
+      return { secrets: demo.secrets, locations: {}, details: {}, checked_at: new Date().toISOString() };
     if (action === "me") return { user: demo.user };
     return demo[action] ?? { ok: true };
   }
@@ -906,7 +889,7 @@ function History({ jobs, session, reload }) {
               </div>
               {job.status === "approved" && (
                 <p className="approved-hint">
-                  Approved in Telegram. If YouTube upload has not completed within a few minutes, check YouTube secrets in GitHub Actions and click <strong>Upload to YouTube</strong>.
+                  Approved in Telegram. Click <strong>Upload to YouTube</strong> to start or retry the GitHub Actions upload runner.
                 </p>
               )}
               <details>
@@ -1046,7 +1029,6 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
               type="button"
               className={`scale-toggle ${normalizeScale ? "active" : ""}`}
               onClick={() => setNormalizeScale(!normalizeScale)}
-              title="Compare trends clearly when token counts are much larger than searches"
             >
               {normalizeScale ? "Relative trend" : "Compare scales"}
             </button>
@@ -1693,8 +1675,25 @@ function Schedule({ settings, session, reload }) {
   );
 }
 
-function Secrets({ status, locations = {}, hints = {}, session, reload }) {
+function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive }) {
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
+
+  const runLiveCheck = useCallback(async () => {
+    setChecking(true);
+    try {
+      await onCheckLive?.();
+    } finally {
+      setChecking(false);
+    }
+  }, [onCheckLive]);
+
+  // Continuous live polling every 10 seconds while on the Secrets page
+  useEffect(() => {
+    runLiveCheck();
+    const timer = setInterval(runLiveCheck, 10000);
+    return () => clearInterval(timer);
+  }, [runLiveCheck]);
 
   const configure = async () => {
     setFeedback({ type: "", text: "" });
@@ -1704,7 +1703,7 @@ function Secrets({ status, locations = {}, hints = {}, session, reload }) {
         type: "success",
         text: "Telegram approval connected. Approve buttons now start the YouTube upload job.",
       });
-      reload();
+      await runLiveCheck();
     } catch (e) {
       setFeedback({ type: "error", text: e.message });
     }
@@ -1723,25 +1722,44 @@ function Secrets({ status, locations = {}, hints = {}, session, reload }) {
   return (
     <>
       <section className="panel secret-summary">
-        <span className="section-label">CONNECTION HEALTH</span>
-        <h2>Credentials remain server-side</h2>
-        <p className="muted">
-          Green means the connection was configured or confirmed by real usage. Red means the required server connection could not be confirmed; no secret value is ever sent to this website.
-        </p>
-        <div className="secret-grid">
-          {Object.entries(status || {}).map(([name, ok]) => (
-            <div key={name} className={`secret-card ${ok ? "is-ok" : "is-missing"}`}>
-              <span className={`health-dot ${ok ? "ok" : "missing"}`} />
-              <div>
-                <strong>{formatSecretTitle(name)}</strong>
-                <p>
-                  {ok ? "Ready" : "Needs setup"} · {locations[name] || "Server-side"}
-                </p>
-                {!ok && hints[name] && <small className="secret-hint">{hints[name]}</small>}
-              </div>
-            </div>
-          ))}
+        <div className="panel-heading">
+          <div>
+            <span className="section-label">LIVE CONNECTION HEALTH (AUTO-CHECKS EVERY 10S)</span>
+            <h2>Credentials & workflow diagnostics</h2>
+          </div>
+          <div className="live-check-bar">
+            {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
+            <button type="button" className="secondary compact-btn" disabled={checking} onClick={runLiveCheck}>
+              {checking ? "Probing live…" : "Verify connections now"}
+            </button>
+          </div>
         </div>
+
+        <p className="muted">
+          Live probes test GitHub API access, Telegram webhook status, Supabase connectivity, and your latest GitHub Actions secret-validation & upload runs.
+        </p>
+
+        <div className="secret-grid">
+          {Object.entries(status || {}).map(([name, ok]) => {
+            const info = details[name] || {};
+            const stateClass = info.warning ? "is-warning" : ok ? "is-ok" : "is-missing";
+            return (
+              <div key={name} className={`secret-card ${stateClass}`}>
+                <span className={`health-dot ${info.warning ? "warn" : ok ? "ok" : "missing"}`} />
+                <div>
+                  <strong>{formatSecretTitle(name)}</strong>
+                  <p>
+                    {info.label || (ok ? "Verified live" : "Needs attention")} · {locations[name] || "Server-side"}
+                  </p>
+                  {info.note && (
+                    <small className={ok && !info.warning ? "secret-note-ok" : "secret-hint"}>{info.note}</small>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
         {status && status.approval_webhook === false && (
           <button className="primary connect-button" onClick={configure}>
             Connect Telegram approval
@@ -1749,17 +1767,15 @@ function Secrets({ status, locations = {}, hints = {}, session, reload }) {
         )}
         {feedback.text && <p className={`notice ${feedback.type}`}>{feedback.text}</p>}
       </section>
-      <details className="panel collapsible" open={status?.youtube === false}>
-        <summary>Where to change secrets & fix YouTube red status</summary>
+
+      <details className="panel collapsible" open={Boolean(details?.youtube?.warning || status?.youtube === false)}>
+        <summary>Where to update secrets & fix upload runner errors</summary>
         <div className="details-body">
           <p>
-            <strong>Generation & YouTube keys:</strong> Open your private GitHub repository → <strong>Settings → Secrets and variables → Actions</strong>.
+            <strong>GitHub Actions secrets:</strong> Private repository → <strong>Settings → Secrets and variables → Actions</strong> (<code>YOUTUBE_CLIENT_SECRETS_JSON</code>, <code>YOUTUBE_TOKEN_JSON</code>, <code>GEMINI_API_KEY</code>, <code>TAVILY_API_KEY</code>).
           </p>
           <p>
-            <strong>Required YouTube secrets in GitHub Actions:</strong> Ensure both <code>YOUTUBE_CLIENT_SECRETS_JSON</code> and <code>YOUTUBE_TOKEN_JSON</code> exist in Repository Secrets.
-          </p>
-          <p className="muted">
-            Note: If your GitHub Personal Access Token in Supabase does not have <em>Actions Secrets: Read-only</em> permission, GitHub hides secret names from the dashboard until your first YouTube upload succeeds (or grant Secrets Read permission to your GitHub token).
+            <strong>Python Upload Runner Dependency Check:</strong> If your YouTube secrets pass validation in GitHub Actions but the upload step fails with <code>ModuleNotFoundError: No module named 'apscheduler'</code>, add <code>apscheduler</code> to the <code>pip install</code> step inside <code>.github/workflows/upload-approved.yml</code>.
           </p>
         </div>
       </details>
@@ -1775,6 +1791,7 @@ function UsersSecurity({ session }) {
   const [feedback, setFeedback] = useState({ type: "", text: "" });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [roleUpdating, setRoleUpdating] = useState("");
   const [resetTarget, setResetTarget] = useState(null);
   const [resetPassword, setResetPassword] = useState("");
   const [own, setOwn] = useState({ current_password: "", new_password: "", confirm: "" });
@@ -1810,6 +1827,21 @@ function UsersSecurity({ session }) {
       setFeedback({ type: "error", text: error.message });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const changeRole = async (user, nextRole) => {
+    if (nextRole === user.role) return;
+    setRoleUpdating(user.id);
+    setFeedback({ type: "", text: "" });
+    try {
+      await callApi("update_user_role", { user_id: user.id, role: nextRole }, session);
+      setFeedback({ type: "success", text: `Updated @${user.username}'s role to ${nextRole}.` });
+      await load();
+    } catch (error) {
+      setFeedback({ type: "error", text: error.message });
+    } finally {
+      setRoleUpdating("");
     }
   };
 
@@ -1932,7 +1964,7 @@ function UsersSecurity({ session }) {
       </details>
 
       <details className="panel collapsible" open>
-        <summary>Users {loading ? "· Loading…" : `· ${users.length}`}</summary>
+        <summary>Users & roles {loading ? "· Loading…" : `· ${users.length}`}</summary>
         <div className="details-body">
           <div className="table-scroll">
             <table>
@@ -1952,7 +1984,22 @@ function UsersSecurity({ session }) {
                       <br />
                       <span className="muted">@{user.username}</span>
                     </td>
-                    <td>{user.role}</td>
+                    <td>
+                      {user.role === "superadmin" ? (
+                        <span className="role-badge super">Superadmin</span>
+                      ) : (
+                        <select
+                          className="role-select"
+                          disabled={roleUpdating === user.id}
+                          value={user.role}
+                          onChange={(e) => changeRole(user, e.target.value)}
+                          aria-label={`Role for ${user.username}`}
+                        >
+                          <option value="operator">Operator (can create & manage)</option>
+                          <option value="viewer">Viewer (read-only)</option>
+                        </select>
+                      )}
+                    </td>
                     <td>{user.telegram_chat_id ? "Personal Telegram" : "Central Telegram"}</td>
                     <td>
                       {user.role === "superadmin" ? (
@@ -2147,6 +2194,22 @@ export function App() {
     setStore(PREVIEW ? demo : emptyStore);
   }, [session]);
 
+  const loadSecretsLive = useCallback(async () => {
+    if (!session) return;
+    try {
+      const res = await callApi("secrets_status", {}, session);
+      setStore((x) => ({
+        ...x,
+        secrets: res.secrets || {},
+        secretLocations: res.locations || {},
+        secretDetails: res.details || {},
+        secretsCheckedAt: res.checked_at || new Date().toISOString(),
+      }));
+    } catch (e) {
+      if (/session|unauthorized|expired/i.test(e.message)) logout();
+    }
+  }, [session, logout]);
+
   const load = useCallback(
     async (params = {}) => {
       if (!session) return;
@@ -2166,7 +2229,8 @@ export function App() {
           settings: values[4].settings || values[4],
           secrets: values[5].secrets || values[5],
           secretLocations: values[5].locations || {},
-          secretHints: values[5].hints || {},
+          secretDetails: values[5].details || {},
+          secretsCheckedAt: values[5].checked_at || new Date().toISOString(),
           user: values[6].user,
         }));
         setReady(true);
@@ -2230,8 +2294,8 @@ export function App() {
     Analytics: "Understand usage, tokens and failures.",
     "Voice profiles": "Free Linux voices and saved premium profiles.",
     Customization: "Defaults that apply to the next generation.",
-    Secrets: "Connection status without exposing credentials.",
-    "Users & security": "Manage accounts, passwords, OTP routing and access evidence.",
+    Secrets: "Live server-side connection and workflow checks.",
+    "Users & security": "Manage accounts, roles, passwords, OTP routing and access evidence.",
   };
 
   const content = {
@@ -2247,9 +2311,10 @@ export function App() {
       <Secrets
         status={store.secrets}
         locations={store.secretLocations}
-        hints={store.secretHints}
+        details={store.secretDetails}
+        checkedAt={store.secretsCheckedAt}
         session={session}
-        reload={load}
+        onCheckLive={loadSecretsLive}
       />
     ),
     "Users & security": <UsersSecurity session={session} />,
