@@ -187,8 +187,9 @@ async function callApi(action, payload = {}, session = "") {
     return demo[action] ?? { ok: true };
   }
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
-  const response = await fetch(API_URL, {
+   const response = await fetch(API_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(12000),
     headers: {
       "Content-Type": "application/json",
       apikey: PUBLIC_KEY,
@@ -196,10 +197,7 @@ async function callApi(action, payload = {}, session = "") {
     },
     body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
   });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
-  return body;
-}
+
 
 function ToastBanner({ toast, onClose }) {
   if (!toast?.text) return null;
@@ -2898,12 +2896,12 @@ export function App() {
       if (isManual) setManualRefreshing(true);
       setError("");
       try {
-        const names = ["overview", "history", "analytics", "voices", "settings", "secrets_status", "me"];
+        const names = ["overview", "history", "analytics", "voices", "settings", "me"];
         const values = await Promise.all(
           names.map((action) => callApi(action, action === "analytics" ? params : {}, session))
         );
-        if (values[6]?.user) {
-          localStorage.setItem("admin_user", JSON.stringify(values[6].user));
+        if (values[5]?.user) {
+          localStorage.setItem("admin_user", JSON.stringify(values[5].user));
         }
         setStore((x) => ({
           ...x,
@@ -2913,13 +2911,9 @@ export function App() {
           analytics: values[2],
           voices: values[3].voices || values[3],
           settings: values[4].settings || values[4],
-          secrets: values[5].secrets || values[5],
-          secretLocations: values[5].locations || {},
-          secretDetails: values[5].details || {},
-          workflowCron: values[5].workflow_cron || "",
-          secretsCheckedAt: values[5].checked_at || new Date().toISOString(),
-          user: values[6].user || x.user,
+          user: values[5].user || x.user,
         }));
+
         setReady(true);
       } catch (e) {
         if (/session|unauthorized|expired/i.test(e.message)) logout();
