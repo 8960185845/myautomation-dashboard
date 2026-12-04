@@ -3051,6 +3051,21 @@ function Customization({ settings, session, reload, notify, navigate }) {
 function Schedule({ settings, workflowCron, session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
   const [form, setForm] = useState(settings?.schedule || fallback);
+    const [runPrefs, setRunPrefs] = useState({
+    llm_provider: settings?.llm_provider || "groq",
+    ai_savings_percent: Number(settings?.ai_savings_percent ?? 0),
+    visual_mode: settings?.visual_mode || "multi_source",
+  });
+
+  useEffect(() => {
+    setForm(settings?.schedule || fallback);
+    setRunPrefs({
+      llm_provider: settings?.llm_provider || "groq",
+      ai_savings_percent: Number(settings?.ai_savings_percent ?? 0),
+      visual_mode: settings?.visual_mode || "multi_source",
+    });
+  }, [settings]);
+
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -3068,7 +3083,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await callApi("save_schedule", form, session);
+      const res = await callApi("save_schedule", { ...form, ...runPrefs }, session);
       notify(res.message, "success");
       reload();
     } catch (error) {
@@ -3144,7 +3159,47 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               </button>
             ))}
           </div>
+          <div className="two-col" style={{ marginTop: "14px" }}>
+            <label>
+              Scheduled AI provider
+              <select
+                value={runPrefs.llm_provider}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_provider: e.target.value }))}
+              >
+                {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
+                  <option value={key} key={key}>
+                    {cfg.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
+            <label>
+              Scheduled background / visuals
+              <select
+                value={runPrefs.visual_mode}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}
+              >
+                <option value="multi_source">Source photos + card fallback</option>
+                <option value="cards_only">Designed information cards</option>
+              </select>
+            </label>
+
+            <label className="span-two">
+              Scheduled AI & Tavily credit savings: <strong>{runPrefs.ai_savings_percent || 0}%</strong>
+              <input
+                type="range"
+                min="0"
+                max="90"
+                step="10"
+                value={runPrefs.ai_savings_percent || 0}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
+              />
+              <small className="muted">
+                0% = full AI · 30% = sliced articles · 60% = free RSS + local translator · 90% = extractive slicer.
+              </small>
+            </label>
+          </div>
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>
               {busy ? "Saving…" : "Save schedule"}
