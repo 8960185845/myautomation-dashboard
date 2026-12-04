@@ -54,20 +54,19 @@ const PROVIDER_CONFIG = {
   gemini: {
     label: "Gemini",
     secretKey: "GEMINI_API_KEY",
-    defaultModel: "gemini-4-hydrogen",
+    defaultModel: "gemini-3.5-flash-lite",
     models: [
-      { value: "gemini-4-hydrogen", label: "gemini-4-hydrogen (Best overall)" },
-      { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Fast)" },
-      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Lightweight)" },
+      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Lightweight · Verified)" },
     ],
   },
   openrouter: {
     label: "OpenRouter",
     secretKey: "OPENROUTER_API_KEY",
-    defaultModel: "google/gemma-4-26b-a4b:free",
+    defaultModel: "openrouter/free",
     models: [
-      { value: "google/gemma-4-26b-a4b:free", label: "google/gemma-4-26b-a4b:free" },
       { value: "openrouter/free", label: "openrouter/free (Auto router)" },
+      { value: "google/gemma-4-26b-a4b-it:free", label: "google/gemma-4-26b-a4b-it:free" },
+      { value: "google/gemma-4-31b-it:free", label: "google/gemma-4-31b-it:free" },
     ],
   },
   openai: {
@@ -89,6 +88,7 @@ const PROVIDER_CONFIG = {
     ],
   },
 };
+
 
 const PROVIDER_SECRET_MAP = {
   groq: { title: "Groq", envVar: "GROQ_API_KEY", placeholder: "gsk_…" },
@@ -517,11 +517,11 @@ const emptyStore = {
     cities: [],
     visual_mode: "multi_source",
     llm_provider: "groq",
-    gemini_model: "gemini-4-hydrogen",
-    gemini_fallback_model: "gemini-3.8-flash",
+    gemini_model: "gemini-3.5-flash-lite",
+    gemini_fallback_model: "gemini-3.5-flash-lite",
     anthropic_model: "claude-sonnet-4-5",
     groq_model: "openai/gpt-oss-120b",
-    openrouter_model: "google/gemma-4-26b-a4b:free",
+    openrouter_model: "openrouter/free",
     openai_model: "gpt-4o-mini",
     tts_provider: "local",
     ai_savings_percent: 0,
@@ -534,6 +534,7 @@ const emptyStore = {
   secretsCheckedAt: "",
   user: readCachedUser(),
 };
+
 
 const demo = {
   ...emptyStore,
