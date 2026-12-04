@@ -1205,8 +1205,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const topicSummary =
     inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
 
-  const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
-  const aiSavings = [0, 30, 60, 90].includes(rawSavings) ? rawSavings : 0;
+    const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
+  const aiSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
+
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
@@ -1480,6 +1481,8 @@ async function saveSchedule(body: any, session: any) {
   } catch {}
 
   const { data: row } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
+  const existingSettings = row?.settings || {};
+
   const scheduleObj = {
     enabled,
     time,
@@ -1490,13 +1493,30 @@ async function saveSchedule(body: any, session: any) {
     sync_note: syncNote,
     updated_at: new Date().toISOString(),
   };
+
+  const nextProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.llm_provider)
+    ? body.llm_provider
+    : (existingSettings.llm_provider || "groq");
+
+  const rawSavings = Number(body.ai_savings_percent ?? existingSettings.ai_savings_percent ?? 0);
+  const nextSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
+
+  const nextVisualMode = ["multi_source", "cards_only"].includes(body.visual_mode)
+    ? body.visual_mode
+    : (existingSettings.visual_mode || "multi_source");
+
   const settings = {
-    ...(row?.settings || {}),
+    ...existingSettings,
+    llm_provider: nextProvider,
+    ai_savings_percent: nextSavings,
+    visual_mode: nextVisualMode,
     schedule: scheduleObj,
     schedule_enabled: enabled,
     schedule_days: effectiveDays,
   };
+
   await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
+
 
   const prevHistory = await getScheduleHistory();
   const entry = {
