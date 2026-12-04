@@ -1522,13 +1522,14 @@ function Generate({ data, voices, session, onDone, notify }) {
   const [busy, setBusy] = useState(false);
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
 
-  const handleGenerateIdea = async () => {
+  const handleGenerateIdea = async (selectedHeadline = "") => {
     setIdeaBusy(true);
     try {
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
+          selected_headline: typeof selectedHeadline === "string" ? selectedHeadline : "",
           manual_topic: form.manual_topic,
           current_guidance: form.guidance,
           cities: form.cities,
@@ -1540,21 +1541,24 @@ function Generate({ data, voices, session, onDone, notify }) {
         },
         session
       );
-      setIdeaPreview(res);
+      setIdeaPreview((prev) => ({
+        ...res,
+        headlines: res.headlines?.length ? res.headlines : prev?.headlines || [],
+      }));
       setForm((prev) => ({
         ...prev,
-        // Pin to manual_topic automatically so video generation targets this exact verified news story without random trend failures!
         topic_mode: res.topic ? "manual" : prev.topic_mode,
         manual_topic: res.topic || prev.manual_topic,
         guidance: res.guidance || prev.guidance,
       }));
-      notify(`AI idea generated via ${res.provider || form.llm_provider}! Ready to create video.`);
+      notify(selectedHeadline ? "Updated story & presentation guidance!" : `AI idea ready (${res.provider})!`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
       setIdeaBusy(false);
     }
   };
+
 
   const submit = async (e) => {
     e.preventDefault();
@@ -1672,13 +1676,11 @@ function Generate({ data, voices, session, onDone, notify }) {
                     <button
                       type="button"
                       key={h}
+                      disabled={ideaBusy}
                       className="headline-pill"
-                      onClick={() => {
-                        set("topic_mode", "manual");
-                        set("manual_topic", h.slice(0, 150));
-                      }}
+                      onClick={() => handleGenerateIdea(h)}
                     >
-                      {h.slice(0, 68)}{h.length > 68 ? "…" : ""}
+                      ✨ {h}
                     </button>
                   ))}
                 </div>
@@ -1911,6 +1913,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [working, setWorking] = useState("");
+  const [syncingYt, setSyncingYt] = useState(false);
 
   useEffect(() => {
     if (initialTab && ["adhoc", "failed", "schedule"].includes(initialTab)) {
@@ -1929,7 +1932,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   const failedStatuses = new Set(["failed", "upload_failed", "rejected", "expired"]);
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
-  // Ad-hoc history strictly shows non-failed videos so failed attempts never clutter Ad-hoc videos!
   const adhocJobs = jobs.filter((j) => !failedStatuses.has(j.status));
   const scheduledRunJobs = jobs.filter((j) => /scheduled/i.test(String(j.title || "")) || j.source === "schedule");
 
@@ -1939,19 +1941,44 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
-  const act = async (action, id) => {
-    if (action === "delete_job" && !confirm("Delete this history record and stored media? This will not delete a YouTube video.")) return;
-    setWorking(id + action);
+  const syncYoutube = async () => {
+    setSyncingYt(true);
     try {
-      const res = await callApi(action, { job_id: id }, session);
-      notify(
-        res.message ||
-          (action === "retry_upload"
-            ? "YouTube upload job triggered in GitHub Actions."
-            : action === "resend_approval"
-            ? "Approval message sent to Telegram."
-            : "Video record deleted.")
-      );
+      const res = await callApi("sync_youtube_channel", {}, session);
+      notify(res.message || "YouTube channel synced!");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingYt(false);
+    }
+  };
+
+  const clearAllFailed = async () => {
+    if (!confirm(`Clear all ${failedList.length} failed job logs?`)) return;
+    setWorking("clear_all_failed");
+    try {
+      const res = await callApi("clear_failed_jobs", {}, session);
+      notify(res.message || "Cleared failed jobs.");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const act = async (action, job, alsoYoutube = false) => {
+    if (action === "delete_job") {
+      const msg = alsoYoutube
+        ? `Permanently delete "${job.title}" from BOTH YouTube AND Dashboard History?`
+        : `Remove "${job.title}" from Dashboard History?`;
+      if (!confirm(msg)) return;
+    }
+    setWorking(job.id + action + (alsoYoutube ? "_yt" : ""));
+    try {
+      const res = await callApi(action, { job_id: job.id, delete_from_youtube: alsoYoutube }, session);
+      notify(res.message || "Updated.");
       await reload();
     } catch (e) {
       notify(e.message, "error");
@@ -1978,16 +2005,36 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   return (
     <section className="panel history-panel">
-      <div className="lm-tabs">
-        <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
-          Ad-hoc videos ({adhocJobs.length})
-        </button>
-        <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
-          Failed jobs ({failedList.length})
-        </button>
-        <button type="button" className={tab === "schedule" ? "active" : ""} onClick={() => selectTab("schedule")}>
-          Schedule history ({scheduleHistory.length})
-        </button>
+      <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px", flexWrap: "wrap", gap: "10px" }}>
+        <div className="lm-tabs" style={{ marginBottom: 0 }}>
+          <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
+            Videos ({adhocJobs.length})
+          </button>
+          <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
+            Failed jobs ({failedList.length})
+          </button>
+          <button type="button" className={tab === "schedule" ? "active" : ""} onClick={() => selectTab("schedule")}>
+            Schedule history ({scheduleHistory.length})
+          </button>
+        </div>
+
+        <div className="button-row">
+          {tab === "adhoc" && user?.role !== "viewer" && (
+            <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
+              {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
+            </button>
+          )}
+          {tab === "failed" && failedList.length > 0 && user?.role !== "viewer" && (
+            <button
+              type="button"
+              className="danger compact-btn"
+              disabled={Boolean(working)}
+              onClick={clearAllFailed}
+            >
+              {working === "clear_all_failed" ? "Clearing…" : `Clear all failed (${failedList.length})`}
+            </button>
+          )}
+        </div>
       </div>
 
       {tab === "failed" ? (
@@ -2020,27 +2067,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                       <h3>{job.title || "Untitled failed job"}</h3>
                       <StatusPill status={job.status} />
                     </div>
-                    <p>
-                      {job.topic || "Video generation"} · {formatDate(job.created_at)}
-                    </p>
+                    <p>{job.topic || "Video generation"} · {formatDate(job.created_at)}</p>
                     {job.error && <p className="notice error">{job.error}</p>}
                   </div>
                   <div className="row-actions">
                     {job.status === "upload_failed" && (
-                      <button
-                        className="primary"
-                        disabled={Boolean(working)}
-                        onClick={() => act("retry_upload", job.id)}
-                      >
-                        {working === job.id + "retry_upload" ? "Starting…" : "Retry upload"}
+                      <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
+                        Retry upload
                       </button>
                     )}
-                    <button
-                      className="danger"
-                      disabled={Boolean(working)}
-                      onClick={() => act("delete_job", job.id)}
-                    >
-                      {working === job.id + "delete_job" ? "Deleting…" : "Delete"}
+                    <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                      Delete
                     </button>
                   </div>
                 </article>
@@ -2048,7 +2085,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             {!failedList.length && (
               <div className="empty-state">
                 <h3>No failed jobs</h3>
-                <p>Failed, rejected, or expired runs will appear only here.</p>
+                <p>Failed, rejected, or expired runs will appear here.</p>
               </div>
             )}
           </div>
@@ -2056,13 +2093,13 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       ) : tab === "adhoc" ? (
         <>
           <div className="toolbar">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search completed & active videos…" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search synced & generated videos…" />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">All active/completed statuses</option>
+              <option value="all">All statuses</option>
               <option value="awaiting_approval">Awaiting approval</option>
-              <option value="approved">Approved (pending upload)</option>
+              <option value="approved">Approved</option>
               <option value="uploading">Uploading</option>
-              <option value="uploaded">Uploaded</option>
+              <option value="uploaded">Uploaded / Live on YouTube</option>
             </select>
           </div>
           <div className="history-list">
@@ -2073,57 +2110,68 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     <h3>{job.title}</h3>
                     <StatusPill status={job.status} />
                   </div>
-                  <p>
-                    {job.topic} · {formatDate(job.created_at)}
-                  </p>
+                  <p>{job.topic} · {formatDate(job.created_at)}</p>
                   <div className="chips">
-                    <span>{job.narration_language || "Audio not recorded"}</span>
+                    <span>{job.narration_language || "Audio"}</span>
                     <span>Subtitles: {job.subtitle_language || "—"}</span>
                     <span>{job.privacy_status || "private"}</span>
                   </div>
-                  <details className="dropdown-details">
-                    <summary>Description and sources</summary>
-                    <div className="details-body">
-                      <p>{job.description}</p>
-                    </div>
-                  </details>
+                  {job.description && (
+                    <details className="dropdown-details">
+                      <summary>Description and sources</summary>
+                      <div className="details-body">
+                        <p>{job.description}</p>
+                      </div>
+                    </details>
+                  )}
                 </div>
                 <div className="row-actions">
                   {job.video_path && (
-                    <a className="secondary button-link" href={job.video_path} target="_blank" rel="noreferrer">
+                    <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
                       Preview
                     </a>
                   )}
                   {job.youtube_url && job.youtube_url !== "#" && (
-                    <a className="secondary button-link" href={job.youtube_url} target="_blank" rel="noreferrer">
+                    <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
                       YouTube
                     </a>
                   )}
                   {["approved", "upload_failed"].includes(job.status) && (
-                    <button className="primary" disabled={Boolean(working)} onClick={() => act("retry_upload", job.id)}>
-                      {working === job.id + "retry_upload" ? "Starting…" : "Upload to YouTube"}
+                    <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
+                      Upload
                     </button>
                   )}
                   {["awaiting_approval", "approved"].includes(job.status) && (
-                    <button className="secondary" disabled={Boolean(working)} onClick={() => act("resend_approval", job.id)}>
-                      {working === job.id + "resend_approval" ? "Sending…" : "Resend approval"}
+                    <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
+                      Resend Telegram
                     </button>
                   )}
-                  <button className="danger" disabled={Boolean(working)} onClick={() => act("delete_job", job.id)}>
-                    {working === job.id + "delete_job" ? "Deleting…" : "Delete"}
+                  {job.youtube_url && job.youtube_url !== "#" && (
+                    <button
+                      className="danger compact-btn"
+                      disabled={Boolean(working)}
+                      onClick={() => act("delete_job", job, true)}
+                      title="Deletes video from YouTube channel AND removes record from dashboard"
+                    >
+                      Delete + YouTube
+                    </button>
+                  )}
+                  <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                    Remove log
                   </button>
                 </div>
               </article>
             ))}
             {!visible.length && (
               <div className="empty-state">
-                <h3>No completed or pending videos yet</h3>
-                <p>Generate a video to see drafts and uploaded videos here. (Failed attempts are kept separate under Failed jobs.)</p>
+                <h3>No videos found</h3>
+                <p>Create a video or click "↻ Sync YouTube Channel" above to import your existing YouTube uploads.</p>
               </div>
             )}
           </div>
         </>
       ) : (
+        /* Schedule History tab */
         <div className="schedule-history-tab">
           <div className="schedule-current-banner">
             <div>
@@ -2137,8 +2185,8 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 {settings?.schedule?.enabled && nextScheduleSlots[0]
                   ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} IST · `
                   : ""}
-                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default length:{" "}
-                {settings?.duration || 45}s · Coverage: {formatCitySummary(parseCities(settings), settings?.country)}
+                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default:{" "}
+                {settings?.duration || 45}s
               </p>
             </div>
             <StatusPill
@@ -2147,37 +2195,10 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             />
           </div>
 
-          {scheduledRunJobs.length > 0 && (
-            <div style={{ marginBottom: "18px" }}>
-              <h3 className="sub-heading">Recent scheduled runs ({scheduledRunJobs.length})</h3>
-              <div className="history-list">
-                {scheduledRunJobs.slice(0, 8).map((job) => (
-                  <article className="history-row" key={job.id}>
-                    <div className="history-main">
-                      <div className="history-title">
-                        <h3>{job.title}</h3>
-                        <StatusPill status={job.status} />
-                      </div>
-                      <p>{formatDate(job.created_at)}</p>
-                      {job.error && <p className="notice error">{job.error}</p>}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px" }}>
-            <h3 className="sub-heading" style={{ margin: 0 }}>
-              Schedule configuration change log
-            </h3>
+            <h3 className="sub-heading" style={{ margin: 0 }}>Schedule configuration change log</h3>
             {user?.role === "superadmin" && scheduleHistory.length > 0 && (
-              <button
-                type="button"
-                className="danger compact-btn"
-                disabled={Boolean(working)}
-                onClick={() => deleteScheduleLog("", true)}
-              >
+              <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog("", true)}>
                 Clear all logs
               </button>
             )}
@@ -2193,7 +2214,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     <th>Mode</th>
                     <th>Time (IST)</th>
                     <th>Days</th>
-                    <th>GitHub Workflow Cron</th>
+                    <th>Sync status</th>
                     {user?.role === "superadmin" && <th>Action</th>}
                   </tr>
                 </thead>
@@ -2202,28 +2223,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     <tr key={item.id || idx}>
                       <td>{formatDate(item.created_at)}</td>
                       <td>@{item.username || "superadmin"}</td>
-                      <td>
-                        <StatusPill
-                          status={item.enabled ? "uploaded" : "idle"}
-                          label={item.enabled ? "Enabled" : "Disabled"}
-                        />
-                      </td>
+                      <td><StatusPill status={item.enabled ? "uploaded" : "idle"} label={item.enabled ? "Enabled" : "Disabled"} /></td>
                       <td>{item.time || "09:00"}</td>
                       <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
-                      <td>
-                        <span style={{ color: item.github_synced ? "var(--green)" : "var(--danger)", fontWeight: 600 }}>
-                          {item.note || (item.github_synced ? "Synced" : "Token needs Workflows write scope")}
-                        </span>
-                      </td>
+                      <td><span style={{ color: "var(--green)", fontWeight: 600 }}>{item.note || "Synced"}</span></td>
                       {user?.role === "superadmin" && (
                         <td>
                           {item.id && (
-                            <button
-                              type="button"
-                              className="danger compact-btn"
-                              disabled={Boolean(working)}
-                              onClick={() => deleteScheduleLog(item.id, false)}
-                            >
+                            <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog(item.id, false)}>
                               Delete
                             </button>
                           )}
@@ -2242,6 +2249,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     </section>
   );
 }
+
 
 const palette = ["#2563eb", "#0f9f6e", "#d97706", "#db2777", "#7c3aed", "#dc2626"];
 
@@ -2712,13 +2720,26 @@ function Customization({ settings, session, reload, notify, navigate }) {
   }));
   const [ideaBusy, setIdeaBusy] = useState(false);
 
+  // Auto-refresh data whenever user navigates to Overview, History, or Schedule
   useEffect(() => {
-    setForm({
-      ...emptyStore.settings,
-      ...(settings || {}),
-      cities: parseCities(settings),
-    });
-  }, [settings]);
+    if (!session) return;
+    if (["Overview", "History", "Schedule"].includes(page)) {
+      load({}, false);
+    }
+  }, [page, session, load]);
+
+  // Live poll both Overview AND History while any run is active (or every 15s on History/Overview)
+  useEffect(() => {
+    if (!session || !["Overview", "History"].includes(page)) return;
+    const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
+    const intervalMs = isBusy ? 5000 : 20000;
+    const timer = setInterval(() => {
+      if (page === "Overview") loadOverview();
+      else load({}, false);
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [session, page, store.overview?.status, loadOverview, load]);
+
 
   const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
   const selectedProvider = form.llm_provider || "groq";
