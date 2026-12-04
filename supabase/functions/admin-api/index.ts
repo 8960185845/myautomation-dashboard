@@ -22,6 +22,12 @@ const json = (body: unknown, status = 200) =>
     },
   });
 
+const ALLOWED_DURATIONS = [20, 30, 45, 60];
+const normalizeDuration = (val: unknown, fallback = 60) => {
+  const n = Number(val);
+  return ALLOWED_DURATIONS.includes(n) ? n : fallback;
+};
+
 const bytesToHex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((v) => v.toString(16).padStart(2, "0")).join("");
 const digest = async (value: string) => bytesToHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
 const hmac = async (value: string, secret: string) => {
@@ -113,11 +119,10 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
   );
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
-    throw new Error(`GitHub workflow dispatch (${workflow}) failed (${response.status}): ${errText.slice(0, 120)}`);
+    throw new Error(`GitHub workflow dispatch (${workflow}) failed (${response.status}): ${errText.slice(0, 140)}`);
   }
 }
 
-// Cancel any queued or in_progress GitHub Actions runs + reset dashboard queue state
 async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
   let cancelledRuns = 0;
@@ -129,7 +134,7 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
         if (res.ok) {
           const data = await res.json();
           for (const run of data?.workflow_runs || []) {
-            if (/deploy|pages/i.test(String(run.name || ""))) continue; // Never cancel dashboard Pages deployment
+            if (/deploy|pages/i.test(String(run.name || ""))) continue;
             const cancelRes = await fetch(`${base}/actions/runs/${run.id}/cancel`, {
               method: "POST",
               headers: ghHeaders(),
@@ -144,13 +149,12 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
   const now = new Date().toISOString();
   await db.from("state").upsert([
     { key: "generation_status", value: "idle" },
-    { key: "generation_stage", value: "Queue cleared — ready for a new video" },
+    { key: "generation_stage", value: "Ready for a new video" },
     { key: "generation_progress", value: "0" },
     { key: "generation_error", value: "" },
     { key: "generation_updated_at", value: now },
   ]);
 
-  // Also clear any jobs stuck in uploading/queued/running
   await db
     .from("jobs")
     .update({ status: "rejected", error: `Cancelled from queue by @${session.user.username}` })
@@ -163,7 +167,7 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
     message:
       cancelledRuns > 0
         ? `Stopped ${cancelledRuns} active GitHub runner(s) and cleared the queue.`
-        : "Queue cleared and reset to idle.",
+        : "Status cleared and reset to idle.",
   };
 }
 
@@ -250,6 +254,233 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   };
 }
 
+// Fetch live headlines from Google News RSS so AI-generated ideas match real verifiable news
+async function fetchLiveHeadlines(cities: string[], country: string, topicHint = ""): Promise<string[]> {
+  try {
+    let url = "";
+    const geo = (country || "IN").toUpperCase();
+    if (topicHint.trim()) {
+      const q = encodeURIComponent(`${topicHint.trim()} ${cities.slice(0, 2).join(" ")} when:3d`.trim());
+      url = `https://news.google.com/rss/search?q=${q}&hl=en-${geo}&gl=${geo}&ceid=${geo}:en`;
+    } else if (cities.length > 0) {
+      const q = encodeURIComponent(`(${cities.slice(0, 4).join(" OR ")}) when:2d`);
+      url = `https://news.google.com/rss/search?q=${q}&hl=en-${geo}&gl=${geo}&ceid=${geo}:en`;
+    } else {
+      url = `https://trends.google.com/trending/rss?geo=${geo}`;
+    }
+    const res = await fetch(url, { headers: { "User-Agent": "NewsVideoAutomation/1.0" } });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/gi)];
+    return matches
+      .map((m) =>
+        m[1]
+          .replace(/&amp;/g, "&")
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/\s+-\s+[^-]+$/, "")
+          .trim()
+      )
+      .filter((t) => t.length > 4)
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+async function generateIdea(body: any) {
+  const [{ data: setting }, storedKeys] = await Promise.all([
+    db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
+    getStoredApiKeys(),
+  ]);
+  const s = setting?.settings || {};
+  const provider = String(body.llm_provider || s.llm_provider || "groq").toLowerCase();
+  const cities: string[] = Array.isArray(body.cities)
+    ? body.cities.filter(Boolean)
+    : Array.isArray(s.cities)
+    ? s.cities.filter(Boolean)
+    : String(body.city ?? s.city ?? "")
+        .split(",")
+        .map((c: string) => c.trim())
+        .filter(Boolean);
+  const country = String(body.country || s.country || "IN").toUpperCase();
+  const duration = normalizeDuration(body.duration || s.duration, 45);
+  const language = String(body.audio_language || s.audio_language || "English");
+  const manualSeed = String(body.manual_topic || "").trim();
+  const currentGuidance = String(body.current_guidance || "").trim();
+  const targetKind = String(body.target || "generate"); // "generate" | "editorial"
+
+  const headlines = await fetchLiveHeadlines(cities, country, manualSeed);
+  const scopeText = cities.length ? `${cities.join(", ")} (${country})` : `Nationwide (${country})`;
+
+  const prompt =
+    targetKind === "editorial"
+      ? `Write a concise, high-retention Editorial Rule (max 360 characters) for short ${duration}s vertical family-safe news videos covering ${scopeText} in ${language}.
+Current draft (if any): ${currentGuidance || "None"}
+Return ONLY valid JSON: {"guidance": "..."}`
+      : `You are helping a news creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
+User's topic hint (optional): ${manualSeed || "Pick the strongest verifiable story from the live headlines below"}
+User's notes (optional): ${currentGuidance || "Strong hook in first 3 seconds, concrete numbers/facts, crisp pacing"}
+Live headlines right now:
+${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "General current affairs in " + scopeText}
+
+Pick ONE real, specific, family-safe story that multiple news outlets are covering right now so source verification succeeds.
+Return ONLY valid JSON with exact keys:
+{
+  "topic": "Short, specific searchable news topic/headline (under 95 chars)",
+  "guidance": "Actionable presentation guidance: 3-second opening hook, 2-3 specific angles/facts to highlight, and closing takeaway (under 420 chars)"
+}`;
+
+  const getKey = (envName: string) => storedKeys[envName] || env(envName);
+
+  const candidates = [
+    provider,
+    "groq",
+    "gemini",
+    "openrouter",
+    "openai",
+    "anthropic",
+  ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+
+  let rawText = "";
+  let usedProvider = "";
+  let lastErr = "";
+
+  for (const p of candidates) {
+    try {
+      if (p === "groq" && getKey("GROQ_API_KEY")) {
+        const model = String(body.llm_model && provider === "groq" ? body.llm_model : s.groq_model || "openai/gpt-oss-120b");
+        const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${getKey("GROQ_API_KEY")}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model,
+            temperature: 0.35,
+            max_tokens: 900,
+            messages: [{ role: "user", content: prompt }],
+          }),
+        });
+        if (!r.ok) throw new Error(`Groq HTTP ${r.status}`);
+        const d = await r.json();
+        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+        if (rawText) {
+          usedProvider = "Groq";
+          break;
+        }
+      } else if (p === "gemini" && getKey("GEMINI_API_KEY")) {
+        const model = String(body.llm_model && provider === "gemini" ? body.llm_model : s.gemini_model || "gemini-2.5-flash");
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.35, maxOutputTokens: 900 },
+          }),
+        });
+        if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
+        const d = await r.json();
+        rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
+        if (rawText) {
+          usedProvider = "Gemini";
+          break;
+        }
+      } else if (p === "openrouter" && getKey("OPENROUTER_API_KEY")) {
+        const model = String(body.llm_model && provider === "openrouter" ? body.llm_model : s.openrouter_model || "openrouter/free");
+        const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            temperature: 0.35,
+            max_tokens: 1200,
+            messages: [{ role: "user", content: prompt }],
+          }),
+        });
+        if (!r.ok) throw new Error(`OpenRouter HTTP ${r.status}`);
+        const d = await r.json();
+        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+        if (rawText) {
+          usedProvider = "OpenRouter";
+          break;
+        }
+      } else if (p === "openai" && getKey("OPENAI_API_KEY")) {
+        const model = String(body.llm_model && provider === "openai" ? body.llm_model : s.openai_model || "gpt-4o-mini");
+        const r = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${getKey("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            temperature: 0.35,
+            max_tokens: 900,
+            messages: [{ role: "user", content: prompt }],
+          }),
+        });
+        if (!r.ok) throw new Error(`OpenAI HTTP ${r.status}`);
+        const d = await r.json();
+        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+        if (rawText) {
+          usedProvider = "OpenAI";
+          break;
+        }
+      } else if (p === "anthropic" && getKey("ANTHROPIC_API_KEY")) {
+        const model = String(body.llm_model && provider === "anthropic" ? body.llm_model : s.anthropic_model || "claude-sonnet-4-5");
+        const r = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-api-key": getKey("ANTHROPIC_API_KEY"),
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ model, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+        });
+        if (!r.ok) throw new Error(`Anthropic HTTP ${r.status}`);
+        const d = await r.json();
+        rawText = (d?.content || []).map((x: any) => x.text || "").join("").trim();
+        if (rawText) {
+          usedProvider = "Anthropic";
+          break;
+        }
+      }
+    } catch (e) {
+      lastErr = safeError(e);
+    }
+  }
+
+  if (!rawText) {
+    // Fallback if API key is stored only in GitHub Secrets and not in Studio Secrets yet
+    if (headlines.length > 0) {
+      const top = headlines[0];
+      return {
+        ok: true,
+        topic: top.slice(0, 120),
+        guidance: `Open immediately with the core impact of "${top.slice(0, 75)}" on ${scopeText}. Break down 3 verified facts, dates, and official statements in crisp ${duration}s pacing without generic intros.`,
+        headlines,
+        provider: "Live News Feed (Save your AI key in Studio → Secrets for AI-crafted angles)",
+      };
+    }
+    throw new Error(
+      lastErr ||
+        "Save your AI API key (e.g., GROQ_API_KEY) once inside Studio → Secrets so the UI can generate ideas directly."
+    );
+  }
+
+  const cleaned = rawText.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  const match = cleaned.match(/\{[\s\S]*\}/);
+  let parsed: any = {};
+  try {
+    parsed = JSON.parse(match ? match[0] : cleaned);
+  } catch {
+    parsed = { topic: headlines[0] || manualSeed, guidance: cleaned.slice(0, 450) };
+  }
+
+  return {
+    ok: true,
+    topic: String(parsed.topic || headlines[0] || manualSeed || "").slice(0, 150),
+    guidance: String(parsed.guidance || "").slice(0, 480),
+    headlines,
+    provider: usedProvider,
+  };
+}
 
 async function probeGithubAndYoutube() {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
@@ -411,7 +642,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   ]);
 
   if ((count || 0) > 0) return json({ error: "Please wait one minute before requesting another code." }, 429);
-  if ((ipHourly || 0) >= 5 || (deviceHourly || 0) >= 5 || (globalHourly || 0) >= 20) {
+  if ((ipHourly || 0) >= 8 || (deviceHourly || 0) >= 8 || (globalHourly || 0) >= 25) {
     return json({ error: "Too many login requests. Try again later." }, 429);
   }
 
@@ -470,33 +701,104 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
 
-
 async function verifyOtp(body: any, req: Request) {
   const id = String(body.challenge_id || "");
   const code = String(body.code || "");
+  const takeover = Boolean(body.takeover);
   if (!/^\d{6}$/.test(code)) return json({ error: "Enter the 6-digit code." }, 400);
+
   const { data } = await db.from("admin_login_otps").select("*,admin_users(id,username,display_name,role,active)").eq("id", id).maybeSingle();
   if (!data || data.consumed_at || new Date(data.expires_at) <= new Date()) return json({ error: "OTP expired. Request a new code." }, 401);
   if (data.attempts >= 5) return json({ error: "Too many attempts. Request a new code." }, 429);
+
   const actual = await hmac(code, env("OTP_HASH_SECRET"));
   const deviceHash = String(body.__device_hash || "");
-  if (!String(data.requester_hash || "").endsWith(`:${deviceHash}`)) return json({ error: "This code must be used on the same device that requested it." }, 401);
+  if (!String(data.requester_hash || "").endsWith(`:${deviceHash}`)) {
+    return json({ error: "This code must be used on the same device that requested it." }, 401);
+  }
   const user: any = Array.isArray(data.admin_users) ? data.admin_users[0] : data.admin_users;
   if (!user?.active) return json({ error: "This account is disabled." }, 401);
+
   if (!secureEqual(actual, data.otp_hash)) {
     await db.from("admin_login_otps").update({ attempts: data.attempts + 1 }).eq("id", id);
     await audit(req, user, "otp_verified", false, body.device || {}, "Incorrect OTP");
     return json({ error: "Incorrect OTP." }, 401);
   }
-  await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("id", id);
+
+  // Single-session enforcement: check if this user already has an active, unrevoked session
+  const nowIso = new Date().toISOString();
+  const { data: activeSessions = [] } = await db
+    .from("admin_sessions")
+    .select("id,created_at,last_seen_at")
+    .eq("user_id", user.id)
+    .is("revoked_at", null)
+    .gt("expires_at", nowIso)
+    .order("last_seen_at", { ascending: false });
+
+  if (activeSessions.length > 0 && !takeover) {
+    // Do NOT consume OTP yet so user can click "Take over session" immediately without requesting a new OTP
+    let existingDeviceInfo = "another browser or device";
+    try {
+      const { data: metaRow } = await db
+        .from("state")
+        .select("value")
+        .eq("key", `admin_security:session:${activeSessions[0].id}`)
+        .maybeSingle();
+      if (metaRow?.value) {
+        const parsed = JSON.parse(metaRow.value);
+        if (parsed.platform || parsed.browser) {
+          existingDeviceInfo = `${parsed.platform || "Device"} · ${String(parsed.browser || "").slice(0, 60)}`;
+        }
+      }
+    } catch {}
+
+    return json({
+      session_conflict: true,
+      active_count: activeSessions.length,
+      existing_device: existingDeviceInfo,
+      last_seen_at: activeSessions[0].last_seen_at || activeSessions[0].created_at,
+      message: `Account @${user.username} is already signed in on ${existingDeviceInfo}. Do you want to take over the session (signing out the other device) or cancel?`,
+    });
+  }
+
+  // Consume OTP and revoke all prior sessions for this user (no duplicate sessions allowed)
+  await db.from("admin_login_otps").update({ consumed_at: nowIso }).eq("id", id);
+  if (activeSessions.length > 0) {
+    await db.from("admin_sessions").update({ revoked_at: nowIso }).eq("user_id", user.id).is("revoked_at", null);
+  }
+
   const token = randomToken();
   const tokenHash = await digest(`${token}|${deviceHash}`);
   const expires = new Date(Date.now() + idleSeconds * 1000).toISOString();
-  const { data: sessionRow, error } = await db.from("admin_sessions").insert({ token_hash: tokenHash, expires_at: expires, user_id: user.id }).select("id").single();
+  const { data: sessionRow, error } = await db
+    .from("admin_sessions")
+    .insert({ token_hash: tokenHash, expires_at: expires, user_id: user.id })
+    .select("id")
+    .single();
   if (error) throw error;
-  await db.from("state").upsert({ key: `admin_security:session:${sessionRow.id}`, value: JSON.stringify({ created_at: new Date().toISOString(), device_bound: true }) });
-  await audit(req, user, "login_completed", true, body.device || {}, "Password and OTP accepted");
-  return json({ session_token: token, expires_in: idleSeconds, user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } });
+
+  await db.from("state").upsert({
+    key: `admin_security:session:${sessionRow.id}`,
+    value: JSON.stringify({
+      created_at: nowIso,
+      device_bound: true,
+      platform: String(body.device?.platform || "").slice(0, 60),
+      browser: String(body.device?.browser || "").slice(0, 120),
+    }),
+  });
+  await audit(
+    req,
+    user,
+    takeover ? "session_takeover" : "login_completed",
+    true,
+    body.device || {},
+    takeover ? `Took over ${activeSessions.length} active session(s)` : "Password and OTP accepted"
+  );
+  return json({
+    session_token: token,
+    expires_in: idleSeconds,
+    user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
+  });
 }
 
 async function requestPasswordOtp(body: any, session: any, req: Request) {
@@ -569,7 +871,8 @@ async function overview() {
     status = "stale";
     stage = "The last generation stopped reporting. Cancel the queue or start a new run.";
   }
-  const latest = jobs[0] || null;
+  const nonFailedJobs = jobs.filter((j: any) => !["failed", "upload_failed", "rejected", "expired"].includes(j.status));
+  const latest = nonFailedJobs[0] || null;
   const active = jobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
   const failure = jobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
 
@@ -584,11 +887,13 @@ async function overview() {
     started_at: startedAt,
     updated_at: updatedAt,
     trigger: state.generation_trigger || "",
+    last_scheduled_run_at: state.last_scheduled_run_at || "",
+    last_scheduled_status: state.last_scheduled_status || "",
     error: state.generation_error || (status === "failed" ? failure?.error || "" : ""),
     current_job: active || latest,
     latest_job: latest,
     schedule: s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
-    total: jobs.length,
+    total: nonFailedJobs.length,
     pending: jobs.filter((j: any) => j.status === "awaiting_approval").length,
     approved: jobs.filter((j: any) => ["approved", "uploading"].includes(j.status)).length,
     uploaded: jobs.filter((j: any) => j.status === "uploaded").length,
@@ -598,9 +903,9 @@ async function overview() {
       subtitles: s.subtitle_language || state.requested_subtitles || "Hindi",
       privacy: s.privacy || state.requested_privacy || "private",
       visuals: s.visual_mode === "cards_only" ? "Designed cards" : "Multi-source images",
-      llm: s.llm_provider || "gemini",
+      llm: s.llm_provider || "groq",
       voice: state.requested_voice || "Automatic matching voice",
-      duration: Number(s.duration || 60),
+      duration: normalizeDuration(s.duration, 60),
       city: formatCoverageCity(s),
     },
   };
@@ -664,6 +969,28 @@ async function analytics(body: any) {
 async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const saved = setting?.settings || {};
+
+  // Persist model choice if passed from Generate screen so main.py picks up exact model ID
+  const modelUpdates: Record<string, string> = {};
+  if (inputs.llm_provider && inputs.llm_model) {
+    const fieldMap: Record<string, string> = {
+      gemini: "gemini_model",
+      anthropic: "anthropic_model",
+      groq: "groq_model",
+      openrouter: "openrouter_model",
+      openai: "openai_model",
+    };
+    const f = fieldMap[inputs.llm_provider];
+    if (f && String(inputs.llm_model).trim()) {
+      modelUpdates[f] = String(inputs.llm_model).trim();
+    }
+  }
+  if (Object.keys(modelUpdates).length > 0) {
+    await db
+      .from("app_settings")
+      .upsert({ id: "default", settings: { ...saved, ...modelUpdates }, updated_at: new Date().toISOString() });
+  }
+
   inputs = { ...saved, ...inputs };
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
   const subtitles = ["English", "Hindi"].includes(inputs.subtitle_language) ? inputs.subtitle_language : "Hindi";
@@ -693,23 +1020,26 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const guidance = [String(inputs.editorial_rule || "").trim(), locationGuidance, String(inputs.guidance || "").trim()]
     .filter(Boolean)
     .join(" ")
-    .slice(0, 500);
+    .slice(0, 750);
 
-   const llmProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(inputs.llm_provider)
+  const llmProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(inputs.llm_provider)
     ? inputs.llm_provider
-    : "gemini";
-  const topicSummary = inputs.topic_mode === "manual" && inputs.manual_topic ? String(inputs.manual_topic).slice(0, 90) : "Automatic topic";
+    : "groq";
+  const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 60));
+  const manualTopicClean = String(inputs.manual_topic || "").trim().slice(0, 160);
+  const topicSummary =
+    inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
     subtitle_language: subtitles,
     privacy,
-    manual_topic: inputs.topic_mode === "manual" ? String(inputs.manual_topic || "").slice(0, 160) : "",
+    manual_topic: inputs.topic_mode === "manual" ? manualTopicClean : "",
     guidance,
     allow_another_today: String(Boolean(inputs.allow_another_today ?? true)),
     voice_id: voiceId,
     visual_mode: inputs.visual_mode === "cards_only" ? "cards_only" : "multi_source",
-    duration: String([45, 60].includes(Number(inputs.duration)) ? Number(inputs.duration) : 60),
+    duration: String(chosenDuration),
     country,
     city: cityString,
     llm_provider: llmProvider,
@@ -719,13 +1049,14 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const now = new Date().toISOString();
   await db.from("state").upsert([
     { key: "generation_status", value: "queued" },
-    { key: "generation_stage", value: `${triggerLabel} (${topicSummary}) — GitHub runner starting` },
+    { key: "generation_stage", value: `${triggerLabel} (${topicSummary} · ${chosenDuration}s) — GitHub runner starting` },
     { key: "generation_progress", value: "4" },
+    { key: "generation_error", value: "" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
     { key: "generation_trigger", value: triggerLabel },
   ]);
-  return { ok: true, message: `${triggerLabel} queued in GitHub Actions.` };
+  return { ok: true, message: `${triggerLabel} (${chosenDuration}s) queued in GitHub Actions.` };
 }
 
 async function retryUpload(jobId: string) {
@@ -960,13 +1291,15 @@ async function saveSchedule(body: any, session: any) {
   const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6]).map(Number).filter((v: number) => v >= 0 && v <= 6);
   if (enabled && !localDays.length) throw new Error("Choose at least one day.");
 
-  const effectiveDays = localDays.length ? localDays : [0, 1, 2, 3, 4, 5, 6];
+  const effectiveDays = [...new Set(localDays.length ? localDays : [0, 1, 2, 3, 4, 5, 6])].sort();
   const [hour, minute] = time.split(":").map(Number);
   const utcMinutes = hour * 60 + minute - 330;
   const dayShift = utcMinutes < 0 ? -1 : 0;
   const normalized = (utcMinutes + 1440) % 1440;
-  const utcDays = [...new Set(effectiveDays.map((d: number) => (d + dayShift + 7) % 7))].sort().join(",");
-  const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDays}` : "0 0 31 2 *";
+  const shiftedDays = [...new Set(effectiveDays.map((d: number) => (d + dayShift + 7) % 7))].sort();
+  // Use standard POSIX '*' when all 7 days are selected so GitHub Actions cron scheduler never skips
+  const utcDayExpr = shiftedDays.length === 7 ? "*" : shiftedDays.join(",");
+  const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDayExpr}` : "0 0 31 2 *";
 
   let githubSynced = false;
   let githubErrorStatus = 0;
@@ -980,7 +1313,13 @@ async function saveSchedule(body: any, session: any) {
     if (getRes.ok) {
       const file: any = await getRes.json();
       const yaml = atob(String(file.content || "").replace(/\s/g, ""));
-      const updated = yaml.replace(/- cron:\s*["'][^"']+["']/, `- cron: "${cron}"`);
+      let updated = yaml;
+      if (/- cron:\s*["']?[^"'\n]+["']?/.test(yaml)) {
+        updated = yaml.replace(/- cron:\s*["']?[^"'\n]+["']?/, `- cron: "${cron}"`);
+      } else if (/^on:\s*\n/m.test(yaml)) {
+        updated = yaml.replace(/^on:\s*\n/m, `on:\n  schedule:\n    - cron: "${cron}"\n`);
+      }
+
       if (updated !== yaml) {
         const putRes = await fetch(`${base}${path}`, {
           method: "PUT",
@@ -1001,7 +1340,7 @@ async function saveSchedule(body: any, session: any) {
         }
       } else {
         githubSynced = true;
-        syncNote = enabled ? `Synced with GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
+        syncNote = enabled ? `Active on GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
       }
     } else {
       githubErrorStatus = getRes.status;
@@ -1022,7 +1361,12 @@ async function saveSchedule(body: any, session: any) {
     sync_note: syncNote,
     updated_at: new Date().toISOString(),
   };
-  const settings = { ...(row?.settings || {}), schedule: scheduleObj };
+  const settings = {
+    ...(row?.settings || {}),
+    schedule: scheduleObj,
+    schedule_enabled: enabled,
+    schedule_days: effectiveDays,
+  };
   const { error } = await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
   if (error) throw error;
 
@@ -1131,13 +1475,17 @@ Deno.serve(async (req) => {
     if (action === "verify_otp") return verifyOtp(body, req);
 
     const session = await authenticate(req, body.device || {});
-    if (!session) return json({ error: "Session expired or device changed. Login again." }, 401);
+    if (!session) return json({ error: "Session expired or signed in elsewhere. Login again." }, 401);
 
     if (action === "logout") {
       await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", session.id);
       return json({ ok: true });
     }
     if (action === "me") return json({ user: session.user });
+    if (action === "generate_idea") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await generateIdea(body));
+    }
     if (action === "list_users") {
       requireSuperadmin(session);
       return json(await listUsers());
@@ -1162,7 +1510,7 @@ Deno.serve(async (req) => {
     }
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
-      return json(await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled test run"));
+      return json(await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled daily run"));
     }
     if (action === "cancel_queue") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -1255,11 +1603,10 @@ Deno.serve(async (req) => {
         cities,
         city: cities.join(", "),
         country: String(body.settings?.country || "IN").slice(0, 2).toUpperCase(),
-          llm_provider: ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.settings?.llm_provider)
+        llm_provider: ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.settings?.llm_provider)
           ? body.settings.llm_provider
-          : "gemini",
-
-        duration: [45, 60].includes(Number(body.settings?.duration)) ? Number(body.settings.duration) : 60,
+          : "groq",
+        duration: normalizeDuration(body.settings?.duration, 60),
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
       };
@@ -1353,7 +1700,6 @@ Deno.serve(async (req) => {
         youtube: "GitHub Actions",
         approval_webhook: "Telegram → Supabase",
       };
-
 
       const details: Record<string, { label?: string; note?: string }> = {};
       if (!anthropicOk) {
