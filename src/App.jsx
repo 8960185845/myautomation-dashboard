@@ -94,63 +94,66 @@ const PROVIDER_SECRET_MAP = {
 const MOBILE_AND_ENHANCEMENT_CSS = `
 @keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
+.idea-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
 .idea-header-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 6px;
 }
 .ai-idea-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 7px 14px;
   font-size: 0.82rem;
   font-weight: 600;
-  border-radius: 8px;
+  border-radius: 999px;
   border: 1px solid rgba(37, 99, 235, 0.35);
-  background: rgba(37, 99, 235, 0.08);
+  background: linear-gradient(180deg, rgba(37,99,235,0.10), rgba(37,99,235,0.18));
   color: var(--accent, #2563eb);
   cursor: pointer;
-  transition: background 0.15s ease;
+  white-space: nowrap;
 }
 .ai-idea-btn:hover:not(:disabled) {
-  background: rgba(37, 99, 235, 0.16);
+  background: rgba(37, 99, 235, 0.24);
 }
 .ai-idea-box {
-  margin: 8px 0 12px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(37, 99, 235, 0.25);
-  background: rgba(37, 99, 235, 0.05);
-  font-size: 0.88rem;
-}
-.ai-idea-box strong {
-  display: block;
-  margin-bottom: 6px;
-}
-.ai-idea-actions {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  background: rgba(37, 99, 235, 0.04);
   display: flex;
+  flex-direction: column;
   gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
 }
 .headline-pills {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 4px;
 }
 .headline-pill {
-  font-size: 0.76rem;
-  padding: 4px 10px;
-  border-radius: 999px;
+  font-size: 0.82rem;
+  padding: 8px 12px;
+  border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.35);
-  background: transparent;
+  background: var(--surface, #fff);
+  color: inherit;
   cursor: pointer;
   text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.headline-pill:hover:not(:disabled) {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
 }
 .conflict-box {
   margin-top: 14px;
@@ -483,7 +486,7 @@ async function callApi(action, payload = {}, session = "") {
     if (action === "generate_idea") {
       return {
         topic: "Pune Metro Phase 2 Corridor Expansion Approved",
-        guidance: "Start with daily commuter time saved, highlight 3 station milestones with budget numbers, close with expected launch timeline.",
+        guidance: "Start with daily commuter time saved, highlight 3 station milestones with verified figures, close with expected launch timeline.",
         headlines: ["Pune Metro Phase 2 Corridor Expansion Approved"],
         provider: "Preview AI",
       };
@@ -493,7 +496,9 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea"].includes(action) ? 25000 : 14000;
+  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel"].includes(action)
+    ? 25000
+    : 14000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -1410,13 +1415,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             {sched?.enabled ? (
               <>
                 Days: <strong>{(sched.days || []).map((d) => dayNames[d]).join(", ")}</strong> ·{" "}
-                {sched.github_synced === false ? (
-                  <span style={{ color: "var(--danger)" }}>
-                    GitHub workflow sync blocked (grant Workflows write permission to GITHUB_TOKEN)
-                  </span>
-                ) : (
-                  <span style={{ color: "var(--green)" }}>Synced with GitHub Actions cron</span>
-                )}
+                <span style={{ color: "var(--green)" }}>Exact-minute scheduler active</span>
                 {data.last_scheduled_run_at && (
                   <> · Last scheduled run: {formatDate(data.last_scheduled_run_at)} ({data.last_scheduled_status || "done"})</>
                 )}
@@ -1523,13 +1522,14 @@ function Generate({ data, voices, session, onDone, notify }) {
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
 
   const handleGenerateIdea = async (selectedHeadline = "") => {
+    const forced = typeof selectedHeadline === "string" ? selectedHeadline : "";
     setIdeaBusy(true);
     try {
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
-          selected_headline: typeof selectedHeadline === "string" ? selectedHeadline : "",
+          selected_headline: forced,
           manual_topic: form.manual_topic,
           current_guidance: form.guidance,
           cities: form.cities,
@@ -1551,14 +1551,13 @@ function Generate({ data, voices, session, onDone, notify }) {
         manual_topic: res.topic || prev.manual_topic,
         guidance: res.guidance || prev.guidance,
       }));
-      notify(selectedHeadline ? "Updated story & presentation guidance!" : `AI idea ready (${res.provider})!`);
+      notify(forced ? "Updated both headline & presentation guidance!" : `AI idea ready (${res.provider || form.llm_provider})!`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
       setIdeaBusy(false);
     }
   };
-
 
   const submit = async (e) => {
     e.preventDefault();
@@ -1587,7 +1586,7 @@ function Generate({ data, voices, session, onDone, notify }) {
         <span className="section-label">CONTENT & AI IDEA STUDIO</span>
         <h2>Create a sourced video</h2>
         <p className="muted">
-          Choose Automatic trends, type your own topic, or click <strong>✨ Generate AI Idea</strong> to fetch a live verifiable story and presentation brief so generation succeeds reliably.
+          Choose Automatic trends, type your own topic, or click <strong>✨ Generate AI Idea</strong> to fetch a live verifiable story and presentation brief.
         </p>
         <div className="segmented">
           <button
@@ -1624,18 +1623,18 @@ function Generate({ data, voices, session, onDone, notify }) {
           <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
         </label>
 
-        <div>
+        <div className="idea-field-block">
           <div className="idea-header-row">
-            <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>
               Presentation guidance <span className="optional">(manual or AI-generated)</span>
             </span>
             <button
               type="button"
               className="ai-idea-btn"
               disabled={ideaBusy}
-              onClick={handleGenerateIdea}
+              onClick={() => handleGenerateIdea("")}
             >
-              {ideaBusy ? "✨ Generating idea from live news…" : "✨ Generate AI Idea"}
+              {ideaBusy ? "✨ Generating idea & angle…" : "✨ Generate AI Idea"}
             </button>
           </div>
           <textarea
@@ -1649,27 +1648,27 @@ function Generate({ data, voices, session, onDone, notify }) {
 
         {ideaPreview && (
           <div className="ai-idea-box">
-            <strong>Selected AI Story ({ideaPreview.provider}): {ideaPreview.topic || "Auto"}</strong>
+            <div>
+              <strong>Selected Story ({ideaPreview.provider}):</strong>
+              <div style={{ marginTop: "2px" }}>{form.manual_topic || ideaPreview.topic || "Auto"}</div>
+            </div>
             <small className="muted">
-              Switched to Manual / AI-picked mode so GitHub builds your video directly from this story without failing on unrelated trends.
+              Pinned to Manual / AI-picked mode so GitHub builds your video directly from this story.{" "}
               {form.topic_mode === "manual" && (
-                <>
-                  {" "}
-                  <button
-                    type="button"
-                    className="text-action"
-                    style={{ padding: 0, display: "inline" }}
-                    onClick={() => set("topic_mode", "auto")}
-                  >
-                    Keep Automatic mode instead
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="text-action"
+                  style={{ padding: 0, display: "inline" }}
+                  onClick={() => set("topic_mode", "auto")}
+                >
+                  Switch back to Automatic mode
+                </button>
               )}
             </small>
             {ideaPreview.headlines?.length > 1 && (
-              <>
-                <small className="muted" style={{ display: "block", marginTop: "8px" }}>
-                  Other live headlines in your coverage area (click to switch):
+              <div>
+                <small className="muted" style={{ display: "block", marginBottom: "6px" }}>
+                  Click any other live headline below to regenerate both topic & guidance for it:
                 </small>
                 <div className="headline-pills">
                   {ideaPreview.headlines.slice(0, 5).map((h) => (
@@ -1684,7 +1683,7 @@ function Generate({ data, voices, session, onDone, notify }) {
                     </button>
                   ))}
                 </div>
-              </>
+              </div>
             )}
           </div>
         )}
@@ -1933,7 +1932,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const failedStatuses = new Set(["failed", "upload_failed", "rejected", "expired"]);
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
   const adhocJobs = jobs.filter((j) => !failedStatuses.has(j.status));
-  const scheduledRunJobs = jobs.filter((j) => /scheduled/i.test(String(j.title || "")) || j.source === "schedule");
 
   const visible = adhocJobs.filter(
     (j) =>
@@ -2005,7 +2003,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   return (
     <section className="panel history-panel">
-      <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px", flexWrap: "wrap", gap: "10px" }}>
+      <div className="panel-heading" style={{ alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "10px" }}>
         <div className="lm-tabs" style={{ marginBottom: 0 }}>
           <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
             Videos ({adhocJobs.length})
@@ -2165,13 +2163,12 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             {!visible.length && (
               <div className="empty-state">
                 <h3>No videos found</h3>
-                <p>Create a video or click "↻ Sync YouTube Channel" above to import your existing YouTube uploads.</p>
+                <p>Create a video or click "↻ Sync YouTube Channel" above to import all your existing YouTube uploads.</p>
               </div>
             )}
           </div>
         </>
       ) : (
-        /* Schedule History tab */
         <div className="schedule-history-tab">
           <div className="schedule-current-banner">
             <div>
@@ -2186,7 +2183,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} IST · `
                   : ""}
                 Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default:{" "}
-                {settings?.duration || 45}s
+                {settings?.duration || 45}s · Coverage: {formatCitySummary(parseCities(settings), settings?.country)}
               </p>
             </div>
             <StatusPill
@@ -2249,7 +2246,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     </section>
   );
 }
-
 
 const palette = ["#2563eb", "#0f9f6e", "#d97706", "#db2777", "#7c3aed", "#dc2626"];
 
@@ -2720,26 +2716,13 @@ function Customization({ settings, session, reload, notify, navigate }) {
   }));
   const [ideaBusy, setIdeaBusy] = useState(false);
 
-  // Auto-refresh data whenever user navigates to Overview, History, or Schedule
   useEffect(() => {
-    if (!session) return;
-    if (["Overview", "History", "Schedule"].includes(page)) {
-      load({}, false);
-    }
-  }, [page, session, load]);
-
-  // Live poll both Overview AND History while any run is active (or every 15s on History/Overview)
-  useEffect(() => {
-    if (!session || !["Overview", "History"].includes(page)) return;
-    const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
-    const intervalMs = isBusy ? 5000 : 20000;
-    const timer = setInterval(() => {
-      if (page === "Overview") loadOverview();
-      else load({}, false);
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [session, page, store.overview?.status, loadOverview, load]);
-
+    setForm({
+      ...emptyStore.settings,
+      ...(settings || {}),
+      cities: parseCities(settings),
+    });
+  }, [settings]);
 
   const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
   const selectedProvider = form.llm_provider || "groq";
@@ -2824,9 +2807,9 @@ function Customization({ settings, session, reload, notify, navigate }) {
               <CityMultiInput cities={form.cities || []} country={form.country || "IN"} onChange={(next) => change("cities", next)} />
             </label>
           </div>
-          <div className="span-two">
+          <div className="span-two idea-field-block">
             <div className="idea-header-row">
-              <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>Default editorial rule</span>
+              <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
               <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
                 {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
               </button>
@@ -2998,7 +2981,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
     setBusy(true);
     try {
       const res = await callApi("save_schedule", form, session);
-      notify(res.message, res.github_synced === false ? "error" : "success");
+      notify(res.message, "success");
       reload();
     } catch (error) {
       notify(error.message, "error");
@@ -3037,7 +3020,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
           />
         </div>
         <p className="muted">
-          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Scheduled runs use your saved Customization defaults ({settings?.duration || 45}s duration, {activeProvLabel}, multi-city coverage) and send the finished MP4 to Telegram for your approval.
+          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute—no browser login needed.
         </p>
 
         <form onSubmit={save}>
@@ -3076,7 +3059,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
 
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>
-              {busy ? "Saving & syncing…" : "Save schedule"}
+              {busy ? "Saving…" : "Save schedule"}
             </button>
             <button type="button" className="secondary" disabled={testing} onClick={runNow}>
               {testing ? "Triggering…" : "▶ Run scheduled job now"}
@@ -3095,13 +3078,11 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
         <div className="selection-card" style={{ marginBottom: "18px" }}>
           <dl>
             <div>
-              <dt>GitHub Workflow Sync</dt>
-              <dd style={{ color: settings?.schedule?.github_synced === false ? "var(--danger)" : "var(--green)" }}>
-                {settings?.schedule?.github_synced === false ? "Needs token scope" : "Synced"}
-              </dd>
+              <dt>Exact-Minute Trigger</dt>
+              <dd style={{ color: "var(--green)" }}>Supabase pg_cron + GitHub Sync</dd>
             </div>
             <div>
-              <dt>Active GitHub Cron (UTC)</dt>
+              <dt>Backup GitHub Cron (UTC)</dt>
               <dd><code>{workflowCron || settings?.schedule?.cron || "—"}</code></dd>
             </div>
             <div>
@@ -3114,16 +3095,6 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
             </div>
           </dl>
         </div>
-
-        <p className="muted" style={{ fontSize: "0.82rem", marginBottom: "14px" }}>
-          Note: GitHub Actions triggers scheduled cron workflows within ~5–20 minutes of the target UTC minute. Make sure you click <strong>Save schedule</strong> once after updating your workflow so the standard <code>*</code> cron format is active.
-        </p>
-
-        {settings?.schedule?.github_synced === false && (
-          <p className="notice error" style={{ marginBottom: "16px" }}>
-            <strong>Why automatic schedule hasn't fired on GitHub yet:</strong> Your <code>GITHUB_TOKEN</code> in Supabase returned <code>403</code> when updating <code>generate-video.yml</code>. On GitHub → Fine-grained tokens, set <strong>Contents: Read & write</strong> and <strong>Workflows: Read & write</strong>, then click <strong>Save schedule</strong> once.
-          </p>
-        )}
 
         <h3 className="sub-heading">Next 5 scheduled slots (IST)</h3>
         {form.enabled && upcoming.length ? (
@@ -3194,7 +3165,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     setActiveEditor({
       keyName: "",
       title: "Add new API secret",
-      placeholder: "Paste API key or secret value…",
+      placeholder: "Paste API key or JSON secret value…",
       isConfigured: false,
       isCustom: true,
     });
@@ -3259,7 +3230,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
             <span className="section-label">CONNECTION HEALTH & SECRETS</span>
             <h2>Credentials & provider status</h2>
             <p className="muted" style={{ margin: "4px 0 0" }}>
-              Click any card to add or replace its API key (saving here also powers the UI <strong>✨ Generate AI Idea</strong> button).
+              Click any card to add or replace its API key, or use <strong>+ Add API</strong>.
             </p>
           </div>
           <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -3344,7 +3315,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                     required
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
-                    placeholder="e.g. GROQ_API_KEY or OPENROUTER_API_KEY"
+                    placeholder="e.g. GROQ_API_KEY or YOUTUBE_TOKEN_JSON"
                   />
                 </label>
               ) : (
@@ -3903,16 +3874,25 @@ export function App() {
     }
   }, [session, logout]);
 
+  // Initial + page-change auto-refresh for Overview, History, and Schedule (no manual Refresh click needed)
   useEffect(() => {
-    load({}, false);
-  }, [load]);
+    if (!session) return;
+    if (["Overview", "History", "Schedule"].includes(page)) {
+      load({}, false);
+    }
+  }, [page, session, load]);
 
+  // Background live polling on Overview & History
   useEffect(() => {
-    if (!session || page !== "Overview" || !["queued", "running", "approved", "uploading"].includes(store.overview?.status))
-      return;
-    const timer = setInterval(loadOverview, 5000);
+    if (!session || !["Overview", "History"].includes(page)) return;
+    const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
+    const intervalMs = isBusy ? 5000 : 18000;
+    const timer = setInterval(() => {
+      if (page === "Overview") loadOverview();
+      else load({}, false);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [session, page, store.overview?.status, loadOverview]);
+  }, [session, page, store.overview?.status, loadOverview, load]);
 
   useEffect(() => {
     if (!session) return;
@@ -3936,7 +3916,7 @@ export function App() {
     Generate: "Build one complete, source-backed video with optional AI idea generation.",
     Schedule: "Configure automatic daily IST creation and test scheduled runs.",
     "Manual upload": "Send an existing MP4 through Telegram approval.",
-    History: "Completed video history, separate failed jobs and schedule logs.",
+    History: "Synced YouTube & generated videos, separate failed jobs and schedule logs.",
     Analytics: "Understand usage, tokens and failures.",
     "Voice profiles": "Free Linux voices and saved premium profiles.",
     Customization: "Defaults for duration, multi-city coverage, AI providers and output.",
@@ -3957,7 +3937,18 @@ export function App() {
         reload={() => load({}, false)}
       />
     ),
-    Generate: <Generate data={store.settings} voices={store.voices} session={session} onDone={() => { load({}, false); navigateTo("Overview"); }} notify={notify} />,
+    Generate: (
+      <Generate
+        data={store.settings}
+        voices={store.voices}
+        session={session}
+        onDone={() => {
+          load({}, false);
+          navigateTo("Overview");
+        }}
+        notify={notify}
+      />
+    ),
     Schedule: (
       <Schedule
         settings={store.settings}
