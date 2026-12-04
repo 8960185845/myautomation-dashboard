@@ -439,6 +439,7 @@ const emptyStore = {
     openrouter_model: "google/gemma-4-26b-a4b:free",
     openai_model: "gpt-4o-mini",
     tts_provider: "local",
+    ai_savings_percent: 0,
     family_safe: true,
   },
   secrets: {},
@@ -1496,6 +1497,7 @@ function Generate({ data, voices, session, onDone, notify }) {
     cities: parseCities(defaults),
     country: defaults.country || "IN",
     allow_another_today: true,
+    ai_savings_percent: Number(defaults.ai_savings_percent || 0),
   });
 
   const [ideaBusy, setIdeaBusy] = useState(false);
@@ -1515,6 +1517,7 @@ function Generate({ data, voices, session, onDone, notify }) {
       llm_model: getModelForProvider(prov, data),
       country: data.country || prev.country || "IN",
       cities: parseCities(data),
+      ai_savings_percent: Number(data.ai_savings_percent ?? prev.ai_savings_percent ?? 0),
     }));
   }, [data]);
 
@@ -1725,7 +1728,8 @@ function Generate({ data, voices, session, onDone, notify }) {
             </label>
             <label>
               Subtitles
-              <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
+
+            <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
                 <option>Hindi</option>
                 <option>English</option>
               </select>
@@ -1763,7 +1767,7 @@ function Generate({ data, voices, session, onDone, notify }) {
                 )}
               </select>
             </label>
-            <label className="span-two">
+                   <label className="span-two">
               Voice
               <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
                 <option value="">Automatic matching free voice</option>
@@ -1774,8 +1778,26 @@ function Generate({ data, voices, session, onDone, notify }) {
                 ))}
               </select>
             </label>
+            <label className="span-two">
+              AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
+              <input
+                type="range"
+                min="0"
+                max="90"
+                step="30"
+                value={form.ai_savings_percent || 0}
+                onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
+              />
+              <small className="muted">
+                {(form.ai_savings_percent || 0) === 0 && "0% (Off) — Full Tavily search + full AI scriptwriter."}
+                {form.ai_savings_percent === 30 && "30% — Python text slicer trims article tokens before AI."}
+                {form.ai_savings_percent === 60 && "60% — Free RSS/Trafilatura search + Python subtitle translation."}
+                {form.ai_savings_percent === 90 && "90% (Max) — Python extractive slicer + local translator (0 LLM/Tavily credits when articles allow)."}
+              </small>
+            </label>
           </div>
         </details>
+
         <details open>
           <summary>Renderer, length and privacy</summary>
           <div className="details-body two-col">
@@ -2959,6 +2981,21 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </label>
           )}
 
+                  <label className="span-two">
+            Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
+            <input
+              type="range"
+              min="0"
+              max="90"
+              step="30"
+              value={form.ai_savings_percent || 0}
+              onChange={(e) => change("ai_savings_percent", Number(e.target.value))}
+            />
+            <small className="muted">
+              0% = full AI · 30% = prompt slicer · 60% = free RSS + local subtitle translator · 90% = Python extractive script slicer.
+            </small>
+          </label>
+
           <div className="span-two">
             <small className="muted">
               Active model: <strong>{currentModelValue}</strong> · Secret: <strong>{providerMeta.secretKey}</strong> ·{" "}
@@ -2967,6 +3004,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
               </button>
             </small>
           </div>
+
         </div>
       </details>
 
