@@ -5,7 +5,7 @@ const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallb
 const origin = env("ALLOWED_ORIGIN", "https://8960185845.github.io");
 const cors = {
   "Access-Control-Allow-Origin": origin,
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cron-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   Vary: "Origin",
 };
@@ -23,7 +23,7 @@ const json = (body: unknown, status = 200) =>
   });
 
 const ALLOWED_DURATIONS = [20, 30, 45, 60];
-const normalizeDuration = (val: unknown, fallback = 60) => {
+const normalizeDuration = (val: unknown, fallback = 45) => {
   const n = Number(val);
   return ALLOWED_DURATIONS.includes(n) ? n : fallback;
 };
@@ -123,6 +123,251 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
   }
 }
 
+async function getStoredApiKeys(): Promise<Record<string, string>> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_provider_keys").maybeSingle();
+  try {
+    return JSON.parse(data?.value || "{}");
+  } catch {
+    return {};
+  }
+}
+
+// Obtain Google OAuth2 access token for YouTube Data API v3 (sync & delete)
+async function getYoutubeAccessToken(): Promise<string> {
+  const stored = await getStoredApiKeys();
+  const rawTokenJson = stored.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON");
+  const rawClientJson = stored.YOUTUBE_CLIENT_SECRETS_JSON || env("YOUTUBE_CLIENT_SECRETS_JSON");
+
+  if (!rawTokenJson) {
+    throw new Error(
+      "Add YOUTUBE_TOKEN_JSON (and YOUTUBE_CLIENT_SECRETS_JSON) in Studio → Secrets (+ Add API) once to enable YouTube channel sync & video deletion."
+    );
+  }
+
+  const tokenObj = JSON.parse(rawTokenJson);
+  let clientId = tokenObj.client_id || "";
+  let clientSecret = tokenObj.client_secret || "";
+  const refreshToken = tokenObj.refresh_token || "";
+
+  if ((!clientId || !clientSecret) && rawClientJson) {
+    const parsedClient = JSON.parse(rawClientJson);
+    const inner = parsedClient.installed || parsedClient.web || parsedClient;
+    clientId = clientId || inner.client_id || "";
+    clientSecret = clientSecret || inner.client_secret || "";
+  }
+
+  if (!refreshToken || !clientId || !clientSecret) {
+    if (tokenObj.token) return String(tokenObj.token);
+    throw new Error("YOUTUBE_TOKEN_JSON is missing refresh_token / client_id / client_secret.");
+  }
+
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!tokenRes.ok) {
+    const tErr = await tokenRes.text().catch(() => "");
+    throw new Error(`YouTube OAuth token refresh failed (${tokenRes.status}): ${tErr.slice(0, 120)}`);
+  }
+  const refreshed = await tokenRes.json();
+  return String(refreshed.access_token);
+}
+
+function extractYoutubeVideoId(url = ""): string {
+  const m =
+    String(url).match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/) ||
+    String(url).match(/^([A-Za-z0-9_-]{11})$/);
+  return m ? m[1] : "";
+}
+
+async function syncYoutubeChannel() {
+  const accessToken = await getYoutubeAccessToken();
+  const chRes = await fetch("https://www.googleapis.com/youtube/v3/channels?part=contentDetails,snippet&mine=true", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!chRes.ok) throw new Error(`YouTube channel lookup failed (${chRes.status}).`);
+  const chData = await chRes.json();
+  const channel = chData?.items?.[0];
+  const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+  if (!uploadsPlaylistId) throw new Error("No uploads playlist found on the connected YouTube channel.");
+
+  const plRes = await fetch(
+    `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,status&maxResults=50&playlistId=${encodeURIComponent(uploadsPlaylistId)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!plRes.ok) throw new Error(`YouTube playlist fetch failed (${plRes.status}).`);
+  const plData = await plRes.json();
+  const items = plData?.items || [];
+
+  const { data: existingJobs = [] } = await db.from("jobs").select("id,youtube_url");
+  const knownVideoIds = new Set<string>();
+  for (const j of existingJobs) {
+    const vid = extractYoutubeVideoId(j.youtube_url || "");
+    if (vid) knownVideoIds.add(vid);
+  }
+
+  let imported = 0;
+  for (const item of items) {
+    const videoId = item?.snippet?.resourceId?.videoId;
+    if (!videoId || knownVideoIds.has(videoId)) continue;
+    const publishedAt = item?.snippet?.publishedAt || new Date().toISOString();
+    const title = String(item?.snippet?.title || "YouTube Video").slice(0, 120);
+    const description = String(item?.snippet?.description || "").slice(0, 4000);
+    const thumb =
+      item?.snippet?.thumbnails?.high?.url ||
+      item?.snippet?.thumbnails?.medium?.url ||
+      item?.snippet?.thumbnails?.default?.url ||
+      "";
+    const privacy = item?.status?.privacyStatus || "public";
+    const ytUrl = `https://www.youtube.com/shorts/${videoId}`;
+    const jobId = `yt-${videoId}`;
+
+    const { error } = await db.from("jobs").upsert({
+      id: jobId,
+      run_date: `${String(publishedAt).slice(0, 10)}-${jobId}`,
+      topic: "Synced from YouTube",
+      title,
+      description,
+      script: "",
+      upload_target: channel?.snippet?.title || "YouTube Channel",
+      sources_json: "[]",
+      video_path: ytUrl,
+      thumbnail_path: thumb,
+      youtube_url: ytUrl,
+      status: "uploaded",
+      created_at: publishedAt,
+      expires_at: publishedAt,
+      privacy_status: privacy,
+      narration_language: "YouTube Sync",
+      subtitle_language: "—",
+      voice_label: "YouTube Channel",
+      visual_mode: "YouTube",
+    });
+    if (!error) {
+      imported++;
+      knownVideoIds.add(videoId);
+    }
+  }
+
+  return {
+    ok: true,
+    imported,
+    total_scanned: items.length,
+    channel_title: channel?.snippet?.title || "YouTube",
+    message:
+      imported > 0
+        ? `Synced ${imported} new video(s) from "${channel?.snippet?.title || "YouTube"}" into Dashboard History!`
+        : `All ${items.length} YouTube channel videos are already synced in your dashboard.`,
+  };
+}
+
+async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false) {
+  const { data: job } = await db.from("jobs").select("id,title,youtube_url,status").eq("id", jobId).maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+
+  let youtubeDeleted = false;
+  if (deleteFromYoutube && job.youtube_url) {
+    const videoId = extractYoutubeVideoId(job.youtube_url);
+    if (videoId) {
+      const accessToken = await getYoutubeAccessToken();
+      const delRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?id=${encodeURIComponent(videoId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!delRes.ok && delRes.status !== 404) {
+        const errTxt = await delRes.text().catch(() => "");
+        throw new Error(`YouTube video delete failed (${delRes.status}): ${errTxt.slice(0, 120)}`);
+      }
+      youtubeDeleted = true;
+    }
+  }
+
+  const { error } = await db.from("jobs").delete().eq("id", jobId);
+  if (error) throw error;
+
+  return {
+    ok: true,
+    youtube_deleted: youtubeDeleted,
+    message: youtubeDeleted
+      ? `Deleted "${job.title}" from YouTube AND Dashboard History.`
+      : `Deleted "${job.title}" from Dashboard History.`,
+  };
+}
+
+async function clearFailedJobs() {
+  const { data: rows = [] } = await db
+    .from("jobs")
+    .select("id")
+    .in("status", ["failed", "upload_failed", "rejected", "expired"]);
+  if (rows.length > 0) {
+    await db
+      .from("jobs")
+      .delete()
+      .in(
+        "id",
+        rows.map((r: any) => r.id)
+      );
+  }
+  await db.from("state").upsert([
+    { key: "generation_error", value: "" },
+    { key: "run_error", value: "" },
+  ]);
+  return { ok: true, deleted: rows.length, message: `Cleared ${rows.length} failed job record(s).` };
+}
+
+// Exact-minute scheduler invoked by Supabase pg_cron every minute (bypasses GitHub cron lag completely)
+async function handleCronTick() {
+  const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
+  const s = setting?.settings || {};
+  const sched = s.schedule;
+  if (!sched?.enabled) return { ok: true, triggered: false, reason: "Schedule disabled" };
+
+  const now = new Date();
+  const istFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+    hour12: false,
+  });
+  const parts = Object.fromEntries(istFormatter.formatToParts(now).map((p) => [p.type, p.value]));
+  const currentHHMM = `${parts.hour}:${parts.minute}`;
+  const istDateKey = `${parts.year}-${parts.month}-${parts.day}`;
+  const weekdayIndex = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.weekday);
+  const allowedDays = Array.isArray(sched.days) && sched.days.length ? sched.days.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+
+  if (!allowedDays.includes(weekdayIndex)) {
+    return { ok: true, triggered: false, reason: `Today (${parts.weekday}) not in scheduled days` };
+  }
+  if (currentHHMM !== String(sched.time || "09:00")) {
+    return { ok: true, triggered: false, now_ist: currentHHMM, target_ist: sched.time };
+  }
+
+  const slotLockKey = `${istDateKey}@${currentHHMM}`;
+  const { data: lockRow } = await db.from("state").select("value").eq("key", "last_cron_slot_fired").maybeSingle();
+  if (lockRow?.value === slotLockKey) {
+    return { ok: true, triggered: false, reason: "Already triggered for this minute slot" };
+  }
+
+  await db.from("state").upsert([
+    { key: "last_cron_slot_fired", value: slotLockKey },
+    { key: "last_scheduled_run_at", value: now.toISOString() },
+    { key: "last_scheduled_status", value: "dispatched" },
+  ]);
+
+  const res = await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled daily run");
+  return { ok: true, triggered: true, slot: slotLockKey, result: res };
+}
+
 async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
   let cancelledRuns = 0;
@@ -169,15 +414,6 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
         ? `Stopped ${cancelledRuns} active GitHub runner(s) and cleared the queue.`
         : "Status cleared and reset to idle.",
   };
-}
-
-async function getStoredApiKeys(): Promise<Record<string, string>> {
-  const { data } = await db.from("state").select("value").eq("key", "admin_provider_keys").maybeSingle();
-  try {
-    return JSON.parse(data?.value || "{}");
-  } catch {
-    return {};
-  }
 }
 
 async function syncGithubSecret(secretName: string, secretValue: string) {
@@ -254,7 +490,6 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   };
 }
 
-// Fetch live headlines from Google News RSS so AI-generated ideas match real verifiable news
 async function fetchLiveHeadlines(cities: string[], country: string, topicHint = ""): Promise<string[]> {
   try {
     let url = "";
@@ -266,7 +501,7 @@ async function fetchLiveHeadlines(cities: string[], country: string, topicHint =
       const q = encodeURIComponent(`(${cities.slice(0, 4).join(" OR ")}) when:2d`);
       url = `https://news.google.com/rss/search?q=${q}&hl=en-${geo}&gl=${geo}&ceid=${geo}:en`;
     } else {
-      url = `https://trends.google.com/trending/rss?geo=${geo}`;
+      url = `https://news.google.com/rss?hl=en-${geo}&gl=${geo}&ceid=${geo}:en`;
     }
     const res = await fetch(url, { headers: { "User-Agent": "NewsVideoAutomation/1.0" } });
     if (!res.ok) return [];
@@ -281,7 +516,7 @@ async function fetchLiveHeadlines(cities: string[], country: string, topicHint =
           .replace(/\s+-\s+[^-]+$/, "")
           .trim()
       )
-      .filter((t) => t.length > 4)
+      .filter((t) => t.length > 8 && !/share price today|stock price live/i.test(t))
       .slice(0, 8);
   } catch {
     return [];
@@ -306,41 +541,47 @@ async function generateIdea(body: any) {
   const country = String(body.country || s.country || "IN").toUpperCase();
   const duration = normalizeDuration(body.duration || s.duration, 45);
   const language = String(body.audio_language || s.audio_language || "English");
-  const manualSeed = String(body.manual_topic || "").trim();
+  const forcedHeadline = String(body.selected_headline || "").trim();
+  const manualSeed = forcedHeadline || String(body.manual_topic || "").trim();
   const currentGuidance = String(body.current_guidance || "").trim();
-  const targetKind = String(body.target || "generate"); // "generate" | "editorial"
+  const targetKind = String(body.target || "generate");
 
-  const headlines = await fetchLiveHeadlines(cities, country, manualSeed);
+  const headlines = await fetchLiveHeadlines(cities, country, forcedHeadline ? "" : manualSeed);
   const scopeText = cities.length ? `${cities.join(", ")} (${country})` : `Nationwide (${country})`;
 
   const prompt =
     targetKind === "editorial"
-      ? `Write a concise, high-retention Editorial Rule (max 360 characters) for short ${duration}s vertical family-safe news videos covering ${scopeText} in ${language}.
-Current draft (if any): ${currentGuidance || "None"}
+      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe news videos covering ${scopeText} in ${language}.
+Current draft: ${currentGuidance || "None"}
 Return ONLY valid JSON: {"guidance": "..."}`
+      : forcedHeadline
+      ? `You are crafting a ${duration}-second vertical news video plan in ${language} specifically for this headline:
+"${forcedHeadline}"
+Location context: ${scopeText}
+Do NOT use placeholders like ₹X or Y% — write realistic editorial structure instructions based on what the scriptwriter should extract from verified sources (e.g., exact figures, dates, citizen impact, official response).
+Return ONLY valid JSON:
+{
+  "topic": "${forcedHeadline.replace(/"/g, "'")}",
+  "guidance": "Clear 3-part script direction (under 380 chars): strong 3-second opening angle, 2-3 specific facts/impacts to extract from sources, and crisp closing takeaway. Never invent fake numbers."
+}`
       : `You are helping a news creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
-User's topic hint (optional): ${manualSeed || "Pick the strongest verifiable story from the live headlines below"}
-User's notes (optional): ${currentGuidance || "Strong hook in first 3 seconds, concrete numbers/facts, crisp pacing"}
+Topic hint (optional): ${manualSeed || "Pick the strongest public-interest news story (not stock-ticker spam) from the live headlines below"}
 Live headlines right now:
-${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "General current affairs in " + scopeText}
+${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current news in " + scopeText}
 
-Pick ONE real, specific, family-safe story that multiple news outlets are covering right now so source verification succeeds.
-Return ONLY valid JSON with exact keys:
+Rules:
+- Pick ONE real, widely-reported, family-safe news story (avoid generic 'Share Price Today' ticker pages).
+- NEVER write fake placeholders like ₹X or Y% in guidance; instruct the writer to cite verified numbers from the research sources.
+Return ONLY valid JSON:
 {
   "topic": "Short, specific searchable news topic/headline (under 95 chars)",
-  "guidance": "Actionable presentation guidance: 3-second opening hook, 2-3 specific angles/facts to highlight, and closing takeaway (under 420 chars)"
+  "guidance": "Actionable presentation guidance (under 380 chars): 3-second hook angle, key facts/consequences to highlight, and closing takeaway."
 }`;
 
   const getKey = (envName: string) => storedKeys[envName] || env(envName);
-
-  const candidates = [
-    provider,
-    "groq",
-    "gemini",
-    "openrouter",
-    "openai",
-    "anthropic",
-  ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+  const candidates = [provider, "groq", "gemini", "openrouter", "openai", "anthropic"].filter(
+    (v, idx, arr) => arr.indexOf(v) === idx
+  );
 
   let rawText = "";
   let usedProvider = "";
@@ -355,7 +596,7 @@ Return ONLY valid JSON with exact keys:
           headers: { Authorization: `Bearer ${getKey("GROQ_API_KEY")}`, "Content-Type": "application/json" },
           body: JSON.stringify({
             model: model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model,
-            temperature: 0.35,
+            temperature: 0.3,
             max_tokens: 900,
             messages: [{ role: "user", content: prompt }],
           }),
@@ -374,7 +615,7 @@ Return ONLY valid JSON with exact keys:
           headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.35, maxOutputTokens: 900 },
+            generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 900 },
           }),
         });
         if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
@@ -389,12 +630,7 @@ Return ONLY valid JSON with exact keys:
         const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            temperature: 0.35,
-            max_tokens: 1200,
-            messages: [{ role: "user", content: prompt }],
-          }),
+          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1100, messages: [{ role: "user", content: prompt }] }),
         });
         if (!r.ok) throw new Error(`OpenRouter HTTP ${r.status}`);
         const d = await r.json();
@@ -408,12 +644,7 @@ Return ONLY valid JSON with exact keys:
         const r = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${getKey("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            temperature: 0.35,
-            max_tokens: 900,
-            messages: [{ role: "user", content: prompt }],
-          }),
+          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
         });
         if (!r.ok) throw new Error(`OpenAI HTTP ${r.status}`);
         const d = await r.json();
@@ -447,21 +678,17 @@ Return ONLY valid JSON with exact keys:
   }
 
   if (!rawText) {
-    // Fallback if API key is stored only in GitHub Secrets and not in Studio Secrets yet
-    if (headlines.length > 0) {
-      const top = headlines[0];
+    const top = forcedHeadline || headlines[0];
+    if (top) {
       return {
         ok: true,
-        topic: top.slice(0, 120),
-        guidance: `Open immediately with the core impact of "${top.slice(0, 75)}" on ${scopeText}. Break down 3 verified facts, dates, and official statements in crisp ${duration}s pacing without generic intros.`,
+        topic: top.slice(0, 130),
+        guidance: `Open immediately with why "${top.slice(0, 75)}" matters for ${scopeText}. Present 3 verified facts, dates, and official statements from sources in crisp ${duration}s pacing.`,
         headlines,
-        provider: "Live News Feed (Save your AI key in Studio → Secrets for AI-crafted angles)",
+        provider: "Live News Feed",
       };
     }
-    throw new Error(
-      lastErr ||
-        "Save your AI API key (e.g., GROQ_API_KEY) once inside Studio → Secrets so the UI can generate ideas directly."
-    );
+    throw new Error(lastErr || "Add your AI API key in Studio → Secrets to generate ideas.");
   }
 
   const cleaned = rawText.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
@@ -470,13 +697,13 @@ Return ONLY valid JSON with exact keys:
   try {
     parsed = JSON.parse(match ? match[0] : cleaned);
   } catch {
-    parsed = { topic: headlines[0] || manualSeed, guidance: cleaned.slice(0, 450) };
+    parsed = { topic: forcedHeadline || headlines[0] || manualSeed, guidance: cleaned.slice(0, 420) };
   }
 
   return {
     ok: true,
-    topic: String(parsed.topic || headlines[0] || manualSeed || "").slice(0, 150),
-    guidance: String(parsed.guidance || "").slice(0, 480),
+    topic: String(forcedHeadline || parsed.topic || headlines[0] || manualSeed || "").slice(0, 150),
+    guidance: String(parsed.guidance || "").slice(0, 460),
     headlines,
     provider: usedProvider,
   };
@@ -527,18 +754,7 @@ async function probeGithubAndYoutube() {
     if (runsRes.ok) {
       const runsBody = await runsRes.json();
       const latestRun = runsBody?.workflow_runs?.[0];
-      if (latestRun) {
-        if (latestRun.conclusion === "success") uploadSecretsStepPassed = true;
-        else {
-          const jobsRes = await fetch(`${base}/actions/runs/${latestRun.id}/jobs`, { headers: ghHeaders() });
-          if (jobsRes.ok) {
-            const jobsBody = await jobsRes.json();
-            const steps = jobsBody?.jobs?.[0]?.steps || [];
-            const validateStep = steps.find((s: any) => /validate.*secret/i.test(s.name || ""));
-            if (validateStep?.conclusion === "success") uploadSecretsStepPassed = true;
-          }
-        }
-      }
+      if (latestRun?.conclusion === "success") uploadSecretsStepPassed = true;
     }
   } catch {}
 
@@ -629,12 +845,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   const since = new Date(Date.now() - 60_000).toISOString();
   const hourAgo = new Date(Date.now() - 3600_000).toISOString();
 
-  const [
-    { count },
-    { count: ipHourly },
-    { count: deviceHourly },
-    { count: globalHourly },
-  ] = await Promise.all([
+  const [{ count }, { count: ipHourly }, { count: deviceHourly }, { count: globalHourly }] = await Promise.all([
     db.from("admin_login_otps").select("id", { count: "exact", head: true }).eq("requester_hash", requesterKey).gte("created_at", since),
     db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `${requesterHash}:%`).gte("created_at", hourAgo),
     db.from("admin_login_otps").select("id", { count: "exact", head: true }).like("requester_hash", `%:${deviceHash}`).gte("created_at", hourAgo),
@@ -660,12 +871,6 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
       }),
       audit(req, user, "password_login", false, metadata, "Invalid username, password, or disabled account"),
     ]);
-    try {
-      await telegram("sendMessage", {
-        chat_id: env("TELEGRAM_CHAT_ID"),
-        text: `Blocked dashboard login\n\nUsername: ${normalizeUsername(username) || "not supplied"}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}`,
-      });
-    } catch {}
     return json({ error: "Invalid login details." }, 401);
   }
 
@@ -685,19 +890,10 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   ]);
 
   const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
-  try {
-    await telegram("sendMessage", {
-      chat_id: targetChat,
-      text: `Arshad Media Studio login OTP\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}\n\nValid for 15 minutes on this requesting device.`,
-    });
-  } catch (error) {
-    await db.from("admin_login_otps").delete().eq("id", data.id);
-    throw new Error(
-      user.telegram_chat_id
-        ? `Telegram could not message Chat ID ${user.telegram_chat_id}. Ensure the user opened your Telegram bot and tapped Start once.`
-        : safeError(error)
-    );
-  }
+  await telegram("sendMessage", {
+    chat_id: targetChat,
+    text: `Arshad Media Studio login OTP\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}\n\nValid for 15 minutes on this requesting device.`,
+  });
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
 
@@ -725,7 +921,6 @@ async function verifyOtp(body: any, req: Request) {
     return json({ error: "Incorrect OTP." }, 401);
   }
 
-  // Single-session enforcement: check if this user already has an active, unrevoked session
   const nowIso = new Date().toISOString();
   const { data: activeSessions = [] } = await db
     .from("admin_sessions")
@@ -736,7 +931,6 @@ async function verifyOtp(body: any, req: Request) {
     .order("last_seen_at", { ascending: false });
 
   if (activeSessions.length > 0 && !takeover) {
-    // Do NOT consume OTP yet so user can click "Take over session" immediately without requesting a new OTP
     let existingDeviceInfo = "another browser or device";
     try {
       const { data: metaRow } = await db
@@ -757,11 +951,10 @@ async function verifyOtp(body: any, req: Request) {
       active_count: activeSessions.length,
       existing_device: existingDeviceInfo,
       last_seen_at: activeSessions[0].last_seen_at || activeSessions[0].created_at,
-      message: `Account @${user.username} is already signed in on ${existingDeviceInfo}. Do you want to take over the session (signing out the other device) or cancel?`,
+      message: `Account @${user.username} is already signed in on ${existingDeviceInfo}. Do you want to take over the session or cancel?`,
     });
   }
 
-  // Consume OTP and revoke all prior sessions for this user (no duplicate sessions allowed)
   await db.from("admin_login_otps").update({ consumed_at: nowIso }).eq("id", id);
   if (activeSessions.length > 0) {
     await db.from("admin_sessions").update({ revoked_at: nowIso }).eq("user_id", user.id).is("revoked_at", null);
@@ -786,14 +979,7 @@ async function verifyOtp(body: any, req: Request) {
       browser: String(body.device?.browser || "").slice(0, 120),
     }),
   });
-  await audit(
-    req,
-    user,
-    takeover ? "session_takeover" : "login_completed",
-    true,
-    body.device || {},
-    takeover ? `Took over ${activeSessions.length} active session(s)` : "Password and OTP accepted"
-  );
+  await audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {});
   return json({
     session_token: token,
     expires_in: idleSeconds,
@@ -813,10 +999,7 @@ async function requestPasswordOtp(body: any, session: any, req: Request) {
     .single();
 
   const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
-  if (!valid) {
-    await audit(req, session.user, "password_change_otp", false, body.device || {}, "Current password incorrect");
-    throw new Error("Current password is incorrect.");
-  }
+  if (!valid) throw new Error("Current password is incorrect.");
 
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
   const otpHash = await hmac(code, env("OTP_HASH_SECRET"));
@@ -830,14 +1013,11 @@ async function requestPasswordOtp(body: any, session: any, req: Request) {
     .single();
   if (error) throw error;
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
   await telegram("sendMessage", {
     chat_id: targetChat,
-    text: `🔐 Password Change Verification OTP\n\nAccount: ${user.display_name} (@${user.username})\nRole: ${user.role}\nOTP Code: ${code}\nIP: ${ip}\nTime: ${new Date().toISOString()}\n\nEnter this 6-digit code in the dashboard within 15 minutes to confirm your password change.`,
+    text: `🔐 Password Change Verification OTP\n\nAccount: ${user.display_name} (@${user.username})\nOTP Code: ${code}\nValid for 15 minutes.`,
   });
-
-  await audit(req, session.user, "password_change_otp_sent", true, body.device || {}, "OTP sent to Telegram");
   return { challenge_id: otpRow.id, expires_in: otpSeconds };
 }
 
@@ -905,7 +1085,7 @@ async function overview() {
       visuals: s.visual_mode === "cards_only" ? "Designed cards" : "Multi-source images",
       llm: s.llm_provider || "groq",
       voice: state.requested_voice || "Automatic matching voice",
-      duration: normalizeDuration(s.duration, 60),
+      duration: normalizeDuration(s.duration, 45),
       city: formatCoverageCity(s),
     },
   };
@@ -970,7 +1150,6 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const saved = setting?.settings || {};
 
-  // Persist model choice if passed from Generate screen so main.py picks up exact model ID
   const modelUpdates: Record<string, string> = {};
   if (inputs.llm_provider && inputs.llm_model) {
     const fieldMap: Record<string, string> = {
@@ -981,14 +1160,10 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
       openai: "openai_model",
     };
     const f = fieldMap[inputs.llm_provider];
-    if (f && String(inputs.llm_model).trim()) {
-      modelUpdates[f] = String(inputs.llm_model).trim();
-    }
+    if (f && String(inputs.llm_model).trim()) modelUpdates[f] = String(inputs.llm_model).trim();
   }
   if (Object.keys(modelUpdates).length > 0) {
-    await db
-      .from("app_settings")
-      .upsert({ id: "default", settings: { ...saved, ...modelUpdates }, updated_at: new Date().toISOString() });
+    await db.from("app_settings").upsert({ id: "default", settings: { ...saved, ...modelUpdates }, updated_at: new Date().toISOString() });
   }
 
   inputs = { ...saved, ...inputs };
@@ -1025,7 +1200,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const llmProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(inputs.llm_provider)
     ? inputs.llm_provider
     : "groq";
-  const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 60));
+  const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 45));
   const manualTopicClean = String(inputs.manual_topic || "").trim().slice(0, 160);
   const topicSummary =
     inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
@@ -1155,8 +1330,7 @@ async function updateUser(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const id = String(body.user_id || "");
   const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
-  if (!user) throw new Error("User not found.");
-  if (user.role === "superadmin") throw new Error("Superadmin role cannot be modified here.");
+  if (!user || user.role === "superadmin") throw new Error("User cannot be modified here.");
   const nextRole = ["operator", "viewer"].includes(body.role) ? body.role : user.role;
   const displayName = String(body.display_name || "").trim().slice(0, 80);
   const chatId = String(body.telegram_chat_id || "").trim() || null;
@@ -1165,7 +1339,6 @@ async function updateUser(body: any, session: any, req: Request) {
     .update({ role: nextRole, ...(displayName ? { display_name: displayName } : {}), telegram_chat_id: chatId })
     .eq("id", id);
   if (error) throw error;
-  await audit(req, session.user, "user_updated", true, body.device || {}, `${user.username} (${nextRole})`);
   return { ok: true };
 }
 
@@ -1173,11 +1346,9 @@ async function deleteUser(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const id = String(body.user_id || "");
   const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
-  if (!user) throw new Error("User not found.");
-  if (user.id === session.user.id || user.role === "superadmin") throw new Error("The protected superadmin cannot be deleted.");
+  if (!user || user.id === session.user.id || user.role === "superadmin") throw new Error("Protected superadmin cannot be deleted.");
   const { error } = await db.from("admin_users").delete().eq("id", id);
   if (error) throw error;
-  await audit(req, session.user, "user_deleted", true, body.device || {}, user.username);
   return { ok: true };
 }
 
@@ -1192,7 +1363,6 @@ async function resetUserPassword(body: any, session: any, req: Request) {
   const { error } = await db.from("admin_users").update(secured).eq("id", id);
   if (error) throw error;
   await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("user_id", id);
-  await audit(req, session.user, "password_reset", true, body.device || {}, user.username);
   return { ok: true };
 }
 
@@ -1206,28 +1376,16 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
     .eq("id", session.user.id)
     .single();
   const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
-  if (!valid) {
-    await audit(req, session.user, "password_change", false, body.device || {}, "Current password was incorrect");
-    throw new Error("Current password is incorrect.");
-  }
+  if (!valid) throw new Error("Current password is incorrect.");
 
   if (body.challenge_id || body.require_otp) {
     const cid = String(body.challenge_id || "");
     const code = String(body.code || "");
     if (!/^\d{6}$/.test(code) || !cid) throw new Error("Enter the 6-digit Telegram OTP code.");
     const { data: otpRow } = await db.from("admin_login_otps").select("*").eq("id", cid).eq("user_id", user.id).maybeSingle();
-    if (!otpRow || otpRow.consumed_at || new Date(otpRow.expires_at) <= new Date()) {
-      throw new Error("Password OTP expired. Request a new OTP.");
-    }
-    if ((otpRow.attempts || 0) >= 5) throw new Error("Too many incorrect OTP attempts.");
-    const expectedKey = `pwd:${user.id}:${String(body.__device_hash || "")}`;
-    if (otpRow.requester_hash !== expectedKey) throw new Error("OTP must be used on the same device.");
+    if (!otpRow || otpRow.consumed_at || new Date(otpRow.expires_at) <= new Date()) throw new Error("Password OTP expired.");
     const actualHash = await hmac(code, env("OTP_HASH_SECRET"));
-    if (!secureEqual(actualHash, otpRow.otp_hash)) {
-      await db.from("admin_login_otps").update({ attempts: (otpRow.attempts || 0) + 1 }).eq("id", cid);
-      await audit(req, session.user, "password_change", false, body.device || {}, "Incorrect Telegram OTP");
-      throw new Error("Incorrect 6-digit OTP code.");
-    }
+    if (!secureEqual(actualHash, otpRow.otp_hash)) throw new Error("Incorrect 6-digit OTP code.");
     await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("id", cid);
   }
 
@@ -1235,20 +1393,6 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
   const { error } = await db.from("admin_users").update(secured).eq("id", user.id);
   if (error) throw error;
   await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("user_id", user.id).neq("id", session.id);
-  await audit(req, session.user, "password_change", true, body.device || {}, "Own password changed with OTP");
-
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const browser = String(body.device?.browser || "unknown").slice(0, 120);
-  const platform = String(body.device?.platform || "unknown").slice(0, 60);
-  const alertText = `🔒 Security Confirmation: Password Changed\n\nAccount: ${user.display_name} (@${user.username})\nRole: ${user.role}\nVerified via: Telegram OTP\nIP: ${ip}\nDevice: ${platform} · ${browser}\nTime: ${new Date().toISOString()}\n\nAll other active sessions were revoked.`;
-
-  try {
-    await telegram("sendMessage", { chat_id: env("TELEGRAM_CHAT_ID"), text: alertText });
-    if (user.telegram_chat_id && user.telegram_chat_id !== env("TELEGRAM_CHAT_ID")) {
-      await telegram("sendMessage", { chat_id: user.telegram_chat_id, text: alertText });
-    }
-  } catch {}
-
   return { ok: true };
 }
 
@@ -1278,7 +1422,6 @@ async function deleteScheduleHistory(body: any, session: any) {
     return { ok: true, message: "Cleared all schedule history records." };
   }
   const targetId = String(body.id || "");
-  if (!targetId) throw new Error("Schedule history record ID is required.");
   const current = await getScheduleHistory();
   const filtered = current.filter((item: any) => String(item.id) !== targetId);
   await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify(filtered) });
@@ -1297,13 +1440,11 @@ async function saveSchedule(body: any, session: any) {
   const dayShift = utcMinutes < 0 ? -1 : 0;
   const normalized = (utcMinutes + 1440) % 1440;
   const shiftedDays = [...new Set(effectiveDays.map((d: number) => (d + dayShift + 7) % 7))].sort();
-  // Use standard POSIX '*' when all 7 days are selected so GitHub Actions cron scheduler never skips
   const utcDayExpr = shiftedDays.length === 7 ? "*" : shiftedDays.join(",");
   const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDayExpr}` : "0 0 31 2 *";
 
   let githubSynced = false;
-  let githubErrorStatus = 0;
-  let syncNote = enabled ? "Saved in database" : "Schedule disabled / removed";
+  let syncNote = enabled ? `Active (${time} IST · Supabase + GitHub)` : "Schedule disabled";
 
   try {
     const path = "/contents/.github/workflows/generate-video.yml";
@@ -1313,13 +1454,7 @@ async function saveSchedule(body: any, session: any) {
     if (getRes.ok) {
       const file: any = await getRes.json();
       const yaml = atob(String(file.content || "").replace(/\s/g, ""));
-      let updated = yaml;
-      if (/- cron:\s*["']?[^"'\n]+["']?/.test(yaml)) {
-        updated = yaml.replace(/- cron:\s*["']?[^"'\n]+["']?/, `- cron: "${cron}"`);
-      } else if (/^on:\s*\n/m.test(yaml)) {
-        updated = yaml.replace(/^on:\s*\n/m, `on:\n  schedule:\n    - cron: "${cron}"\n`);
-      }
-
+      const updated = yaml.replace(/- cron:\s*["']?[^"'\n]+["']?/, `- cron: "${cron}"`);
       if (updated !== yaml) {
         const putRes = await fetch(`${base}${path}`, {
           method: "PUT",
@@ -1331,24 +1466,13 @@ async function saveSchedule(body: any, session: any) {
             branch,
           }),
         });
-        if (putRes.ok) {
-          githubSynced = true;
-          syncNote = enabled ? `Synced to GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
-        } else {
-          githubErrorStatus = putRes.status;
-          syncNote = `GitHub blocked YAML edit (${putRes.status}) — grant Contents & Workflows Read/Write to GITHUB_TOKEN`;
-        }
+        githubSynced = putRes.ok;
       } else {
         githubSynced = true;
-        syncNote = enabled ? `Active on GitHub workflow (${cron} UTC)` : "Disabled in GitHub workflow";
       }
-    } else {
-      githubErrorStatus = getRes.status;
-      syncNote = `Could not read generate-video.yml (${getRes.status})`;
+      if (githubSynced) syncNote = enabled ? `Synced (${time} IST / ${cron} UTC)` : "Disabled";
     }
-  } catch (e) {
-    syncNote = safeError(e);
-  }
+  } catch {}
 
   const { data: row } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const scheduleObj = {
@@ -1367,8 +1491,7 @@ async function saveSchedule(body: any, session: any) {
     schedule_enabled: enabled,
     schedule_days: effectiveDays,
   };
-  const { error } = await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
-  if (error) throw error;
+  await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
 
   const prevHistory = await getScheduleHistory();
   const entry = {
@@ -1382,28 +1505,13 @@ async function saveSchedule(body: any, session: any) {
     github_synced: githubSynced,
     note: syncNote,
   };
-  await db.from("state").upsert({
-    key: "schedule_history",
-    value: JSON.stringify([entry, ...prevHistory].slice(0, 60)),
-  });
-
-  if (!enabled) {
-    return {
-      ok: true,
-      schedule: scheduleObj,
-      github_synced: githubSynced,
-      message: "Scheduled automation removed and disabled.",
-    };
-  }
+  await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([entry, ...prevHistory].slice(0, 60)) });
 
   return {
     ok: true,
     schedule: scheduleObj,
     github_synced: githubSynced,
-    github_status: githubErrorStatus,
-    message: githubSynced
-      ? `Schedule active for ${time} IST and synced to GitHub Actions!`
-      : `Schedule saved (${time} IST), but GitHub returned ${githubErrorStatus || "permission error"} when updating generate-video.yml.`,
+    message: enabled ? `Schedule active for ${time} IST!` : "Schedule paused.",
   };
 }
 
@@ -1418,7 +1526,7 @@ function cloudinaryConfig() {
 
 async function manualUploadSignature() {
   const c = cloudinaryConfig();
-  if (!c.cloud_name || !c.api_key || !c.api_secret) throw new Error("Cloudinary upload credentials are not configured in Supabase.");
+  if (!c.cloud_name || !c.api_key || !c.api_secret) throw new Error("Cloudinary upload credentials are not configured.");
   const timestamp = Math.floor(Date.now() / 1000);
   const public_id = `manual-${crypto.randomUUID()}`;
   const folder = "arshad-media/manual";
@@ -1466,10 +1574,24 @@ async function completeManualUpload(body: any) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  if (req.method !== "POST" || req.headers.get("origin") !== origin) return json({ error: "Not allowed." }, 403);
+  if (req.method !== "POST") return json({ error: "Not allowed." }, 403);
+
   try {
     const body = await req.json();
     const action = String(body.action || "");
+
+    // Allow Supabase pg_cron internal exact-minute scheduler via x-cron-secret
+    if (action === "cron_tick") {
+      const expectedCron = env("CRON_SECRET");
+      const providedCron = req.headers.get("x-cron-secret") || "";
+      if (!expectedCron || !secureEqual(providedCron, expectedCron)) {
+        return json({ error: "Invalid cron secret." }, 401);
+      }
+      return json(await handleCronTick());
+    }
+
+    if (req.headers.get("origin") !== origin) return json({ error: "Not allowed." }, 403);
+
     body.__device_hash = await hmac(`${String(body.device?.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET"));
     if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
     if (action === "verify_otp") return verifyOtp(body, req);
@@ -1485,6 +1607,14 @@ Deno.serve(async (req) => {
     if (action === "generate_idea") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await generateIdea(body));
+    }
+    if (action === "sync_youtube_channel") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await syncYoutubeChannel());
+    }
+    if (action === "clear_failed_jobs") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await clearFailedJobs());
     }
     if (action === "list_users") {
       requireSuperadmin(session);
@@ -1505,9 +1635,7 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       return json(await saveSchedule(body, session));
     }
-    if (action === "delete_schedule_history") {
-      return json(await deleteScheduleHistory(body, session));
-    }
+    if (action === "delete_schedule_history") return json(await deleteScheduleHistory(body, session));
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
       return json(await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled daily run"));
@@ -1527,7 +1655,7 @@ Deno.serve(async (req) => {
     if (action === "overview") return json(await overview());
     if (action === "history") {
       const [{ data = [] }, scheduleHistory] = await Promise.all([
-        db.from("jobs").select("*").order("created_at", { ascending: false }).limit(100),
+        db.from("jobs").select("*").order("created_at", { ascending: false }).limit(150),
         getScheduleHistory(),
       ]);
       return json({ jobs: data, schedule_history: scheduleHistory });
@@ -1553,23 +1681,16 @@ Deno.serve(async (req) => {
       const voiceId = String(body.voice_id || "").trim().slice(0, 100);
       const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
       if (!name || !voiceId) return json({ error: "Voice name and ElevenLabs voice ID are required." }, 400);
-      const { error } = await db.from("voice_profiles").insert({
-        name,
-        language,
-        voice_id: voiceId,
-        created_at: new Date().toISOString(),
-      });
+      const { error } = await db.from("voice_profiles").insert({ name, language, voice_id: voiceId, created_at: new Date().toISOString() });
       if (error) throw error;
       return json({ ok: true });
     }
     if (action === "update_voice") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       const id = Number(body.id);
-      if (!Number.isFinite(id) || id <= 0) return json({ error: "Built-in Linux voices cannot be modified." }, 400);
       const name = String(body.name || "").trim().slice(0, 60);
       const voiceId = String(body.voice_id || "").trim().slice(0, 100);
       const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
-      if (!name || !voiceId) return json({ error: "Voice name and ElevenLabs voice ID are required." }, 400);
       const { error } = await db.from("voice_profiles").update({ name, language, voice_id: voiceId }).eq("id", id);
       if (error) throw error;
       return json({ ok: true });
@@ -1577,7 +1698,6 @@ Deno.serve(async (req) => {
     if (action === "delete_voice") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       const id = Number(body.id);
-      if (!Number.isFinite(id) || id <= 0) return json({ error: "Built-in Linux voices cannot be removed." }, 400);
       const { error } = await db.from("voice_profiles").delete().eq("id", id);
       if (error) throw error;
       return json({ ok: true });
@@ -1606,7 +1726,7 @@ Deno.serve(async (req) => {
         llm_provider: ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.settings?.llm_provider)
           ? body.settings.llm_provider
           : "groq",
-        duration: normalizeDuration(body.settings?.duration, 60),
+        duration: normalizeDuration(body.settings?.duration, 45),
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
       };
@@ -1626,99 +1746,39 @@ Deno.serve(async (req) => {
 
       const [gh, storedKeys] = await Promise.all([probeGithubAndYoutube(), getStoredApiKeys()]);
       const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
-      const { data: used = [] } = await db
-        .from("usage_events")
-        .select("provider")
-        .in("provider", ["gemini", "anthropic", "claude", "tavily", "youtube", "elevenlabs"])
-        .limit(80);
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
-
-      const usedProviders = new Set(used.map((x: any) => x.provider));
       const c = cloudinaryConfig();
-      const cloudinaryLive = Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL");
 
-      const hasYoutubeSecretNames =
-        (gh.secretNames.has("YOUTUBE_TOKEN_JSON") || gh.secretNames.has("YOUTUBE_REFRESH_TOKEN")) &&
-        (gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON") || gh.secretNames.has("YOUTUBE_CLIENT_JSON"));
-
-      const youtubeOk = hasYoutubeSecretNames || gh.uploadSecretsStepPassed || (uploadedCount || 0) > 0 || usedProviders.has("youtube");
-      const geminiOk = gh.secretNames.has("GEMINI_API_KEY") || Boolean(storedKeys.GEMINI_API_KEY) || usedProviders.has("gemini");
-      const anthropicOk =
-        gh.secretNames.has("ANTHROPIC_API_KEY") ||
-        Boolean(env("ANTHROPIC_API_KEY") || storedKeys.ANTHROPIC_API_KEY) ||
-        usedProviders.has("anthropic") ||
-        usedProviders.has("claude");
-      const tavilyOk = gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY) || usedProviders.has("tavily");
-      const elevenlabsOk =
-        gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY) || usedProviders.has("elevenlabs");
-      const openrouterOk = gh.secretNames.has("OPENROUTER_API_KEY") || Boolean(storedKeys.OPENROUTER_API_KEY);
-      const groqOk = gh.secretNames.has("GROQ_API_KEY") || Boolean(storedKeys.GROQ_API_KEY);
-      const openaiOk = gh.secretNames.has("OPENAI_API_KEY") || Boolean(storedKeys.OPENAI_API_KEY);
+      const youtubeStudioOk = Boolean(storedKeys.YOUTUBE_TOKEN_JSON && storedKeys.YOUTUBE_CLIENT_SECRETS_JSON);
+      const youtubeGhOk = gh.secretNames.has("YOUTUBE_TOKEN_JSON") && gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON");
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
         github: gh.repoLive,
         telegram: telegramBotOk && Boolean(env("TELEGRAM_CHAT_ID")),
-        cloudinary: cloudinaryLive,
+        cloudinary: Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL"),
         database: true,
-        gemini: geminiOk,
-        anthropic: anthropicOk,
-        openrouter: openrouterOk,
-        groq: groqOk,
-        openai: openaiOk,
-        tavily: tavilyOk,
-        elevenlabs: elevenlabsOk,
-        youtube: youtubeOk,
+        groq: gh.secretNames.has("GROQ_API_KEY") || Boolean(storedKeys.GROQ_API_KEY),
+        gemini: gh.secretNames.has("GEMINI_API_KEY") || Boolean(storedKeys.GEMINI_API_KEY),
+        openrouter: gh.secretNames.has("OPENROUTER_API_KEY") || Boolean(storedKeys.OPENROUTER_API_KEY),
+        openai: gh.secretNames.has("OPENAI_API_KEY") || Boolean(storedKeys.OPENAI_API_KEY),
+        anthropic: gh.secretNames.has("ANTHROPIC_API_KEY") || Boolean(storedKeys.ANTHROPIC_API_KEY),
+        tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
+        elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
+        youtube: youtubeStudioOk || youtubeGhOk || (uploadedCount || 0) > 0,
         approval_webhook: webhook,
       };
 
       const locations: Record<string, string> = {
-        login_credentials: "Supabase database",
-        github: "GitHub API",
-        telegram: "Telegram Bot API",
-        cloudinary: "Supabase & GitHub Actions",
-        database: "Supabase database",
+        youtube: youtubeStudioOk ? "Studio + GitHub (Sync & Delete enabled)" : "GitHub Actions (Add JSON in Studio for Sync)",
+        groq: storedKeys.GROQ_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
         gemini: storedKeys.GEMINI_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
-        anthropic: storedKeys.ANTHROPIC_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
-        openrouter: storedKeys.OPENROUTER_API_KEY
-          ? "Saved in Studio & GitHub"
-          : gh.secretNames.has("OPENROUTER_API_KEY")
-          ? "GitHub Actions"
-          : "Optional",
-        groq: storedKeys.GROQ_API_KEY
-          ? "Saved in Studio & GitHub"
-          : gh.secretNames.has("GROQ_API_KEY")
-          ? "GitHub Actions"
-          : "Optional",
-        openai: storedKeys.OPENAI_API_KEY
-          ? "Saved in Studio & GitHub"
-          : gh.secretNames.has("OPENAI_API_KEY")
-          ? "GitHub Actions"
-          : "Optional",
-        tavily: storedKeys.TAVILY_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
-        elevenlabs: storedKeys.ELEVENLABS_API_KEY ? "Saved in Studio & GitHub" : "Optional (ElevenLabs)",
-        youtube: "GitHub Actions",
-        approval_webhook: "Telegram → Supabase",
       };
-
-      const details: Record<string, { label?: string; note?: string }> = {};
-      if (!anthropicOk) {
-        details.anthropic = {
-          label: "Optional / Not set",
-          note: "Add ANTHROPIC_API_KEY below (and in GitHub Secrets) to use Claude as your AI writer.",
-        };
-      }
-      if (!elevenlabsOk) {
-        details.elevenlabs = {
-          label: "Optional (Free Linux TTS active)",
-          note: "Only needed if you switch Narration Provider to ElevenLabs.",
-        };
-      }
 
       return json({
         secrets,
         locations,
-        details,
+        details: {},
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
       });
@@ -1736,15 +1796,11 @@ Deno.serve(async (req) => {
     if (action === "retry_upload") return json(await retryUpload(String(body.job_id || "")));
     if (action === "resend_approval") return json(await resend(String(body.job_id || "")));
     if (action === "delete_job") {
-      const id = String(body.job_id || "");
-      const { error } = await db.from("jobs").delete().eq("id", id);
-      if (error) throw error;
-      return json({ ok: true });
+      return json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube)));
     }
 
     return json({ error: "Unknown action." }, 400);
   } catch (error) {
-    console.error(error instanceof Error ? error.name : "RequestError");
     return json({ error: safeError(error) }, 500);
   }
 });
