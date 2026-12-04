@@ -1205,6 +1205,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const topicSummary =
     inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
 
+  const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
+  const aiSavings = [0, 30, 60, 90].includes(rawSavings) ? rawSavings : 0;
+
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
     subtitle_language: subtitles,
@@ -1219,7 +1222,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     city: cityString,
     llm_provider: llmProvider,
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
+    ai_savings_percent: String(aiSavings),
   });
+
 
   const now = new Date().toISOString();
   await db.from("state").upsert([
@@ -1717,7 +1722,7 @@ Deno.serve(async (req) => {
             .map((c: string) => c.trim())
             .filter(Boolean);
 
-      const clean = {
+        const clean = {
         ...(existing?.settings || {}),
         ...body.settings,
         cities,
@@ -1727,9 +1732,13 @@ Deno.serve(async (req) => {
           ? body.settings.llm_provider
           : "groq",
         duration: normalizeDuration(body.settings?.duration, 45),
+        ai_savings_percent: [0, 30, 60, 90].includes(Number(body.settings?.ai_savings_percent))
+          ? Number(body.settings.ai_savings_percent)
+          : 0,
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
       };
+
       const { error } = await db.from("app_settings").upsert({ id: "default", settings: clean, updated_at: new Date().toISOString() });
       if (error) throw error;
       return json({ ok: true });
