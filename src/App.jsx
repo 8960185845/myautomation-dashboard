@@ -24,43 +24,41 @@ const validPages = new Set([
 ]);
 
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DURATION_OPTIONS = [
+  { value: 20, label: "20 seconds (Quick short)" },
+  { value: 30, label: "30 seconds (Crisp brief)" },
+  { value: 45, label: "45 seconds (Standard)" },
+  { value: 60, label: "60 seconds (Full story)" },
+];
 
 const PROVIDER_CONFIG = {
+  groq: {
+    label: "Groq",
+    secretKey: "GROQ_API_KEY",
+    defaultModel: "openai/gpt-oss-120b",
+    models: [
+      { value: "openai/gpt-oss-120b", label: "openai/gpt-oss-120b (Free · Recommended)" },
+      { value: "openai/gpt-oss-20b", label: "openai/gpt-oss-20b (Free · Ultra-fast)" },
+      { value: "llama-3.1-8b-instant", label: "llama-3.1-8b-instant (Free · Lightweight)" },
+    ],
+  },
   gemini: {
     label: "Gemini",
     secretKey: "GEMINI_API_KEY",
     defaultModel: "gemini-4-hydrogen",
     models: [
-      { value: "gemini-4-hydrogen", label: "gemini-4-hydrogen (Free · Best overall)" },
-      { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Free · Fast)" },
-      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Free · Lightweight)" },
-    ],
-  },
-  anthropic: {
-    label: "Anthropic",
-    secretKey: "ANTHROPIC_API_KEY",
-    defaultModel: "claude-sonnet-4-5",
-    models: [
-      { value: "claude-sonnet-4-5", label: "claude-sonnet-4-5" },
-      { value: "claude-haiku-4-5", label: "claude-haiku-4-5" },
-    ],
-  },
-  groq: {
-    label: "Groq",
-    secretKey: "GROQ_API_KEY",
-    defaultModel: "llama-3.3-70b-versatile",
-    models: [
-      { value: "llama-3.3-70b-versatile", label: "llama-3.3-70b-versatile" },
-      { value: "llama-3.1-8b-instant", label: "llama-3.1-8b-instant" },
+      { value: "gemini-4-hydrogen", label: "gemini-4-hydrogen (Best overall)" },
+      { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Fast)" },
+      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Lightweight)" },
     ],
   },
   openrouter: {
     label: "OpenRouter",
     secretKey: "OPENROUTER_API_KEY",
-    defaultModel: "openrouter/free",
+    defaultModel: "google/gemma-4-26b-a4b:free",
     models: [
-      { value: "openrouter/free", label: "openrouter/free" },
-      { value: "google/gemini-2.0-flash-exp:free", label: "google/gemini-2.0-flash-exp:free" },
+      { value: "google/gemma-4-26b-a4b:free", label: "google/gemma-4-26b-a4b:free" },
+      { value: "openrouter/free", label: "openrouter/free (Auto router)" },
     ],
   },
   openai: {
@@ -72,17 +70,239 @@ const PROVIDER_CONFIG = {
       { value: "gpt-4.1-mini", label: "gpt-4.1-mini" },
     ],
   },
+  anthropic: {
+    label: "Anthropic",
+    secretKey: "ANTHROPIC_API_KEY",
+    defaultModel: "claude-sonnet-4-5",
+    models: [
+      { value: "claude-sonnet-4-5", label: "claude-sonnet-4-5" },
+      { value: "claude-haiku-4-5", label: "claude-haiku-4-5" },
+    ],
+  },
 };
 
 const PROVIDER_SECRET_MAP = {
+  groq: { title: "Groq", envVar: "GROQ_API_KEY", placeholder: "gsk_…" },
   gemini: { title: "Google Gemini", envVar: "GEMINI_API_KEY", placeholder: "AIzaSy…" },
+  openrouter: { title: "OpenRouter", envVar: "OPENROUTER_API_KEY", placeholder: "sk-or-v1-…" },
+  openai: { title: "OpenAI", envVar: "OPENAI_API_KEY", placeholder: "sk-…" },
   anthropic: { title: "Claude / Anthropic", envVar: "ANTHROPIC_API_KEY", placeholder: "sk-ant-api03-…" },
   tavily: { title: "Tavily Search", envVar: "TAVILY_API_KEY", placeholder: "tvly-…" },
   elevenlabs: { title: "ElevenLabs TTS", envVar: "ELEVENLABS_API_KEY", placeholder: "sk_…" },
-  groq: { title: "Groq", envVar: "GROQ_API_KEY", placeholder: "gsk_…" },
-  openrouter: { title: "OpenRouter", envVar: "OPENROUTER_API_KEY", placeholder: "sk-or-v1-…" },
-  openai: { title: "OpenAI", envVar: "OPENAI_API_KEY", placeholder: "sk-…" },
 };
+
+const MOBILE_AND_ENHANCEMENT_CSS = `
+@keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+.idea-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.ai-idea-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.ai-idea-btn:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.16);
+}
+.ai-idea-box {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.05);
+  font-size: 0.88rem;
+}
+.ai-idea-box strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.ai-idea-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.headline-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.headline-pill {
+  font-size: 0.76rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.conflict-box {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+@media (max-width: 820px) {
+  html { font-size: 14px; }
+  .login-shell {
+    grid-template-columns: 1fr !important;
+    padding: 16px !important;
+    gap: 16px !important;
+  }
+  .login-brand {
+    padding: 18px !important;
+  }
+  .login-brand h1 {
+    font-size: 1.45rem !important;
+  }
+  .login-card {
+    padding: 18px !important;
+  }
+  .workspace {
+    padding: 12px !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+  }
+  .page-header {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+    padding-bottom: 12px !important;
+  }
+  .page-header h1 {
+    font-size: 1.35rem !important;
+    line-height: 1.25 !important;
+    margin: 4px 0 2px !important;
+  }
+  .page-header p {
+    font-size: 0.85rem !important;
+  }
+  .header-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .tz-label {
+    display: none !important;
+  }
+  .overview-grid,
+  .generate-layout,
+  .analytics-grid,
+  .two-col,
+  .metrics-grid,
+  .secret-grid,
+  .voice-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  .span-two {
+    grid-column: span 1 !important;
+  }
+  .panel {
+    padding: 14px !important;
+    border-radius: 12px !important;
+    max-width: 100% !important;
+    overflow-x: hidden !important;
+  }
+  .status-panel h2 {
+    font-size: 1.15rem !important;
+    word-break: break-word !important;
+  }
+  .stage-track {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 4px !important;
+    font-size: 0.7rem !important;
+  }
+  .stage-track small {
+    font-size: 0.66rem !important;
+    text-align: center !important;
+  }
+  .button-row,
+  .row-actions,
+  .toolbar,
+  .lm-toolbar,
+  .lm-filter-group {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+  .button-row > button,
+  .row-actions > button,
+  .row-actions > a {
+    flex: 1 1 auto !important;
+    min-width: 120px !important;
+    justify-content: center !important;
+    padding: 9px 12px !important;
+    font-size: 0.86rem !important;
+  }
+  .lm-tabs {
+    display: flex !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px !important;
+    padding-bottom: 4px !important;
+  }
+  .lm-tabs button {
+    white-space: nowrap !important;
+    font-size: 0.82rem !important;
+    padding: 8px 10px !important;
+  }
+  .history-row,
+  .current-job,
+  .schedule-current-banner {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+  .table-scroll {
+    width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-card {
+    width: calc(100vw - 24px) !important;
+    max-width: 100% !important;
+    padding: 16px !important;
+    margin: 12px !important;
+  }
+  .day-picker {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+  .day-picker button {
+    flex: 1 1 calc(25% - 6px) !important;
+    min-width: 44px !important;
+    padding: 8px 6px !important;
+  }
+  .profile-menu {
+    right: 0 !important;
+    left: auto !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+}
+`;
 
 const formatDate = (value) =>
   value
@@ -181,7 +401,7 @@ const emptyStore = {
       privacy: "private",
       visuals: "Multi-source images",
       voice: "Automatic",
-      duration: 60,
+      duration: 45,
       city: "Nationwide (IN)",
     },
   },
@@ -203,17 +423,17 @@ const emptyStore = {
     audio_language: "English",
     subtitle_language: "Hindi",
     privacy: "private",
-    duration: 60,
+    duration: 45,
     country: "IN",
     city: "",
     cities: [],
     visual_mode: "multi_source",
-    llm_provider: "gemini",
+    llm_provider: "groq",
     gemini_model: "gemini-4-hydrogen",
     gemini_fallback_model: "gemini-3.8-flash",
     anthropic_model: "claude-sonnet-4-5",
-    groq_model: "llama-3.3-70b-versatile",
-    openrouter_model: "openrouter/free",
+    groq_model: "openai/gpt-oss-120b",
+    openrouter_model: "google/gemma-4-26b-a4b:free",
     openai_model: "gpt-4o-mini",
     tts_provider: "local",
     family_safe: true,
@@ -260,12 +480,20 @@ async function callApi(action, payload = {}, session = "") {
       return { secrets: demo.secrets, locations: {}, details: {}, checked_at: new Date().toISOString() };
     if (action === "me") return { user: demo.user };
     if (action === "request_password_otp") return { challenge_id: "demo-cid" };
+    if (action === "generate_idea") {
+      return {
+        topic: "Pune Metro Phase 2 Corridor Expansion Approved",
+        guidance: "Start with daily commuter time saved, highlight 3 station milestones with budget numbers, close with expected launch timeline.",
+        headlines: ["Pune Metro Phase 2 Corridor Expansion Approved"],
+        provider: "Preview AI",
+      };
+    }
     return demo[action] ?? { ok: true };
   }
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp"].includes(action) ? 20000 : 12000;
+  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea"].includes(action) ? 25000 : 14000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -370,12 +598,14 @@ function Login({ onLogin }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(null);
   const [credentials, setCredentials] = useState({ username: "", password: "" });
   const [nextPassword, setNextPassword] = useState({ password: "", confirm: "" });
 
   const requestOtp = async () => {
     setBusy(true);
     setError("");
+    setConflict(null);
     try {
       const data = await callApi("request_otp", credentials);
       setChallenge(data.challenge_id);
@@ -387,14 +617,19 @@ function Login({ onLogin }) {
     }
   };
 
-  const verify = async (event) => {
-    event.preventDefault();
+  const submitOtpVerification = async (takeover = false) => {
     setBusy(true);
     setError("");
     try {
       const data = PREVIEW
         ? { session_token: "preview", user: demo.user }
-        : await callApi("verify_otp", { challenge_id: challenge, code });
+        : await callApi("verify_otp", { challenge_id: challenge, code, takeover });
+
+      if (data?.session_conflict) {
+        setConflict(data);
+        return;
+      }
+
       if (mode === "change") {
         if (nextPassword.password !== nextPassword.confirm) throw new Error("New passwords do not match.");
         await callApi(
@@ -405,6 +640,7 @@ function Login({ onLogin }) {
         await callApi("logout", {}, data.session_token);
         setChallenge("");
         setCode("");
+        setConflict(null);
         setMode("login");
         setCredentials({ username: credentials.username, password: "" });
         setNextPassword({ password: "", confirm: "" });
@@ -419,8 +655,14 @@ function Login({ onLogin }) {
     }
   };
 
+  const verify = async (event) => {
+    event.preventDefault();
+    await submitOtpVerification(false);
+  };
+
   return (
     <main className="login-shell">
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <section className="login-brand">
         <span className="brand-mark">AM</span>
         <p>Private administration</p>
@@ -433,7 +675,7 @@ function Login({ onLogin }) {
         <p className="muted">
           {mode === "change"
             ? "Confirm your current password and Telegram OTP before setting a new password."
-            : "Every account requires its password and a device-bound OTP. Login alerts include the account, IP, browser and device details."}
+            : "Single active session enforced per account. Logging in while active elsewhere lets you take over or cancel."}
         </p>
         {!challenge ? (
           <form
@@ -507,6 +749,37 @@ function Login({ onLogin }) {
               {mode === "login" ? "Change my password" : "Back to sign in"}
             </button>
           </form>
+        ) : conflict ? (
+          <div className="conflict-box">
+            <h3 style={{ margin: "0 0 8px" }}>Active session already open</h3>
+            <p className="muted" style={{ margin: "0 0 12px" }}>
+              {conflict.message || "Another session is currently active for this account."}
+              {conflict.last_seen_at ? ` (Last active: ${formatDate(conflict.last_seen_at)})` : ""}
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => submitOtpVerification(true)}
+              >
+                {busy ? "Taking over…" : "Take over session"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setConflict(null);
+                  setChallenge("");
+                  setCode("");
+                  setNotice("Sign-in cancelled. The existing session remains active.");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         ) : (
           <form onSubmit={verify}>
             <label>
@@ -530,6 +803,7 @@ function Login({ onLogin }) {
               onClick={() => {
                 setChallenge("");
                 setCode("");
+                setConflict(null);
                 setNotice("");
               }}
             >
@@ -597,7 +871,6 @@ function Header({
 
   return (
     <header className="page-header">
-      <style>{`@keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
       <div>
         <button className="menu-button" onClick={onMenu}>
           ☰ Menu
@@ -891,8 +1164,9 @@ function PasswordModal({ open, onClose, session, notify }) {
   );
 }
 
-function StatusPill({ status }) {
-  return <span className={`status ${status}`}>{String(status || "unknown").replaceAll("_", " ")}</span>;
+function StatusPill({ status, label }) {
+  const text = label || String(status || "unknown").replaceAll("_", " ");
+  return <span className={`status ${status}`}>{text}</span>;
 }
 
 function Metric({ label, value, hint }) {
@@ -975,6 +1249,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
       setCancelling(false);
     }
   };
+
   const clearFailedStatus = async () => {
     setCancelling(true);
     try {
@@ -988,14 +1263,14 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
     }
   };
 
-  const activeProvider = settings?.llm_provider || "gemini";
+  const activeProvider = settings?.llm_provider || "groq";
   const activeModel =
     activeProvider === "anthropic"
       ? settings?.anthropic_model || "claude-sonnet-4-5"
       : activeProvider === "groq"
-      ? settings?.groq_model || "llama-3.3-70b-versatile"
+      ? settings?.groq_model || "openai/gpt-oss-120b"
       : activeProvider === "openrouter"
-      ? settings?.openrouter_model || "openrouter/free"
+      ? settings?.openrouter_model || "google/gemma-4-26b-a4b:free"
       : activeProvider === "openai"
       ? settings?.openai_model || "gpt-4o-mini"
       : settings?.gemini_model || "gemini-4-hydrogen";
@@ -1009,11 +1284,20 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               status={
                 isRunningNow
                   ? data.status
-                  : sched?.enabled
-                  ? "queued"
+                  : data.status === "failed"
+                  ? "failed"
                   : latestUploaded
                   ? "uploaded"
-                  : data.status
+                  : "idle"
+              }
+              label={
+                isRunningNow
+                  ? undefined
+                  : data.status === "failed"
+                  ? "failed"
+                  : sched?.enabled && !latestUploaded
+                  ? "scheduled"
+                  : undefined
               }
             />
             {isRunningNow && data.started_at ? (
@@ -1027,7 +1311,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             {isRunningNow
               ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
               : sched?.enabled
-              ? `Automatic schedule is active at ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}). Every generated draft still pauses in Telegram for your approval.`
+              ? `Automatic schedule is set for ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}) using your ${settings?.duration || current.duration || 45}s default.`
               : "Automatic schedule is paused. Create a video anytime or enable daily scheduling."}
           </p>
           {["queued", "running"].includes(data.status) && (
@@ -1068,7 +1352,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
                 {cancelling ? "Stopping…" : "Cancel queue"}
               </button>
             )}
-              {canClearFailed && (
+            {canClearFailed && (
               <button className="secondary" disabled={cancelling} onClick={clearFailedStatus}>
                 {cancelling ? "Clearing…" : "Clear error"}
               </button>
@@ -1102,7 +1386,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             <div>
               <dt>Length / coverage</dt>
               <dd>
-                {current.duration || 60}s · {current.city || "Nationwide"}
+                {current.duration || 45}s · {current.city || "Nationwide"}
               </dd>
             </div>
           </dl>
@@ -1133,6 +1417,9 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
                 ) : (
                   <span style={{ color: "var(--green)" }}>Synced with GitHub Actions cron</span>
                 )}
+                {data.last_scheduled_run_at && (
+                  <> · Last scheduled run: {formatDate(data.last_scheduled_run_at)} ({data.last_scheduled_status || "done"})</>
+                )}
               </>
             ) : (
               "Turn on automatic scheduling to generate daily drafts at your preferred IST time."
@@ -1154,10 +1441,10 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
       </article>
 
       <section className="metrics-grid">
-        <Metric label="Total videos" value={data.total} />
+        <Metric label="Completed videos" value={data.total} />
         <Metric label="Awaiting your approval" value={data.pending} />
         <Metric label="Uploaded" value={data.uploaded} />
-        <Metric label="Needs attention" value={data.failed} />
+        <Metric label="Failed / Needs attention" value={data.failed} />
       </section>
 
       {data.current_job && (
@@ -1185,13 +1472,16 @@ function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
   const getModelForProvider = (provider, src = defaults) => {
     if (provider === "anthropic") return src.anthropic_model || PROVIDER_CONFIG.anthropic.defaultModel;
-    if (provider === "groq") return src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
+    if (provider === "groq") {
+      const m = src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
+      return m === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : m;
+    }
     if (provider === "openrouter") return src.openrouter_model || PROVIDER_CONFIG.openrouter.defaultModel;
     if (provider === "openai") return src.openai_model || PROVIDER_CONFIG.openai.defaultModel;
     return src.gemini_model || PROVIDER_CONFIG.gemini.defaultModel;
   };
 
-  const initialProvider = defaults.llm_provider || "gemini";
+  const initialProvider = defaults.llm_provider || "groq";
   const [form, setForm] = useState({
     topic_mode: "auto",
     manual_topic: "",
@@ -1199,25 +1489,28 @@ function Generate({ data, voices, session, onDone, notify }) {
     audio_language: defaults.audio_language || "English",
     subtitle_language: defaults.subtitle_language || "Hindi",
     privacy: defaults.privacy || "private",
-    duration: Number(defaults.duration || 60),
+    duration: [20, 30, 45, 60].includes(Number(defaults.duration)) ? Number(defaults.duration) : 45,
     voice_id: "",
     visual_mode: defaults.visual_mode || "multi_source",
     llm_provider: initialProvider,
     llm_model: getModelForProvider(initialProvider, defaults),
     cities: parseCities(defaults),
     country: defaults.country || "IN",
-    allow_another_today: false,
+    allow_another_today: true,
   });
+
+  const [ideaBusy, setIdeaBusy] = useState(false);
+  const [ideaPreview, setIdeaPreview] = useState(null);
 
   useEffect(() => {
     if (!data) return;
-    const prov = data.llm_provider || "gemini";
+    const prov = data.llm_provider || "groq";
     setForm((prev) => ({
       ...prev,
       audio_language: data.audio_language || prev.audio_language,
       subtitle_language: data.subtitle_language || prev.subtitle_language,
       privacy: data.privacy || prev.privacy,
-      duration: Number(data.duration || prev.duration || 60),
+      duration: [20, 30, 45, 60].includes(Number(data.duration)) ? Number(data.duration) : prev.duration,
       visual_mode: data.visual_mode || prev.visual_mode,
       llm_provider: prov,
       llm_model: getModelForProvider(prov, data),
@@ -1229,6 +1522,40 @@ function Generate({ data, voices, session, onDone, notify }) {
   const [busy, setBusy] = useState(false);
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
 
+  const handleGenerateIdea = async () => {
+    setIdeaBusy(true);
+    try {
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "generate",
+          manual_topic: form.manual_topic,
+          current_guidance: form.guidance,
+          cities: form.cities,
+          country: form.country,
+          duration: form.duration,
+          audio_language: form.audio_language,
+          llm_provider: form.llm_provider,
+          llm_model: form.llm_model,
+        },
+        session
+      );
+      setIdeaPreview(res);
+      setForm((prev) => ({
+        ...prev,
+        // Pin to manual_topic automatically so video generation targets this exact verified news story without random trend failures!
+        topic_mode: res.topic ? "manual" : prev.topic_mode,
+        manual_topic: res.topic || prev.manual_topic,
+        guidance: res.guidance || prev.guidance,
+      }));
+      notify(`AI idea generated via ${res.provider || form.llm_provider}! Ready to create video.`);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -1236,7 +1563,6 @@ function Generate({ data, voices, session, onDone, notify }) {
       const payload = {
         ...form,
         city: form.cities.join(", "),
-        gemini_model: form.llm_provider === "gemini" ? form.llm_model : defaults.gemini_model,
       };
       const result = await callApi("generate", { inputs: payload }, session);
       notify(result.message || "Generation queued in GitHub Actions.");
@@ -1249,15 +1575,15 @@ function Generate({ data, voices, session, onDone, notify }) {
   };
 
   const compatible = voices.filter((v) => v.language === form.audio_language || v.language === "Multilingual");
-  const activeProviderCfg = PROVIDER_CONFIG[form.llm_provider] || PROVIDER_CONFIG.gemini;
+  const activeProviderCfg = PROVIDER_CONFIG[form.llm_provider] || PROVIDER_CONFIG.groq;
 
   return (
     <form className="generate-layout" onSubmit={submit}>
       <article className="panel form-panel">
-        <span className="section-label">CONTENT</span>
+        <span className="section-label">CONTENT & AI IDEA STUDIO</span>
         <h2>Create a sourced video</h2>
         <p className="muted">
-          One complete story with a strong opening, useful facts and a clear ending. Adult and inappropriate topics are blocked.
+          Choose Automatic trends, type your own topic, or click <strong>✨ Generate AI Idea</strong> to fetch a live verifiable story and presentation brief so generation succeeds reliably.
         </p>
         <div className="segmented">
           <button
@@ -1272,35 +1598,96 @@ function Generate({ data, voices, session, onDone, notify }) {
             className={form.topic_mode === "manual" ? "active" : ""}
             onClick={() => set("topic_mode", "manual")}
           >
-            Manual topic
+            Manual / AI-picked topic
           </button>
         </div>
+
         {form.topic_mode === "manual" && (
           <label>
-            Topic or prompt
+            Topic or headline (video will be built directly on this story)
             <input
               required
               value={form.manual_topic}
               onChange={(e) => set("manual_topic", e.target.value)}
-              placeholder="Example: Mumbai Metro’s newest route and commuter impact"
+              placeholder="Example: Pune Metro’s newest route and commuter impact"
               maxLength="160"
             />
           </label>
         )}
+
         <label>
           Target cities <span className="optional">(optional — blank covers {form.country || "IN"} nationwide)</span>
           <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
         </label>
-        <label>
-          Presentation guidance <span className="optional">optional</span>
+
+        <div>
+          <div className="idea-header-row">
+            <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+              Presentation guidance <span className="optional">(manual or AI-generated)</span>
+            </span>
+            <button
+              type="button"
+              className="ai-idea-btn"
+              disabled={ideaBusy}
+              onClick={handleGenerateIdea}
+            >
+              {ideaBusy ? "✨ Generating idea from live news…" : "✨ Generate AI Idea"}
+            </button>
+          </div>
           <textarea
             value={form.guidance}
             onChange={(e) => set("guidance", e.target.value)}
-            placeholder="Angle, audience or key facts to emphasize"
-            maxLength="500"
+            placeholder="Type your angle manually, or click '✨ Generate AI Idea' to auto-generate a verified story + script angle…"
+            maxLength="650"
+            rows={4}
           />
-        </label>
+        </div>
+
+        {ideaPreview && (
+          <div className="ai-idea-box">
+            <strong>Selected AI Story ({ideaPreview.provider}): {ideaPreview.topic || "Auto"}</strong>
+            <small className="muted">
+              Switched to Manual / AI-picked mode so GitHub builds your video directly from this story without failing on unrelated trends.
+              {form.topic_mode === "manual" && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="text-action"
+                    style={{ padding: 0, display: "inline" }}
+                    onClick={() => set("topic_mode", "auto")}
+                  >
+                    Keep Automatic mode instead
+                  </button>
+                </>
+              )}
+            </small>
+            {ideaPreview.headlines?.length > 1 && (
+              <>
+                <small className="muted" style={{ display: "block", marginTop: "8px" }}>
+                  Other live headlines in your coverage area (click to switch):
+                </small>
+                <div className="headline-pills">
+                  {ideaPreview.headlines.slice(0, 5).map((h) => (
+                    <button
+                      type="button"
+                      key={h}
+                      className="headline-pill"
+                      onClick={() => {
+                        set("topic_mode", "manual");
+                        set("manual_topic", h.slice(0, 150));
+                      }}
+                    >
+                      {h.slice(0, 68)}{h.length > 68 ? "…" : ""}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </article>
+
       <aside className="panel form-panel">
         <span className="section-label">OUTPUT</span>
         <h2>Video settings</h2>
@@ -1384,10 +1771,13 @@ function Generate({ data, voices, session, onDone, notify }) {
               </select>
             </label>
             <label>
-              Duration
+              Duration (your choice)
               <select value={form.duration} onChange={(e) => set("duration", Number(e.target.value))}>
-                <option value="45">45 seconds</option>
-                <option value="60">60 seconds</option>
+                {DURATION_OPTIONS.map((d) => (
+                  <option value={d.value} key={d.value}>
+                    {d.label}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
@@ -1411,7 +1801,7 @@ function Generate({ data, voices, session, onDone, notify }) {
           </div>
         </details>
         <button className="primary wide" disabled={busy}>
-          {busy ? "Queuing…" : "Generate video"}
+          {busy ? "Queuing…" : `Generate ${form.duration}s video`}
         </button>
       </aside>
     </form>
@@ -1537,8 +1927,13 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     localStorage.setItem("admin_history_tab", nextTab);
   };
 
-  const adhocJobs = jobs.filter((j) => j.source !== "schedule" && j.trigger !== "schedule");
-  const visible = (adhocJobs.length ? adhocJobs : jobs).filter(
+  const failedStatuses = new Set(["failed", "upload_failed", "rejected", "expired"]);
+  const failedList = jobs.filter((j) => failedStatuses.has(j.status));
+  // Ad-hoc history strictly shows non-failed videos so failed attempts never clutter Ad-hoc videos!
+  const adhocJobs = jobs.filter((j) => !failedStatuses.has(j.status));
+  const scheduledRunJobs = jobs.filter((j) => /scheduled/i.test(String(j.title || "")) || j.source === "schedule");
+
+  const visible = adhocJobs.filter(
     (j) =>
       (status === "all" || j.status === status) &&
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
@@ -1566,7 +1961,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   };
 
   const deleteScheduleLog = async (id, clearAll = false) => {
-    if (clearAll && !confirm("Clear all schedule history logs?")) return;
+    if (clearAll && !confirm("Clear all schedule configuration logs?")) return;
     setWorking(clearAll ? "clear_sched" : id);
     try {
       const res = await callApi("delete_schedule_history", clearAll ? { clear_all: true } : { id }, session);
@@ -1579,13 +1974,13 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     }
   };
 
-  const failedList = jobs.filter((j) => ["failed", "upload_failed", "rejected", "expired"].includes(j.status));
+  const nextScheduleSlots = getUpcomingRunsIST(settings?.schedule, 2);
 
   return (
     <section className="panel history-panel">
       <div className="lm-tabs">
         <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
-          Ad-hoc videos history ({adhocJobs.length ? adhocJobs.length : jobs.length})
+          Ad-hoc videos ({adhocJobs.length})
         </button>
         <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
           Failed jobs ({failedList.length})
@@ -1653,7 +2048,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             {!failedList.length && (
               <div className="empty-state">
                 <h3>No failed jobs</h3>
-                <p>Failed, rejected, or expired runs will appear here.</p>
+                <p>Failed, rejected, or expired runs will appear only here.</p>
               </div>
             )}
           </div>
@@ -1661,17 +2056,13 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       ) : tab === "adhoc" ? (
         <>
           <div className="toolbar">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search ad-hoc videos by title or topic…" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search completed & active videos…" />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">All statuses</option>
+              <option value="all">All active/completed statuses</option>
               <option value="awaiting_approval">Awaiting approval</option>
               <option value="approved">Approved (pending upload)</option>
               <option value="uploading">Uploading</option>
               <option value="uploaded">Uploaded</option>
-              <option value="upload_failed">Upload failed</option>
-              <option value="failed">Failed</option>
-              <option value="rejected">Rejected</option>
-              <option value="expired">Expired</option>
             </select>
           </div>
           <div className="history-list">
@@ -1691,10 +2082,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     <span>{job.privacy_status || "private"}</span>
                   </div>
                   <details className="dropdown-details">
-                    <summary>Description and diagnostics</summary>
+                    <summary>Description and sources</summary>
                     <div className="details-body">
                       <p>{job.description}</p>
-                      {job.error && <p className="notice error">{job.error}</p>}
                     </div>
                   </details>
                 </div>
@@ -1714,7 +2104,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                       {working === job.id + "retry_upload" ? "Starting…" : "Upload to YouTube"}
                     </button>
                   )}
-                  {["awaiting_approval", "rejected", "expired", "upload_failed", "approved"].includes(job.status) && (
+                  {["awaiting_approval", "approved"].includes(job.status) && (
                     <button className="secondary" disabled={Boolean(working)} onClick={() => act("resend_approval", job.id)}>
                       {working === job.id + "resend_approval" ? "Sending…" : "Resend approval"}
                     </button>
@@ -1727,8 +2117,8 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             ))}
             {!visible.length && (
               <div className="empty-state">
-                <h3>No matching ad-hoc videos</h3>
-                <p>Change the filters or create a new video.</p>
+                <h3>No completed or pending videos yet</h3>
+                <p>Generate a video to see drafts and uploaded videos here. (Failed attempts are kept separate under Failed jobs.)</p>
               </div>
             )}
           </div>
@@ -1740,20 +2130,46 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               <span className="section-label">CURRENT ACTIVE SCHEDULE</span>
               <h3>
                 {settings?.schedule?.enabled
-                  ? `Active · ${settings?.schedule?.time || "09:00"} IST`
+                  ? `Scheduled daily at ${settings?.schedule?.time || "09:00"} IST`
                   : "Automatic schedule is paused"}
               </h3>
               <p className="muted">
-                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Coverage:{" "}
-                {formatCitySummary(parseCities(settings), settings?.country)}
+                {settings?.schedule?.enabled && nextScheduleSlots[0]
+                  ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} IST · `
+                  : ""}
+                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default length:{" "}
+                {settings?.duration || 45}s · Coverage: {formatCitySummary(parseCities(settings), settings?.country)}
               </p>
             </div>
-            <StatusPill status={settings?.schedule?.enabled ? "queued" : "idle"} />
+            <StatusPill
+              status={settings?.schedule?.enabled ? "uploaded" : "idle"}
+              label={settings?.schedule?.enabled ? "Scheduled" : "Paused"}
+            />
           </div>
+
+          {scheduledRunJobs.length > 0 && (
+            <div style={{ marginBottom: "18px" }}>
+              <h3 className="sub-heading">Recent scheduled runs ({scheduledRunJobs.length})</h3>
+              <div className="history-list">
+                {scheduledRunJobs.slice(0, 8).map((job) => (
+                  <article className="history-row" key={job.id}>
+                    <div className="history-main">
+                      <div className="history-title">
+                        <h3>{job.title}</h3>
+                        <StatusPill status={job.status} />
+                      </div>
+                      <p>{formatDate(job.created_at)}</p>
+                      {job.error && <p className="notice error">{job.error}</p>}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px" }}>
             <h3 className="sub-heading" style={{ margin: 0 }}>
-              Schedule configuration audit log
+              Schedule configuration change log
             </h3>
             {user?.role === "superadmin" && scheduleHistory.length > 0 && (
               <button
@@ -1772,12 +2188,12 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               <table className="lm-table">
                 <thead>
                   <tr>
-                    <th>Updated at</th>
+                    <th>Saved at</th>
                     <th>Changed by</th>
-                    <th>Schedule state</th>
+                    <th>Mode</th>
                     <th>Time (IST)</th>
                     <th>Days</th>
-                    <th>GitHub Workflow Sync</th>
+                    <th>GitHub Workflow Cron</th>
                     {user?.role === "superadmin" && <th>Action</th>}
                   </tr>
                 </thead>
@@ -1787,7 +2203,10 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                       <td>{formatDate(item.created_at)}</td>
                       <td>@{item.username || "superadmin"}</td>
                       <td>
-                        <StatusPill status={item.enabled ? "queued" : "idle"} />
+                        <StatusPill
+                          status={item.enabled ? "uploaded" : "idle"}
+                          label={item.enabled ? "Enabled" : "Disabled"}
+                        />
                       </td>
                       <td>{item.time || "09:00"}</td>
                       <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
@@ -2291,6 +2710,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
     ...(settings || {}),
     cities: parseCities(settings),
   }));
+  const [ideaBusy, setIdeaBusy] = useState(false);
 
   useEffect(() => {
     setForm({
@@ -2301,8 +2721,8 @@ function Customization({ settings, session, reload, notify, navigate }) {
   }, [settings]);
 
   const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
-  const selectedProvider = form.llm_provider || "gemini";
-  const providerMeta = PROVIDER_CONFIG[selectedProvider] || PROVIDER_CONFIG.gemini;
+  const selectedProvider = form.llm_provider || "groq";
+  const providerMeta = PROVIDER_CONFIG[selectedProvider] || PROVIDER_CONFIG.groq;
 
   const currentModelField =
     selectedProvider === "anthropic"
@@ -2317,6 +2737,34 @@ function Customization({ settings, session, reload, notify, navigate }) {
 
   const currentModelValue = form[currentModelField] || providerMeta.defaultModel;
 
+  const generateEditorialRule = async () => {
+    setIdeaBusy(true);
+    try {
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "editorial",
+          current_guidance: form.editorial_rule || "",
+          cities: form.cities,
+          country: form.country,
+          duration: form.duration,
+          audio_language: form.audio_language,
+          llm_provider: selectedProvider,
+          llm_model: currentModelValue,
+        },
+        session
+      );
+      if (res.guidance) {
+        change("editorial_rule", res.guidance);
+        notify("Editorial rule refined with AI! Click Save customization to keep it.");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
   const save = async (e) => {
     e.preventDefault();
     try {
@@ -2327,7 +2775,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
         active_model: currentModelValue,
       };
       await callApi("save_settings", { settings: payload }, session);
-      notify(`Saved ${providerMeta.label} (${currentModelValue}) settings.`);
+      notify(`Saved ${providerMeta.label} (${currentModelValue}) · ${form.duration}s default.`);
       reload();
     } catch (err) {
       notify(err.message, "error");
@@ -2355,18 +2803,24 @@ function Customization({ settings, session, reload, notify, navigate }) {
               <CityMultiInput cities={form.cities || []} country={form.country || "IN"} onChange={(next) => change("cities", next)} />
             </label>
           </div>
-          <label className="span-two">
-            Editorial rule
+          <div className="span-two">
+            <div className="idea-header-row">
+              <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>Default editorial rule</span>
+              <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
+                {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
+              </button>
+            </div>
             <textarea
-              value={form.editorial_rule || "Informative, family-safe, source-backed and useful."}
+              value={form.editorial_rule ?? "Informative, family-safe, source-backed and useful."}
               onChange={(e) => change("editorial_rule", e.target.value)}
+              rows={3}
             />
-          </label>
+          </div>
         </div>
       </details>
 
       <details className="panel collapsible" open>
-        <summary>Default video output</summary>
+        <summary>Default video output (used by Scheduled runs & initial Generate form)</summary>
         <div className="details-body two-col">
           <label>
             Audio
@@ -2391,10 +2845,13 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </select>
           </label>
           <label>
-            Duration
+            Default duration (you decide)
             <select value={form.duration} onChange={(e) => change("duration", Number(e.target.value))}>
-              <option value="45">45 seconds</option>
-              <option value="60">60 seconds</option>
+              {DURATION_OPTIONS.map((d) => (
+                <option value={d.value} key={d.value}>
+                  {d.label}
+                </option>
+              ))}
             </select>
           </label>
         </div>
@@ -2543,6 +3000,8 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
     }
   };
 
+  const activeProvLabel = PROVIDER_CONFIG[settings?.llm_provider || "groq"]?.label || "Groq";
+
   return (
     <div className="generate-layout">
       <section className="panel form-panel">
@@ -2551,10 +3010,13 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
             <span className="section-label">AUTOMATIC VIDEO CREATION</span>
             <h2>Schedule configuration</h2>
           </div>
-          <StatusPill status={form.enabled ? "queued" : "idle"} />
+          <StatusPill
+            status={form.enabled ? "uploaded" : "idle"}
+            label={form.enabled ? "Scheduled" : "Paused"}
+          />
         </div>
         <p className="muted">
-          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Scheduled runs automatically use your saved Customization defaults (Country, Multi-city, AI Writer, Voice) and send the finished MP4 to Telegram for your approval.
+          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Scheduled runs use your saved Customization defaults ({settings?.duration || 45}s duration, {activeProvLabel}, multi-city coverage) and send the finished MP4 to Telegram for your approval.
         </p>
 
         <form onSubmit={save}>
@@ -2596,7 +3058,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               {busy ? "Saving & syncing…" : "Save schedule"}
             </button>
             <button type="button" className="secondary" disabled={testing} onClick={runNow}>
-              {testing ? "Triggering…" : "▶ Test scheduled run now"}
+              {testing ? "Triggering…" : "▶ Run scheduled job now"}
             </button>
             <button type="button" className="secondary" onClick={() => navigate("History", "schedule")}>
               Schedule history
@@ -2622,8 +3084,8 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               <dd><code>{workflowCron || settings?.schedule?.cron || "—"}</code></dd>
             </div>
             <div>
-              <dt>Default AI / Voice</dt>
-              <dd>{settings?.llm_provider === "anthropic" ? "Claude" : "Gemini"} · {settings?.audio_language || "English"}</dd>
+              <dt>Default AI / Length</dt>
+              <dd>{activeProvLabel} · {settings?.duration || 45}s · {settings?.audio_language || "English"}</dd>
             </div>
             <div>
               <dt>Location Coverage</dt>
@@ -2631,6 +3093,10 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
             </div>
           </dl>
         </div>
+
+        <p className="muted" style={{ fontSize: "0.82rem", marginBottom: "14px" }}>
+          Note: GitHub Actions triggers scheduled cron workflows within ~5–20 minutes of the target UTC minute. Make sure you click <strong>Save schedule</strong> once after updating your workflow so the standard <code>*</code> cron format is active.
+        </p>
 
         {settings?.schedule?.github_synced === false && (
           <p className="notice error" style={{ marginBottom: "16px" }}>
@@ -2660,7 +3126,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   const [checking, setChecking] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
   const [syncToGitHub, setSyncToGitHub] = useState(true);
-  const [activeEditor, setActiveEditor] = useState(null); // { keyName, title, placeholder, isConfigured }
+  const [activeEditor, setActiveEditor] = useState(null);
   const [secretValue, setSecretValue] = useState("");
   const [customName, setCustomName] = useState("");
 
@@ -2772,16 +3238,20 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
             <span className="section-label">CONNECTION HEALTH & SECRETS</span>
             <h2>Credentials & provider status</h2>
             <p className="muted" style={{ margin: "4px 0 0" }}>
-              Click any card to add or replace its API key/secret, or use <strong>+ Add API</strong> to add another provider.
+              Click any card to add or replace its API key (saving here also powers the UI <strong>✨ Generate AI Idea</strong> button).
             </p>
           </div>
-              <div className="live-check-bar">
+          <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
+            {user?.role === "superadmin" && (
+              <button type="button" className="secondary compact-btn" onClick={openAddCustomApi}>
+                + Add API
+              </button>
+            )}
             <button type="button" className="secondary compact-btn" disabled={checking} onClick={() => runLiveCheck(true)}>
-              {checking ? "Verifying…" : "Verify connections now"}
+              {checking ? "Verifying…" : "Verify connections"}
             </button>
           </div>
-
         </div>
 
         <div className="secret-grid">
@@ -3361,7 +3831,7 @@ export function App() {
         );
 
         const authErr = results.find(
-          (r) => r.status === "rejected" && /session|unauthorized|expired/i.test(r.reason?.message || "")
+          (r) => r.status === "rejected" && /session|unauthorized|expired|elsewhere/i.test(r.reason?.message || "")
         );
         if (authErr) {
           logout();
@@ -3408,7 +3878,7 @@ export function App() {
       const value = await callApi("overview", {}, session);
       setStore((x) => ({ ...x, overview: value }));
     } catch (e) {
-      if (/session|unauthorized|expired/i.test(e.message)) logout();
+      if (/session|unauthorized|expired|elsewhere/i.test(e.message)) logout();
     }
   }, [session, logout]);
 
@@ -3442,16 +3912,16 @@ export function App() {
 
   const descriptions = {
     Overview: "Automation, upcoming scheduled runs and publishing status.",
-    Generate: "Build one complete, source-backed video.",
+    Generate: "Build one complete, source-backed video with optional AI idea generation.",
     Schedule: "Configure automatic daily IST creation and test scheduled runs.",
     "Manual upload": "Send an existing MP4 through Telegram approval.",
-    History: "Ad-hoc video history, failed jobs and automated schedule logs.",
+    History: "Completed video history, separate failed jobs and schedule logs.",
     Analytics: "Understand usage, tokens and failures.",
     "Voice profiles": "Free Linux voices and saved premium profiles.",
-    Customization: "Defaults for models, multi-city coverage, AI providers and output.",
+    Customization: "Defaults for duration, multi-city coverage, AI providers and output.",
     Secrets: "Click any card to add/replace secrets or add a new API.",
     "Users & roles": "Manage operator and viewer accounts, roles and OTP routing.",
-    "Security audit": "Dedicated access log of logins, OTP checks and role updates.",
+    "Security audit": "Dedicated access log of logins, session takeovers and role updates.",
   };
 
   const content = {
@@ -3466,7 +3936,7 @@ export function App() {
         reload={() => load({}, false)}
       />
     ),
-    Generate: <Generate data={store.settings} voices={store.voices} session={session} onDone={() => load({}, false)} notify={notify} />,
+    Generate: <Generate data={store.settings} voices={store.voices} session={session} onDone={() => { load({}, false); navigateTo("Overview"); }} notify={notify} />,
     Schedule: (
       <Schedule
         settings={store.settings}
@@ -3527,6 +3997,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
 
