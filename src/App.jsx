@@ -94,6 +94,46 @@ const PROVIDER_SECRET_MAP = {
 const MOBILE_AND_ENHANCEMENT_CSS = `
 @keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
+.appearance-submenu {
+  margin: 4px 10px 8px 26px;
+  padding: 6px;
+  border-radius: 10px;
+  border-left: 3px solid var(--accent, #2563eb);
+  background: rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.appearance-submenu button {
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+.appearance-submenu button.active {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  font-weight: 600;
+}
+.session-timer-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+  white-space: nowrap;
+}
+.session-timer-pill.warn {
+  border-color: rgba(220, 38, 38, 0.5);
+  background: rgba(220, 38, 38, 0.14);
+  color: #ef4444;
+}
+
 .idea-field-block {
   display: flex;
   flex-direction: column;
