@@ -1195,9 +1195,23 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
   const sched = settings?.schedule || data.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6] };
   const nextRuns = getUpcomingRunsIST(sched, 2);
 
-  const isRunningNow = ["queued", "running", "approved", "uploading"].includes(data.status);
-  const canCancelQueue = ["queued", "running", "uploading", "stale"].includes(data.status) && user?.role !== "viewer";
-  const canClearFailed = (data.status === "failed" || Boolean(data.error)) && !isRunningNow && user?.role !== "viewer";
+  const updatedAgeMs = data.updated_at || data.started_at
+    ? Date.now() - new Date(data.updated_at || data.started_at).getTime()
+    : 0;
+  const looksStuck =
+    ["queued", "running", "uploading"].includes(data.status) &&
+    (Boolean(data.error) || updatedAgeMs > 12 * 60 * 1000);
+
+  const isFailedState = data.status === "failed" || looksStuck;
+  const isRunningNow =
+    ["queued", "running", "approved", "uploading"].includes(data.status) && !isFailedState;
+
+  const canCancelQueue =
+    ["queued", "running", "uploading", "stale"].includes(data.status) &&
+    user?.role !== "viewer";
+  const canClearFailed =
+    (isFailedState || Boolean(data.error)) && user?.role !== "viewer";
+
   const latestUploaded =
     data.status === "uploaded" ||
     (data.status === "idle" &&
@@ -1290,7 +1304,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               status={
                 isRunningNow
                   ? data.status
-                  : data.status === "failed"
+                  : isFailedState
                   ? "failed"
                   : latestUploaded
                   ? "uploaded"
@@ -1299,8 +1313,10 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               label={
                 isRunningNow
                   ? undefined
-                  : data.status === "failed"
-                  ? "failed"
+                  : isFailedState
+                  ? looksStuck && data.status !== "failed"
+                    ? "failed / stalled"
+                    : "failed"
                   : sched?.enabled && !latestUploaded
                   ? "scheduled"
                   : undefined
@@ -1312,15 +1328,23 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               data.started_at && <span>Last run {formatDate(data.updated_at || data.started_at)}</span>
             )}
           </div>
-          <h2>{displayHeadline}</h2>
+          <h2>
+            {isFailedState
+              ? data.stage && !/progress|running|queued/i.test(data.stage)
+                ? data.stage
+                : "Video generation failed"
+              : displayHeadline}
+          </h2>
           <p>
             {isRunningNow
               ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
+              : isFailedState
+              ? "The latest run did not finish normally. Review the error below or clear it to run again."
               : sched?.enabled
               ? `Automatic schedule is set for ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}) using your ${settings?.duration || current.duration || 45}s default.`
               : "Automatic schedule is paused. Create a video anytime or enable daily scheduling."}
           </p>
-          {["queued", "running"].includes(data.status) && (
+          {isRunningNow && (
             <div className="live-progress">
               <div>
                 <span>Overall progress</span>
@@ -1330,7 +1354,16 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               <small>Last update: {formatDate(data.updated_at || data.started_at)}</small>
             </div>
           )}
-          {data.error && !isRunningNow && <p className="notice error">{data.error}</p>}
+          {isFailedState && (
+            <p className="notice error">
+              {data.error ||
+                (looksStuck
+                  ? "Run stopped or timed out without reporting completion. Check GitHub Actions logs or click Clear error."
+                  : "Generation failed. Check GitHub Actions logs for details.")}
+            </p>
+          )}
+          {data.error && !isFailedState && <p className="notice error">{data.error}</p>}
+          
           <ol className="stage-track">
             {steps.map((label, index) => (
               <li key={label} className={index < active ? "done" : index === active ? "active" : ""}>
