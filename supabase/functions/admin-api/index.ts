@@ -86,6 +86,24 @@ const otpSeconds = Math.max(60, Number(env("OTP_TTL_SECONDS", "900")));
 const safeError = (error: unknown) =>
   error instanceof Error ? error.message.replace(/(bot|Bearer\s+)[^\s/]+/gi, "$1[hidden]").slice(0, 300) : "Request failed";
 
+async function getSessionTimeouts(): Promise<{ default_minutes: number; users: Record<string, number> }> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_session_timeouts").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    const def = Math.max(5, Math.min(720, Number(parsed.default_minutes || Math.round(idleSeconds / 60) || 15)));
+    return { default_minutes: def, users: parsed.users && typeof parsed.users === "object" ? parsed.users : {} };
+  } catch {
+    return { default_minutes: Math.max(5, Math.round(idleSeconds / 60) || 15), users: {} };
+  }
+}
+
+async function getUserIdleSeconds(userId: string): Promise<{ seconds: number; minutes: number }> {
+  const cfg = await getSessionTimeouts();
+  const custom = Number(cfg.users?.[userId]);
+  const minutes = Number.isFinite(custom) && custom >= 5 && custom <= 720 ? Math.round(custom) : cfg.default_minutes;
+  return { seconds: minutes * 60, minutes };
+}
+
 async function telegram(method: string, payload: Record<string, unknown>) {
   const token = env("TELEGRAM_BOT_TOKEN");
   if (!token) throw new Error("Telegram bot is not configured.");
@@ -364,7 +382,15 @@ async function handleCronTick() {
     { key: "last_scheduled_status", value: "dispatched" },
   ]);
 
-  const res = await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled daily run");
+  const useManualTopic = sched?.topic_mode === "manual" && String(sched?.manual_topic || "").trim().length > 0;
+  const res = await dispatch(
+    {
+      topic_mode: useManualTopic ? "manual" : "auto",
+      manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
+      allow_another_today: true,
+    },
+    "Scheduled daily run"
+  );
   return { ok: true, triggered: true, slot: slotLockKey, result: res };
 }
 
@@ -774,9 +800,10 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
     .maybeSingle();
   const user: any = Array.isArray(data?.admin_users) ? data?.admin_users[0] : data?.admin_users;
   if (!data || data.revoked_at || new Date(data.expires_at) <= now || !user?.active) return null;
-  const expires = new Date(now.getTime() + idleSeconds * 1000).toISOString();
+  const { seconds: userIdleSec, minutes: timeoutMinutes } = await getUserIdleSeconds(user.id);
+  const expires = new Date(now.getTime() + userIdleSec * 1000).toISOString();
   await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id);
-  return { id: data.id, tokenHash, user };
+  return { id: data.id, tokenHash, user, expires_at: expires, session_timeout_minutes: timeoutMinutes };
 }
 
 async function audit(req: Request, user: any, eventType: string, success: boolean, device: any = {}, details = "") {
@@ -962,7 +989,8 @@ async function verifyOtp(body: any, req: Request) {
 
   const token = randomToken();
   const tokenHash = await digest(`${token}|${deviceHash}`);
-  const expires = new Date(Date.now() + idleSeconds * 1000).toISOString();
+  const { seconds: userIdleSec, minutes: timeoutMinutes } = await getUserIdleSeconds(user.id);
+  const expires = new Date(Date.now() + userIdleSec * 1000).toISOString();
   const { data: sessionRow, error } = await db
     .from("admin_sessions")
     .insert({ token_hash: tokenHash, expires_at: expires, user_id: user.id })
@@ -982,7 +1010,9 @@ async function verifyOtp(body: any, req: Request) {
   await audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {});
   return json({
     session_token: token,
-    expires_in: idleSeconds,
+    expires_in: userIdleSec,
+    session_timeout_minutes: timeoutMinutes,
+    expires_at: expires,
     user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
   });
 }
@@ -1205,9 +1235,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const topicSummary =
     inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
 
-    const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
+  const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
   const aiSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
-
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
@@ -1225,7 +1254,6 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
     ai_savings_percent: String(aiSavings),
   });
-
 
   const now = new Date().toISOString();
   await db.from("state").upsert([
@@ -1308,7 +1336,14 @@ const requireSuperadmin = (session: any) => {
 async function listUsers() {
   const { data = [], error } = await db.from("admin_users").select("id,username,display_name,role,telegram_chat_id,active,created_at").order("created_at");
   if (error) throw error;
-  return { users: data };
+  const timeouts = await getSessionTimeouts();
+  return {
+    default_session_timeout_minutes: timeouts.default_minutes,
+    users: data.map((u: any) => ({
+      ...u,
+      session_timeout_minutes: timeouts.users?.[u.id] ?? timeouts.default_minutes,
+    })),
+  };
 }
 
 async function createUser(body: any, session: any, req: Request) {
@@ -1483,17 +1518,6 @@ async function saveSchedule(body: any, session: any) {
   const { data: row } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   const existingSettings = row?.settings || {};
 
-  const scheduleObj = {
-    enabled,
-    time,
-    days: effectiveDays,
-    timezone: "Asia/Kolkata",
-    cron,
-    github_synced: githubSynced,
-    sync_note: syncNote,
-    updated_at: new Date().toISOString(),
-  };
-
   const nextProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.llm_provider)
     ? body.llm_provider
     : (existingSettings.llm_provider || "groq");
@@ -1505,9 +1529,40 @@ async function saveSchedule(body: any, session: any) {
     ? body.visual_mode
     : (existingSettings.visual_mode || "multi_source");
 
+  const nextTopicMode = body.topic_mode === "manual" ? "manual" : "auto";
+  const nextManualTopic = nextTopicMode === "manual" ? String(body.manual_topic || "").trim().slice(0, 160) : "";
+
+  const modelFieldMap: Record<string, string> = {
+    gemini: "gemini_model",
+    anthropic: "anthropic_model",
+    groq: "groq_model",
+    openrouter: "openrouter_model",
+    openai: "openai_model",
+  };
+  const activeModelField = modelFieldMap[nextProvider] || "groq_model";
+  const nextModel = String(body.llm_model || existingSettings[activeModelField] || "").trim();
+
+  const scheduleObj = {
+    enabled,
+    time,
+    days: effectiveDays,
+    timezone: "Asia/Kolkata",
+    cron,
+    github_synced: githubSynced,
+    sync_note: syncNote,
+    topic_mode: nextTopicMode,
+    manual_topic: nextManualTopic,
+    llm_provider: nextProvider,
+    llm_model: nextModel,
+    ai_savings_percent: nextSavings,
+    visual_mode: nextVisualMode,
+    updated_at: new Date().toISOString(),
+  };
+
   const settings = {
     ...existingSettings,
     llm_provider: nextProvider,
+    ...(nextModel ? { [activeModelField]: nextModel } : {}),
     ai_savings_percent: nextSavings,
     visual_mode: nextVisualMode,
     schedule: scheduleObj,
@@ -1516,7 +1571,6 @@ async function saveSchedule(body: any, session: any) {
   };
 
   await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
-
 
   const prevHistory = await getScheduleHistory();
   const entry = {
@@ -1628,7 +1682,13 @@ Deno.serve(async (req) => {
       await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", session.id);
       return json({ ok: true });
     }
-    if (action === "me") return json({ user: session.user });
+    if (action === "me") {
+      return json({
+        user: session.user,
+        session_timeout_minutes: session.session_timeout_minutes || 15,
+        expires_at: session.expires_at,
+      });
+    }
     if (action === "generate_idea") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await generateIdea(body));
@@ -1647,6 +1707,28 @@ Deno.serve(async (req) => {
     }
     if (action === "create_user") return json(await createUser(body, session, req));
     if (action === "update_user" || action === "update_user_role") return json(await updateUser(body, session, req));
+    if (action === "set_session_timeout") {
+      requireSuperadmin(session);
+      const minutes = Math.max(5, Math.min(720, Math.round(Number(body.minutes || 15))));
+      const scope = String(body.scope || "single");
+      const cfg = await getSessionTimeouts();
+      if (scope === "all") {
+        cfg.default_minutes = minutes;
+        cfg.users = {};
+      } else if (scope === "role") {
+        const targetRole = String(body.role || "operator");
+        const { data: roleUsers = [] } = await db.from("admin_users").select("id").eq("role", targetRole);
+        for (const u of roleUsers) cfg.users[u.id] = minutes;
+      } else if (body.user_id) {
+        cfg.users[String(body.user_id)] = minutes;
+      }
+      await db.from("state").upsert({ key: "admin_session_timeouts", value: JSON.stringify(cfg) });
+      return json({
+        ok: true,
+        default_session_timeout_minutes: cfg.default_minutes,
+        message: `Session timeout set to ${minutes}m (${scope}).`,
+      });
+    }
     if (action === "delete_user") return json(await deleteUser(body, session, req));
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
@@ -1663,7 +1745,19 @@ Deno.serve(async (req) => {
     if (action === "delete_schedule_history") return json(await deleteScheduleHistory(body, session));
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
-      return json(await dispatch({ topic_mode: "auto", allow_another_today: true }, "Scheduled daily run"));
+      const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
+      const sched = setting?.settings?.schedule || {};
+      const useManualTopic = sched?.topic_mode === "manual" && String(sched?.manual_topic || "").trim().length > 0;
+      return json(
+        await dispatch(
+          {
+            topic_mode: useManualTopic ? "manual" : "auto",
+            manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
+            allow_another_today: true,
+          },
+          "Scheduled daily run"
+        )
+      );
     }
     if (action === "cancel_queue") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -1742,7 +1836,10 @@ Deno.serve(async (req) => {
             .map((c: string) => c.trim())
             .filter(Boolean);
 
-        const clean = {
+      const rawSavings = Number(body.settings?.ai_savings_percent ?? existing?.settings?.ai_savings_percent ?? 0);
+      const cleanSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
+
+      const clean = {
         ...(existing?.settings || {}),
         ...body.settings,
         cities,
@@ -1752,9 +1849,7 @@ Deno.serve(async (req) => {
           ? body.settings.llm_provider
           : "groq",
         duration: normalizeDuration(body.settings?.duration, 45),
-        ai_savings_percent: [0, 30, 60, 90].includes(Number(body.settings?.ai_savings_percent))
-          ? Number(body.settings.ai_savings_percent)
-          : 0,
+        ai_savings_percent: cleanSavings,
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
         family_safe: true,
       };
