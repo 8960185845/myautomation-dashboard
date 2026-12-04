@@ -612,6 +612,7 @@ Return ONLY valid JSON:
   let rawText = "";
   let usedProvider = "";
   let lastErr = "";
+  const fallbackErrors: string[] = [];
 
   for (const p of candidates) {
     try {
@@ -635,36 +636,76 @@ Return ONLY valid JSON:
           break;
         }
       } else if (p === "gemini" && getKey("GEMINI_API_KEY")) {
-        const model = String(body.llm_model && provider === "gemini" ? body.llm_model : s.gemini_model || "gemini-2.5-flash");
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-          method: "POST",
-          headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 900 },
-          }),
-        });
-        if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
-        if (rawText) {
-          usedProvider = "Gemini";
-          break;
+        const rawModel = String(
+          body.llm_model && provider === "gemini"
+            ? body.llm_model
+            : s.gemini_model || "gemini-3.5-flash-lite"
+        );
+        const primaryModel = rawModel === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : rawModel;
+        const geminiModels = [primaryModel, "gemini-3.5-flash-lite"].filter((v, idx, arr) => arr.indexOf(v) === idx);
+
+        for (const model of geminiModels) {
+          try {
+            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+              method: "POST",
+              headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
+              }),
+            });
+            if (!r.ok) throw new Error(`Gemini (${model}) HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
+            if (rawText) {
+              usedProvider = "Gemini";
+              break;
+            }
+            throw new Error(`Gemini (${model}) returned empty text`);
+          } catch (ge) {
+            const gErr = safeError(ge);
+            lastErr = gErr;
+            fallbackErrors.push(gErr);
+            console.error("[generate_idea]", gErr);
+          }
         }
+        if (rawText) break;
       } else if (p === "openrouter" && getKey("OPENROUTER_API_KEY")) {
-        const model = String(body.llm_model && provider === "openrouter" ? body.llm_model : s.openrouter_model || "openrouter/free");
-        const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1100, messages: [{ role: "user", content: prompt }] }),
-        });
-        if (!r.ok) throw new Error(`OpenRouter HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
-        if (rawText) {
-          usedProvider = "OpenRouter";
-          break;
+        const rawModel = String(
+          body.llm_model && provider === "openrouter"
+            ? body.llm_model
+            : s.openrouter_model || "openrouter/free"
+        );
+        const openrouterAliases: Record<string, string> = {
+          "google/gemma-4-26b-a4b:free": "google/gemma-4-26b-a4b-it:free",
+          "google/gemma-4-31b:free": "google/gemma-4-31b-it:free",
+        };
+        const primaryModel = openrouterAliases[rawModel] || rawModel;
+        const openrouterModels = [primaryModel, "openrouter/free"].filter((v, idx, arr) => arr.indexOf(v) === idx);
+
+        for (const model of openrouterModels) {
+          try {
+            const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
+            });
+            if (!r.ok) throw new Error(`OpenRouter (${model}) HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+            if (rawText) {
+              usedProvider = "OpenRouter";
+              break;
+            }
+            throw new Error(`OpenRouter (${model}) returned empty text`);
+          } catch (oe) {
+            const oErr = safeError(oe);
+            lastErr = oErr;
+            fallbackErrors.push(oErr);
+            console.error("[generate_idea]", oErr);
+          }
         }
+        if (rawText) break;
       } else if (p === "openai" && getKey("OPENAI_API_KEY")) {
         const model = String(body.llm_model && provider === "openai" ? body.llm_model : s.openai_model || "gpt-4o-mini");
         const r = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -700,6 +741,8 @@ Return ONLY valid JSON:
       }
     } catch (e) {
       lastErr = safeError(e);
+      fallbackErrors.push(`${p}: ${lastErr}`);
+      console.error(`[generate_idea] ${p} failed:`, lastErr);
     }
   }
 
@@ -712,6 +755,7 @@ Return ONLY valid JSON:
         guidance: `Open immediately with why "${top.slice(0, 75)}" matters for ${scopeText}. Present 3 verified facts, dates, and official statements from sources in crisp ${duration}s pacing.`,
         headlines,
         provider: "Live News Feed",
+        fallback_errors: fallbackErrors,
       };
     }
     throw new Error(lastErr || "Add your AI API key in Studio → Secrets to generate ideas.");
@@ -732,6 +776,7 @@ Return ONLY valid JSON:
     guidance: String(parsed.guidance || "").slice(0, 460),
     headlines,
     provider: usedProvider,
+    fallback_errors: fallbackErrors,
   };
 }
 
