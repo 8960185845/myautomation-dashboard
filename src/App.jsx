@@ -23,6 +23,15 @@ const validPages = new Set([
   "Security audit",
 ]);
 
+const TIMEZONE_OPTIONS = [
+  { value: "Asia/Kolkata", label: "GMT+05:30 (IST · India)" },
+  { value: "UTC", label: "UTC (Coordinated Universal Time)" },
+  { value: "America/New_York", label: "America/New_York (ET)" },
+  { value: "Europe/London", label: "Europe/London (UK)" },
+  { value: "Asia/Dubai", label: "Asia/Dubai (GST)" },
+  { value: "Asia/Singapore", label: "Asia/Singapore (SGT)" },
+];
+
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DURATION_OPTIONS = [
   { value: 20, label: "20 seconds (Quick short)" },
@@ -95,16 +104,19 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
 @keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
 .appearance-submenu {
-  margin: 4px 10px 8px 26px;
+  margin: 4px 10px 8px 22px;
   padding: 6px;
   border-radius: 10px;
   border-left: 3px solid var(--accent, #2563eb);
-  background: rgba(148, 163, 184, 0.14);
+  background: rgba(148, 163, 184, 0.16);
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 .appearance-submenu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   text-align: left;
   padding: 7px 10px;
   border-radius: 8px;
@@ -113,6 +125,9 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   color: inherit;
   cursor: pointer;
   font-size: 0.85rem;
+}
+.appearance-submenu button:hover {
+  background: rgba(37, 99, 235, 0.14);
 }
 .appearance-submenu button.active {
   background: var(--accent, #2563eb);
@@ -347,10 +362,40 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
 }
 `;
 
-const formatDate = (value) =>
-  value
-    ? new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
-    : "—";
+const readPrefs = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("studio_prefs") || "{}");
+    return {
+      timezone: parsed.timezone || "Asia/Kolkata",
+      landingPage: validPages.has(parsed.landingPage) ? parsed.landingPage : "Overview",
+    };
+  } catch {
+    return { timezone: "Asia/Kolkata", landingPage: "Overview" };
+  }
+};
+
+const formatDate = (value) => {
+  if (!value) return "—";
+  const tz = readPrefs().timezone || "Asia/Kolkata";
+  try {
+    return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: tz }).format(
+      new Date(value)
+    );
+  } catch {
+    return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  }
+};
+
+const getModelForProvider = (provider, src = {}) => {
+  if (provider === "anthropic") return src.anthropic_model || PROVIDER_CONFIG.anthropic.defaultModel;
+  if (provider === "groq") {
+    const m = src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
+    return m === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : m;
+  }
+  if (provider === "openrouter") return src.openrouter_model || PROVIDER_CONFIG.openrouter.defaultModel;
+  if (provider === "openai") return src.openai_model || PROVIDER_CONFIG.openai.defaultModel;
+  return src.gemini_model || PROVIDER_CONFIG.gemini.defaultModel;
+};
 
 function getUpcomingRunsIST(schedule, count = 3) {
   if (!schedule?.enabled) return [];
@@ -404,7 +449,7 @@ const readCachedUser = () => {
 };
 
 const readSavedPage = () => {
-  const saved = localStorage.getItem("admin_active_page") || "Overview";
+  const saved = localStorage.getItem("admin_active_page") || readPrefs().landingPage || "Overview";
   return validPages.has(saved) ? saved : "Overview";
 };
 
@@ -522,7 +567,7 @@ async function callApi(action, payload = {}, session = "") {
     if (action === "history") return { jobs: demo.jobs, schedule_history: demo.scheduleHistory };
     if (action === "secrets_status")
       return { secrets: demo.secrets, locations: {}, details: {}, checked_at: new Date().toISOString() };
-    if (action === "me") return { user: demo.user };
+    if (action === "me") return { user: demo.user, session_timeout_minutes: 15 };
     if (action === "request_password_otp") return { challenge_id: "demo-cid" };
     if (action === "generate_idea") {
       return {
@@ -668,7 +713,7 @@ function Login({ onLogin }) {
     setError("");
     try {
       const data = PREVIEW
-        ? { session_token: "preview", user: demo.user }
+        ? { session_token: "preview", user: demo.user, session_timeout_minutes: 15 }
         : await callApi("verify_otp", { challenge_id: challenge, code, takeover });
 
       if (data?.session_conflict) {
@@ -693,7 +738,7 @@ function Login({ onLogin }) {
         setNotice("Password changed and notified on Telegram. Sign in with your new password.");
         return;
       }
-      onLogin(data.session_token, data.user);
+      onLogin(data.session_token, data.user, data.session_timeout_minutes || 15);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -731,7 +776,7 @@ function Login({ onLogin }) {
                 setError("New passwords do not match.");
                 return;
               }
-              PREVIEW ? onLogin("preview", demo.user) : requestOtp();
+              PREVIEW ? onLogin("preview", demo.user, 15) : requestOtp();
             }}
           >
             <label>
@@ -887,17 +932,77 @@ function RefreshArrowIcon({ spinning }) {
   );
 }
 
+function PreferencesModal({ open, onClose, prefs, onSave }) {
+  const [draft, setDraft] = useState(prefs);
+
+  useEffect(() => {
+    if (open) setDraft(prefs);
+  }, [open, prefs]);
+
+  if (!open) return null;
+
+  const submit = (e) => {
+    e.preventDefault();
+    onSave(draft);
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Dashboard preferences</h3>
+          <button type="button" className="toast-close" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <form onSubmit={submit}>
+          <label>
+            Display timezone
+            <select value={draft.timezone} onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}>
+              {TIMEZONE_OPTIONS.map((tz) => (
+                <option value={tz.value} key={tz.value}>
+                  {tz.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Default landing page
+            <select value={draft.landingPage} onChange={(e) => setDraft({ ...draft, landingPage: e.target.value })}>
+              {["Overview", "Generate", "Schedule", "History", "Analytics", "Customization"].map((p) => (
+                <option value={p} key={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="button-row form-actions-row">
+            <button className="primary">Save preferences</button>
+            <button type="button" className="secondary" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function Header({
   title,
   subtitle,
   user,
   theme,
+  prefs,
+  remainingSec,
   onToggleTheme,
   onRefresh,
   onLogout,
   manualRefreshing,
   onMenu,
   onOpenPasswordModal,
+  onOpenPreferencesModal,
   onNavigate,
 }) {
   const [openMenu, setOpenMenu] = useState(false);
@@ -915,6 +1020,10 @@ function Header({
     return () => document.removeEventListener("pointerdown", close);
   }, []);
 
+  const tzLabel = TIMEZONE_OPTIONS.find((t) => t.value === prefs?.timezone)?.label || "GMT+05:30 (IST)";
+  const mins = Math.floor(Math.max(0, remainingSec) / 60);
+  const secs = String(Math.max(0, remainingSec) % 60).padStart(2, "0");
+
   return (
     <header className="page-header">
       <div>
@@ -925,7 +1034,13 @@ function Header({
         <p>{subtitle}</p>
       </div>
       <div className="header-actions">
-        <span className="tz-label">GMT+05:30 (IST)</span>
+        <span className="tz-label">{tzLabel}</span>
+        <span
+          className={`session-timer-pill ${remainingSec <= 120 ? "warn" : ""}`}
+          title="Session auto-logout countdown (resets on activity)"
+        >
+          ⏱ {mins}m {secs}s
+        </span>
         <button
           type="button"
           className="secondary"
@@ -984,6 +1099,18 @@ function Header({
                 className="profile-menu-item"
                 onClick={() => {
                   setOpenMenu(false);
+                  onOpenPreferencesModal();
+                }}
+              >
+                <span className="menu-icon">🧭</span>
+                <span>Preferences</span>
+              </button>
+
+              <button
+                type="button"
+                className="profile-menu-item"
+                onClick={() => {
+                  setOpenMenu(false);
                   onOpenPasswordModal();
                 }}
               >
@@ -1008,14 +1135,16 @@ function Header({
                     className={theme === "light" ? "active" : ""}
                     onClick={() => onToggleTheme("light")}
                   >
-                    ☀️ Light theme
+                    <span>☀️ Light theme</span>
+                    {theme === "light" && <span>✓</span>}
                   </button>
                   <button
                     type="button"
                     className={theme === "dark" ? "active" : ""}
                     onClick={() => onToggleTheme("dark")}
                   >
-                    🌙 Dark theme
+                    <span>🌙 Dark theme</span>
+                    {theme === "dark" && <span>✓</span>}
                   </button>
                 </div>
               )}
@@ -1324,16 +1453,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
   };
 
   const activeProvider = settings?.llm_provider || "groq";
-  const activeModel =
-    activeProvider === "anthropic"
-      ? settings?.anthropic_model || "claude-sonnet-4-5"
-      : activeProvider === "groq"
-      ? settings?.groq_model || "openai/gpt-oss-120b"
-      : activeProvider === "openrouter"
-      ? settings?.openrouter_model || "google/gemma-4-26b-a4b:free"
-      : activeProvider === "openai"
-      ? settings?.openai_model || "gpt-4o-mini"
-      : settings?.gemini_model || "gemini-4-hydrogen";
+  const activeModel = getModelForProvider(activeProvider, settings);
 
   return (
     <>
@@ -1403,7 +1523,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             </p>
           )}
           {data.error && !isFailedState && <p className="notice error">{data.error}</p>}
-          
+
           <ol className="stage-track">
             {steps.map((label, index) => (
               <li key={label} className={index < active ? "done" : index === active ? "active" : ""}>
@@ -1481,7 +1601,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
           <h3>
             {sched?.enabled
               ? nextRuns[0]
-                ? `Upcoming run: ${formatDate(nextRuns[0])} IST`
+                ? `Upcoming run: ${formatDate(nextRuns[0])}`
                 : `Scheduled at ${sched.time} IST`
               : "No automatic schedule enabled"}
           </h3>
@@ -1543,17 +1663,6 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
 
 function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
-  const getModelForProvider = (provider, src = defaults) => {
-    if (provider === "anthropic") return src.anthropic_model || PROVIDER_CONFIG.anthropic.defaultModel;
-    if (provider === "groq") {
-      const m = src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
-      return m === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : m;
-    }
-    if (provider === "openrouter") return src.openrouter_model || PROVIDER_CONFIG.openrouter.defaultModel;
-    if (provider === "openai") return src.openai_model || PROVIDER_CONFIG.openai.defaultModel;
-    return src.gemini_model || PROVIDER_CONFIG.gemini.defaultModel;
-  };
-
   const initialProvider = defaults.llm_provider || "groq";
   const [form, setForm] = useState({
     topic_mode: "auto",
@@ -1801,8 +1910,7 @@ function Generate({ data, voices, session, onDone, notify }) {
             </label>
             <label>
               Subtitles
-
-            <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
+              <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
                 <option>Hindi</option>
                 <option>English</option>
               </select>
@@ -1840,7 +1948,7 @@ function Generate({ data, voices, session, onDone, notify }) {
                 )}
               </select>
             </label>
-                   <label className="span-two">
+            <label className="span-two">
               Voice
               <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
                 <option value="">Automatic matching free voice</option>
@@ -1857,15 +1965,12 @@ function Generate({ data, voices, session, onDone, notify }) {
                 type="range"
                 min="0"
                 max="90"
-                step="30"
+                step="10"
                 value={form.ai_savings_percent || 0}
                 onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
               />
               <small className="muted">
-                {(form.ai_savings_percent || 0) === 0 && "0% (Off) — Full Tavily search + full AI scriptwriter."}
-                {form.ai_savings_percent === 30 && "30% — Python text slicer trims article tokens before AI."}
-                {form.ai_savings_percent === 60 && "60% — Free RSS/Trafilatura search + Python subtitle translation."}
-                {form.ai_savings_percent === 90 && "90% (Max) — Python extractive slicer + local translator (0 LLM/Tavily credits when articles allow)."}
+                0% = full AI · 30% = sliced articles · 60% = free RSS + local translator · 90% = Python extractive slicer.
               </small>
             </label>
           </div>
@@ -2223,6 +2328,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     <span>{job.narration_language || "Audio"}</span>
                     <span>Subtitles: {job.subtitle_language || "—"}</span>
                     <span>{job.privacy_status || "private"}</span>
+                    {job.visual_mode && <span>{job.visual_mode}</span>}
                   </div>
                   {job.description && (
                     <details className="dropdown-details">
@@ -2290,7 +2396,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               </h3>
               <p className="muted">
                 {settings?.schedule?.enabled && nextScheduleSlots[0]
-                  ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} IST · `
+                  ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} · `
                   : ""}
                 Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default:{" "}
                 {settings?.duration || 45}s · Coverage: {formatCitySummary(parseCities(settings), settings?.country)}
@@ -3054,13 +3160,13 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </label>
           )}
 
-                  <label className="span-two">
+          <label className="span-two">
             Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
             <input
               type="range"
               min="0"
               max="90"
-              step="30"
+              step="10"
               value={form.ai_savings_percent || 0}
               onChange={(e) => change("ai_savings_percent", Number(e.target.value))}
             />
@@ -3077,7 +3183,6 @@ function Customization({ settings, session, reload, notify, navigate }) {
               </button>
             </small>
           </div>
-
         </div>
       </details>
 
@@ -3090,28 +3195,35 @@ function Customization({ settings, session, reload, notify, navigate }) {
 
 function Schedule({ settings, workflowCron, session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
+  const initialProv = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
   const [form, setForm] = useState(settings?.schedule || fallback);
-    const [runPrefs, setRunPrefs] = useState({
-    llm_provider: settings?.llm_provider || "groq",
-    ai_savings_percent: Number(settings?.ai_savings_percent ?? 0),
-    visual_mode: settings?.visual_mode || "multi_source",
+  const [runPrefs, setRunPrefs] = useState({
+    llm_provider: initialProv,
+    llm_model: settings?.schedule?.llm_model || getModelForProvider(initialProv, settings),
+    ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
+    visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
+    topic_mode: settings?.schedule?.topic_mode || "auto",
+    manual_topic: settings?.schedule?.manual_topic || "",
   });
 
   useEffect(() => {
+    const prov = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
     setForm(settings?.schedule || fallback);
     setRunPrefs({
-      llm_provider: settings?.llm_provider || "groq",
-      ai_savings_percent: Number(settings?.ai_savings_percent ?? 0),
-      visual_mode: settings?.visual_mode || "multi_source",
+      llm_provider: prov,
+      llm_model: settings?.schedule?.llm_model || getModelForProvider(prov, settings),
+      ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
+      visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
+      topic_mode: settings?.schedule?.topic_mode || "auto",
+      manual_topic: settings?.schedule?.manual_topic || "",
     });
   }, [settings]);
 
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
 
-  useEffect(() => setForm(settings?.schedule || fallback), [settings]);
-
   const upcoming = getUpcomingRunsIST(form, 5);
+  const activeProvCfg = PROVIDER_CONFIG[runPrefs.llm_provider] || PROVIDER_CONFIG.groq;
 
   const toggle = (day) =>
     setForm((x) => ({
@@ -3146,8 +3258,6 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
       setTesting(false);
     }
   };
-
-  const activeProvLabel = PROVIDER_CONFIG[settings?.llm_provider || "groq"]?.label || "Groq";
 
   return (
     <div className="generate-layout">
@@ -3199,18 +3309,54 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               </button>
             ))}
           </div>
+
           <div className="two-col" style={{ marginTop: "14px" }}>
             <label>
               Scheduled AI provider
               <select
                 value={runPrefs.llm_provider}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_provider: e.target.value }))}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setRunPrefs((p) => ({
+                    ...p,
+                    llm_provider: nextProv,
+                    llm_model: getModelForProvider(nextProv, settings),
+                  }));
+                }}
               >
                 {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
                   <option value={key} key={key}>
                     {cfg.label}
                   </option>
                 ))}
+              </select>
+            </label>
+
+            <label>
+              {activeProvCfg.label} model
+              <select
+                value={runPrefs.llm_model}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_model: e.target.value }))}
+              >
+                {activeProvCfg.models.map((m) => (
+                  <option value={m.value} key={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+                {!activeProvCfg.models.some((m) => m.value === runPrefs.llm_model) && runPrefs.llm_model && (
+                  <option value={runPrefs.llm_model}>{runPrefs.llm_model}</option>
+                )}
+              </select>
+            </label>
+
+            <label>
+              Scheduled topic mode
+              <select
+                value={runPrefs.topic_mode}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, topic_mode: e.target.value }))}
+              >
+                <option value="auto">Automatic trending news</option>
+                <option value="manual">Fixed topic / theme</option>
               </select>
             </label>
 
@@ -3224,6 +3370,19 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
                 <option value="cards_only">Designed information cards</option>
               </select>
             </label>
+
+            {runPrefs.topic_mode === "manual" && (
+              <label className="span-two">
+                Fixed scheduled topic
+                <input
+                  required
+                  maxLength="160"
+                  value={runPrefs.manual_topic}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, manual_topic: e.target.value }))}
+                  placeholder="Example: Daily Pune & Mumbai infrastructure update"
+                />
+              </label>
+            )}
 
             <label className="span-two">
               Scheduled AI & Tavily credit savings: <strong>{runPrefs.ai_savings_percent || 0}%</strong>
@@ -3240,6 +3399,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               </small>
             </label>
           </div>
+
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>
               {busy ? "Saving…" : "Save schedule"}
@@ -3269,8 +3429,15 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
               <dd><code>{workflowCron || settings?.schedule?.cron || "—"}</code></dd>
             </div>
             <div>
-              <dt>Default AI / Length</dt>
-              <dd>{activeProvLabel} · {settings?.duration || 45}s · {settings?.audio_language || "English"}</dd>
+              <dt>Scheduled AI & Model</dt>
+              <dd>{activeProvCfg.label} · {runPrefs.llm_model} ({runPrefs.ai_savings_percent}% savings)</dd>
+            </div>
+            <div>
+              <dt>Topic & Visuals</dt>
+              <dd>
+                {runPrefs.topic_mode === "manual" && runPrefs.manual_topic ? `Fixed: ${runPrefs.manual_topic}` : "Auto trends"} ·{" "}
+                {runPrefs.visual_mode === "cards_only" ? "Cards only" : "Source photos"}
+              </dd>
             </div>
             <div>
               <dt>Location Coverage</dt>
@@ -3279,13 +3446,13 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
           </dl>
         </div>
 
-        <h3 className="sub-heading">Next 5 scheduled slots (IST)</h3>
+        <h3 className="sub-heading">Next 5 scheduled slots</h3>
         {form.enabled && upcoming.length ? (
           <ul className="upcoming-list">
             {upcoming.map((dt, i) => (
               <li key={dt.toISOString()}>
                 <span>#{i + 1}</span>
-                <strong>{formatDate(dt)} IST</strong>
+                <strong>{formatDate(dt)}</strong>
               </li>
             ))}
           </ul>
@@ -3549,7 +3716,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   );
 }
 
-function UsersRolesPage({ session, notify }) {
+function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
   const empty = { display_name: "", username: "", password: "", role: "operator", telegram_chat_id: "" };
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -3562,12 +3729,15 @@ function UsersRolesPage({ session, notify }) {
   const [form, setForm] = useState(empty);
   const [editUser, setEditUser] = useState(null);
   const [newPass, setNewPass] = useState("");
+  const [bulkScope, setBulkScope] = useState("all");
+  const [bulkMinutes, setBulkMinutes] = useState(15);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const u = await callApi("list_users", {}, session);
       setUsers(u.users || []);
+      if (u.default_session_timeout_minutes) setBulkMinutes(u.default_session_timeout_minutes);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -3586,6 +3756,24 @@ function UsersRolesPage({ session, notify }) {
     const matchesOtp = otpFilter === "all" || (otpFilter === "personal" ? hasPersonal : !hasPersonal);
     return matchesQuery && matchesRole && matchesOtp;
   });
+
+  const applyBulkTimeout = async () => {
+    setSaving(true);
+    try {
+      const payload =
+        bulkScope === "all"
+          ? { scope: "all", minutes: Number(bulkMinutes) }
+          : { scope: "role", role: bulkScope, minutes: Number(bulkMinutes) };
+      const res = await callApi("set_session_timeout", payload, session);
+      notify(res.message || "Session timeout updated.");
+      onTimeoutUpdated?.();
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const create = async (e) => {
     e.preventDefault();
@@ -3608,20 +3796,28 @@ function UsersRolesPage({ session, notify }) {
     if (!editUser) return;
     setSaving(true);
     try {
+      if (editUser.role !== "superadmin") {
+        await callApi(
+          "update_user",
+          {
+            user_id: editUser.id,
+            display_name: editUser.display_name,
+            role: editUser.role,
+            telegram_chat_id: editUser.telegram_chat_id,
+          },
+          session
+        );
+        if (newPass.trim()) {
+          await callApi("reset_user_password", { user_id: editUser.id, password: newPass }, session);
+        }
+      }
       await callApi(
-        "update_user",
-        {
-          user_id: editUser.id,
-          display_name: editUser.display_name,
-          role: editUser.role,
-          telegram_chat_id: editUser.telegram_chat_id,
-        },
+        "set_session_timeout",
+        { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
         session
       );
-      if (newPass.trim()) {
-        await callApi("reset_user_password", { user_id: editUser.id, password: newPass }, session);
-      }
-      notify(`Saved account settings for @${editUser.username}.`);
+      notify(`Saved account & timeout settings for @${editUser.username}.`);
+      onTimeoutUpdated?.();
       setEditUser(null);
       setNewPass("");
       await load();
@@ -3678,6 +3874,33 @@ function UsersRolesPage({ session, notify }) {
         </button>
       </div>
 
+      <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(148,163,184,0.2)" }}>
+        <div className="lm-filter-group">
+          <span className="lm-filter-label">Session timeout:</span>
+          <div className="lm-pill-select">
+            <span>Apply to:</span>
+            <select value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
+              <option value="all">All users (default)</option>
+              <option value="operator">All Operators</option>
+              <option value="viewer">All Viewers</option>
+            </select>
+          </div>
+          <input
+            type="number"
+            min="5"
+            max="720"
+            value={bulkMinutes}
+            onChange={(e) => setBulkMinutes(e.target.value)}
+            style={{ width: "84px", padding: "6px 8px" }}
+            aria-label="Session timeout in minutes"
+          />
+          <span className="muted">min</span>
+          <button type="button" className="secondary compact-btn" disabled={saving} onClick={applyBulkTimeout}>
+            Apply timeout
+          </button>
+        </div>
+      </div>
+
       <div className="table-scroll">
         <table className="lm-table">
           <thead>
@@ -3693,6 +3916,7 @@ function UsersRolesPage({ session, notify }) {
               <th>Display Name</th>
               <th>User Name</th>
               <th>Role</th>
+              <th>Session Timeout</th>
               <th>Telegram OTP Routing</th>
               <th>Status</th>
             </tr>
@@ -3714,7 +3938,11 @@ function UsersRolesPage({ session, notify }) {
                     type="button"
                     className="icon-action-btn"
                     onClick={() => {
-                      setEditUser({ ...u, telegram_chat_id: u.telegram_chat_id || "" });
+                      setEditUser({
+                        ...u,
+                        telegram_chat_id: u.telegram_chat_id || "",
+                        session_timeout_minutes: u.session_timeout_minutes || 15,
+                      });
                       setNewPass("");
                     }}
                   >
@@ -3724,13 +3952,14 @@ function UsersRolesPage({ session, notify }) {
                 <td><strong>{u.display_name || "—"}</strong></td>
                 <td>@{u.username}</td>
                 <td><span className={`role-badge ${u.role}`}>{u.role}</span></td>
+                <td>{u.session_timeout_minutes || 15}m</td>
                 <td>{u.telegram_chat_id ? `Personal (${u.telegram_chat_id})` : <span className="muted">Central Admin Chat</span>}</td>
                 <td><StatusPill status={u.active !== false ? "uploaded" : "failed"} /></td>
               </tr>
             ))}
             {!loading && !visible.length && (
               <tr>
-                <td colSpan="7" className="empty-state">
+                <td colSpan="8" className="empty-state">
                   No users match your filters.
                 </td>
               </tr>
@@ -3779,37 +4008,50 @@ function UsersRolesPage({ session, notify }) {
               <h3>Manage user @{editUser.username}</h3>
               <button type="button" className="toast-close" onClick={() => setEditUser(null)}>×</button>
             </div>
-            {editUser.role === "superadmin" ? (
-              <p className="muted">Superadmin role is protected. Use the top-right menu → Change Password (OTP) to update your password.</p>
-            ) : (
-              <form onSubmit={saveEditUser}>
-                <div className="two-col">
-                  <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
-                  <label>
-                    Role
-                    <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
-                      <option value="operator">Operator</option>
-                      <option value="viewer">Viewer</option>
-                    </select>
-                  </label>
-                  <label className="span-two">
-                    Personal Telegram Chat ID
-                    <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} />
-                  </label>
-                  <label className="span-two">
-                    Reset password <span className="optional">(optional)</span>
-                    <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
-                  </label>
+            <form onSubmit={saveEditUser}>
+              <div className="two-col">
+                {editUser.role !== "superadmin" && (
+                  <>
+                    <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
+                    <label>
+                      Role
+                      <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
+                        <option value="operator">Operator</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                    </label>
+                    <label className="span-two">
+                      Personal Telegram Chat ID
+                      <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} />
+                    </label>
+                    <label className="span-two">
+                      Reset password <span className="optional">(optional)</span>
+                      <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
+                    </label>
+                  </>
+                )}
+                <label className="span-two">
+                  Session timeout (minutes, 5–720)
+                  <input
+                    type="number"
+                    min="5"
+                    max="720"
+                    required
+                    value={editUser.session_timeout_minutes || 15}
+                    onChange={(e) => setEditUser({ ...editUser, session_timeout_minutes: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
+                <div className="button-row">
+                  <button className="primary" disabled={saving}>Save changes</button>
+                  <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
                 </div>
-                <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
-                  <div className="button-row">
-                    <button className="primary" disabled={saving}>Save changes</button>
-                    <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
-                  </div>
+                {editUser.role !== "superadmin" && (
                   <button type="button" className="danger" onClick={() => remove(editUser)}>Delete user</button>
-                </div>
-              </form>
-            )}
+                )}
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -3885,7 +4127,7 @@ function SecurityAuditPage({ session, notify }) {
         <table className="lm-table">
           <thead>
             <tr>
-              <th>Time (IST)</th>
+              <th>Time</th>
               <th>User</th>
               <th>Event</th>
               <th>Result</th>
@@ -3926,6 +4168,7 @@ function SecurityAuditPage({ session, notify }) {
 
 export function App() {
   const [session, setSession] = useState(() => localStorage.getItem("admin_session") || "");
+  const [prefs, setPrefs] = useState(readPrefs);
   const [page, setPage] = useState(readSavedPage);
   const [historyTabTarget, setHistoryTabTarget] = useState("");
   const [menu, setMenu] = useState(false);
@@ -3934,9 +4177,13 @@ export function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState(null);
   const [passwordModal, setPasswordModal] = useState(false);
+  const [prefsModal, setPrefsModal] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(15);
+  const [remainingSec, setRemainingSec] = useState(15 * 60);
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
   const toastTimer = useRef(null);
+  const deadlineRef = useRef(Date.now() + 15 * 60 * 1000);
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
     setPage(nextPage);
@@ -3959,9 +4206,19 @@ export function App() {
     toastTimer.current = setTimeout(() => setToast(null), 5500);
   }, []);
 
-  const login = (token, user) => {
+  const savePrefs = (nextPrefs) => {
+    setPrefs(nextPrefs);
+    localStorage.setItem("studio_prefs", JSON.stringify(nextPrefs));
+    notify("Preferences saved.");
+  };
+
+  const login = (token, user, timeoutMins = 15) => {
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
+    const mins = Math.max(5, Number(timeoutMins || 15));
+    setSessionTimeoutMinutes(mins);
+    deadlineRef.current = Date.now() + mins * 60 * 1000;
+    setRemainingSec(mins * 60);
     setReady(false);
     setSession(token);
     setStore((x) => ({ ...x, user }));
@@ -4019,6 +4276,10 @@ export function App() {
 
         if (val(5)?.user) {
           localStorage.setItem("admin_user", JSON.stringify(val(5).user));
+        }
+        if (val(5)?.session_timeout_minutes) {
+          const mins = Math.max(5, Number(val(5).session_timeout_minutes));
+          setSessionTimeoutMinutes(mins);
         }
 
         setStore((x) => ({
@@ -4079,32 +4340,39 @@ export function App() {
 
   useEffect(() => {
     if (!session) return;
-    let timer;
+    const timeoutMs = Math.max(5, sessionTimeoutMinutes) * 60 * 1000;
     const touch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(logout, 15 * 60 * 1000);
+      deadlineRef.current = Date.now() + timeoutMs;
     };
     ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true }));
     touch();
+    const tick = setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
+      setRemainingSec(left);
+      if (left <= 0) {
+        clearInterval(tick);
+        logout();
+      }
+    }, 1000);
     return () => {
-      clearTimeout(timer);
+      clearInterval(tick);
       ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch));
     };
-  }, [session, logout]);
+  }, [session, sessionTimeoutMinutes, logout]);
 
   if (!session) return <Login onLogin={login} />;
 
   const descriptions = {
     Overview: "Automation, upcoming scheduled runs and publishing status.",
     Generate: "Build one complete, source-backed video with optional AI idea generation.",
-    Schedule: "Configure automatic daily IST creation and test scheduled runs.",
+    Schedule: "Configure automatic daily IST creation, AI model, topic mode and test scheduled runs.",
     "Manual upload": "Send an existing MP4 through Telegram approval.",
     History: "Synced YouTube & generated videos, separate failed jobs and schedule logs.",
     Analytics: "Understand usage, tokens and failures.",
     "Voice profiles": "Free Linux voices and saved premium profiles.",
     Customization: "Defaults for duration, multi-city coverage, AI providers and output.",
     Secrets: "Click any card to add/replace secrets or add a new API.",
-    "Users & roles": "Manage operator and viewer accounts, roles and OTP routing.",
+    "Users & roles": "Manage operator and viewer accounts, roles, session timeouts and OTP routing.",
     "Security audit": "Dedicated access log of logins, session takeovers and role updates.",
   };
 
@@ -4179,7 +4447,13 @@ export function App() {
         user={store.user}
       />
     ),
-    "Users & roles": <UsersRolesPage session={session} notify={notify} />,
+    "Users & roles": (
+      <UsersRolesPage
+        session={session}
+        notify={notify}
+        onTimeoutUpdated={() => load({}, false)}
+      />
+    ),
     "Security audit": <SecurityAuditPage session={session} notify={notify} />,
   }[page];
 
@@ -4195,6 +4469,7 @@ export function App() {
       <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
+      <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div className="brand">
@@ -4229,12 +4504,15 @@ export function App() {
           subtitle={descriptions[page]}
           user={store.user}
           theme={theme}
+          prefs={prefs}
+          remainingSec={remainingSec}
           onToggleTheme={setTheme}
           onRefresh={() => load({}, true)}
           onLogout={logout}
           manualRefreshing={manualRefreshing}
           onMenu={() => setMenu(!menu)}
           onOpenPasswordModal={() => setPasswordModal(true)}
+          onOpenPreferencesModal={() => setPrefsModal(true)}
           onNavigate={navigateTo}
         />
         {error && <p className="notice error global-error">{error}</p>}
