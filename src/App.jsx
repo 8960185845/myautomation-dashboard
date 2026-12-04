@@ -485,7 +485,7 @@ async function callApi(action, payload = {}, session = "") {
     if (action === "request_password_otp") return { challenge_id: "demo-cid" };
     if (action === "generate_idea") {
       return {
-        topic: "Pune Metro Phase 2 Corridor Expansion Approved",
+        topic: payload.selected_headline || "Pune Metro Phase 2 Corridor Expansion Approved",
         guidance: "Start with daily commuter time saved, highlight 3 station milestones with verified figures, close with expected launch timeline.",
         headlines: ["Pune Metro Phase 2 Corridor Expansion Approved"],
         provider: "Preview AI",
@@ -1522,16 +1522,28 @@ function Generate({ data, voices, session, onDone, notify }) {
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
 
   const handleGenerateIdea = async (selectedHeadline = "") => {
-    const forced = typeof selectedHeadline === "string" ? selectedHeadline : "";
+    const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
     setIdeaBusy(true);
+
+    if (forced) {
+      setForm((prev) => ({
+        ...prev,
+        topic_mode: "manual",
+        manual_topic: forced.slice(0, 160),
+        guidance: "Generating tailored script angles for this story…",
+      }));
+    }
+
     try {
+      const isRepeatClick = !forced && ideaPreview && form.manual_topic === ideaPreview.topic;
+
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           selected_headline: forced,
-          manual_topic: form.manual_topic,
-          current_guidance: form.guidance,
+          manual_topic: forced || (isRepeatClick ? "" : form.topic_mode === "manual" ? form.manual_topic : ""),
+          current_guidance: forced || isRepeatClick ? "" : form.guidance,
           cities: form.cities,
           country: form.country,
           duration: form.duration,
@@ -1541,17 +1553,20 @@ function Generate({ data, voices, session, onDone, notify }) {
         },
         session
       );
+
+      const finalTopic = forced || res.topic || "";
       setIdeaPreview((prev) => ({
         ...res,
+        topic: finalTopic,
         headlines: res.headlines?.length ? res.headlines : prev?.headlines || [],
       }));
       setForm((prev) => ({
         ...prev,
-        topic_mode: res.topic ? "manual" : prev.topic_mode,
-        manual_topic: res.topic || prev.manual_topic,
-        guidance: res.guidance || prev.guidance,
+        topic_mode: finalTopic ? "manual" : prev.topic_mode,
+        manual_topic: finalTopic || prev.manual_topic,
+        guidance: res.guidance || "",
       }));
-      notify(forced ? "Updated both headline & presentation guidance!" : `AI idea ready (${res.provider || form.llm_provider})!`);
+      notify(forced ? "Switched story & rewrote guidance!" : `AI idea ready (${res.provider || form.llm_provider})!`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -2783,6 +2798,8 @@ function Customization({ settings, session, reload, notify, navigate }) {
       reload();
     } catch (err) {
       notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
     }
   };
 
@@ -3458,6 +3475,8 @@ function UsersRolesPage({ session, notify }) {
       await load();
     } catch (error) {
       notify(error.message, "error");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -3874,7 +3893,6 @@ export function App() {
     }
   }, [session, logout]);
 
-  // Initial + page-change auto-refresh for Overview, History, and Schedule (no manual Refresh click needed)
   useEffect(() => {
     if (!session) return;
     if (["Overview", "History", "Schedule"].includes(page)) {
@@ -3882,7 +3900,6 @@ export function App() {
     }
   }, [page, session, load]);
 
-  // Background live polling on Overview & History
   useEffect(() => {
     if (!session || !["Overview", "History"].includes(page)) return;
     const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
