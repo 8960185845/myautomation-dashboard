@@ -39,6 +39,24 @@ const DURATION_OPTIONS = [
   { value: 45, label: "45 seconds (Standard)" },
   { value: 60, label: "60 seconds (Full story)" },
 ];
+const CINEMATIC_MODELS = [
+  {
+    value: "free-flux-cinema",
+    label: "Free Flux Photoreal 9:16 + Cinema Motion & SFX (100% Free · Recommended)",
+  },
+  {
+    value: "fal-wan-video",
+    label: "Wan 2.1 True AI Video · fal-ai/wan-t2v (Requires FAL_KEY · Low cost)",
+  },
+  {
+    value: "fal-kling-pro",
+    label: "Kling v2 Master Cinema · fal-ai/kling-video (Requires FAL_KEY · Ultra-real Reels)",
+  },
+  {
+    value: "gemini-veo",
+    label: "Google Veo 2 · veo-2.0-generate-001 (Requires Paid GEMINI_API_KEY)",
+  },
+];
 
 const PROVIDER_CONFIG = {
   groq: {
@@ -516,6 +534,7 @@ const emptyStore = {
     city: "",
     cities: [],
     visual_mode: "multi_source",
+    cinematic_model: "free-flux-cinema",
     llm_provider: "groq",
     gemini_model: "gemini-3.5-flash-lite",
     gemini_fallback_model: "gemini-3.5-flash-lite",
@@ -1683,6 +1702,7 @@ function Generate({ data, voices, session, onDone, notify }) {
     country: defaults.country || "IN",
     allow_another_today: true,
     ai_savings_percent: Number(defaults.ai_savings_percent || 0),
+    cinematic_model: defaults.cinematic_model || "free-flux-cinema", 
   });
 
   const [ideaBusy, setIdeaBusy] = useState(false);
@@ -1704,6 +1724,7 @@ function Generate({ data, voices, session, onDone, notify }) {
       country: data.country || prev.country || "IN",
       cities: parseCities(data),
       ai_savings_percent: Number(data.ai_savings_percent ?? prev.ai_savings_percent ?? 0),
+      cinematic_model: data.cinematic_model || prev.cinematic_model || "free-flux-cinema",
     }));
   }, [data]);
 
@@ -2013,6 +2034,19 @@ function Generate({ data, voices, session, onDone, notify }) {
             </label>
           </div>
         </fieldset>
+            {isFilm && (
+       <label style={{ display: "block", marginBottom: "12px" }}>
+         🎬 Cinematic Video Engine
+         <select value={form.cinematic_model} onChange={(e) => set("cinematic_model", e.target.value)}>
+           {CINEMATIC_MODELS.map((cm) => (
+             <option value={cm.value} key={cm.value}>{cm.label}</option>
+           ))}
+         </select>
+         <small className="muted">
+           Prompt & dialogue are written by <strong>{activeProviderCfg.label} ({form.llm_model})</strong> with 4x auto-retry.
+         </small>
+       </label>
+     )}
 
         <button className="primary wide" disabled={busy}>
           {busy ? "Queuing…" : isFilm ? `🎬 Generate ${form.duration}s AI Cinematic Film` : `Generate ${form.duration}s Short`}
@@ -2741,8 +2775,14 @@ function Analytics({ data, reload, session, notify }) {
   const [customEnd, setCustomEnd] = useState("");
   const [provider, setProvider] = useState("all");
   const [metric, setMetric] = useState("all");
+
   const [ytData, setYtData] = useState(null);
   const [ytLoading, setYtLoading] = useState(false);
+  const [ytPeriod, setYtPeriod] = useState("all");
+  const [ytPrivacy, setYtPrivacy] = useState("all");
+  const [ytSource, setYtSource] = useState("all");
+  const [ytSort, setYtSort] = useState("views");
+  const [ytQuery, setYtQuery] = useState("");
 
   const loadYoutubeStats = useCallback(async () => {
     if (!session) return;
@@ -2775,6 +2815,44 @@ function Analytics({ data, reload, session, notify }) {
     });
   };
 
+  const ytFilteredVideos = (ytData?.videos || [])
+    .filter((v) => {
+      if (ytPrivacy !== "all" && v.privacy !== ytPrivacy) return false;
+      if (ytSource !== "all" && v.source !== ytSource) return false;
+      if (ytQuery && !String(v.title || "").toLowerCase().includes(ytQuery.toLowerCase())) return false;
+      if (ytPeriod !== "all" && v.published_at) {
+        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const cutoff = Date.now() - (daysMap[ytPeriod] || 3650) * 86400_000;
+        if (new Date(v.published_at).getTime() < cutoff) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (ytSort === "likes") return b.likes - a.likes;
+      if (ytSort === "comments") return b.comments - a.comments;
+      if (ytSort === "newest") return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
+      return b.views - a.views;
+    });
+
+  const filteredViews = ytFilteredVideos.reduce((s, v) => s + v.views, 0);
+  const filteredLikes = ytFilteredVideos.reduce((s, v) => s + v.likes, 0);
+  const filteredComments = ytFilteredVideos.reduce((s, v) => s + v.comments, 0);
+  const engagementPct = filteredViews > 0 ? (((filteredLikes + filteredComments) / filteredViews) * 100).toFixed(2) : "0.00";
+
+  const ytTimelinePoints = [...ytFilteredVideos]
+    .filter((v) => v.published_at)
+    .sort((a, b) => new Date(a.published_at).getTime() - new Date(b.published_at).getTime())
+    .flatMap((v) => {
+      const slot = String(v.published_at).slice(0, 10);
+      return [
+        { day: slot, exact_at: v.published_at, series: "Video views", total: v.views },
+        { day: slot, exact_at: v.published_at, series: "Likes", total: v.likes },
+      ];
+    });
+
+  const topTenVideos = [...ytFilteredVideos].sort((a, b) => b.views - a.views).slice(0, 8);
+  const maxTopViews = Math.max(...topTenVideos.map((v) => v.views), 1);
+
   return (
     <>
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
@@ -2795,25 +2873,117 @@ function Analytics({ data, reload, session, notify }) {
 
       {subTab === "youtube" ? (
         <>
+          <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
+              <label>
+                Published period
+                <select value={ytPeriod} onChange={(e) => setYtPeriod(e.target.value)}>
+                  <option value="all">All time</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="365d">Last 1 year</option>
+                </select>
+              </label>
+              <label>
+                Privacy
+                <select value={ytPrivacy} onChange={(e) => setYtPrivacy(e.target.value)}>
+                  <option value="all">All (Public + Private + Unlisted)</option>
+                  <option value="public">Public only</option>
+                  <option value="private">Private only</option>
+                  <option value="unlisted">Unlisted only</option>
+                </select>
+              </label>
+              <label>
+                Origin
+                <select value={ytSource} onChange={(e) => setYtSource(e.target.value)}>
+                  <option value="all">All channel videos</option>
+                  <option value="studio">Created by Studio</option>
+                  <option value="external">External YouTube uploads</option>
+                </select>
+              </label>
+              <label>
+                Sort by
+                <select value={ytSort} onChange={(e) => setYtSort(e.target.value)}>
+                  <option value="views">Highest views</option>
+                  <option value="likes">Most likes</option>
+                  <option value="comments">Most comments</option>
+                  <option value="newest">Newest published</option>
+                </select>
+              </label>
+              <label style={{ flex: "1 1 200px" }}>
+                Search video
+                <input value={ytQuery} onChange={(e) => setYtQuery(e.target.value)} placeholder="Filter by title…" />
+              </label>
+            </div>
+          </section>
+
           {ytData?.channel && (
             <section className="metrics-grid">
-              <Metric label="Channel" value={ytData.channel.title} />
+              <Metric
+                label="Filtered Video Views (Incl. Private)"
+                value={filteredViews.toLocaleString()}
+                hint={`Public-only counter: ${(ytData.channel.public_channel_views ?? 0).toLocaleString()} · Channel: ${ytData.channel.title}`}
+              />
               <Metric label="Subscribers" value={ytData.channel.subscribers.toLocaleString()} />
-              <Metric label="Total Channel Views" value={ytData.channel.total_views.toLocaleString()} />
-              <Metric label="Published Videos" value={ytData.channel.video_count.toLocaleString()} />
+              <Metric
+                label="Likes & Comments"
+                value={`${filteredLikes.toLocaleString()} / ${filteredComments.toLocaleString()}`}
+                hint={`Engagement rate: ${engagementPct}%`}
+              />
+              <Metric
+                label="Matched Videos"
+                value={`${ytFilteredVideos.length} of ${ytData.videos?.length || 0}`}
+                hint={`Avg ${ytFilteredVideos.length ? Math.round(filteredViews / ytFilteredVideos.length).toLocaleString() : 0} views/video`}
+              />
             </section>
           )}
+
+          <section className="analytics-grid" style={{ marginTop: "16px" }}>
+            <article className="panel">
+              <LineChart
+                points={ytTimelinePoints}
+                label="Views & likes across publish dates (hover for details)"
+                empty="No matching YouTube videos in this filter."
+              />
+            </article>
+
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Top performing videos (views)</span>
+                <strong>{filteredViews.toLocaleString()} total</strong>
+              </div>
+              {topTenVideos.map((v) => (
+                <div key={v.video_id} style={{ margin: "12px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: ".83rem", marginBottom: "4px" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {v.title} <small className="muted">({v.privacy})</small>
+                    </span>
+                    <strong>{v.views.toLocaleString()}</strong>
+                  </div>
+                  <progress
+                    style={{ width: "100%", height: "8px", accentColor: "#2563eb" }}
+                    max={maxTopViews}
+                    value={v.views}
+                  />
+                </div>
+              ))}
+              {!topTenVideos.length && <p className="muted">No videos match the current filters.</p>}
+            </article>
+          </section>
+
           <section className="panel" style={{ marginTop: "16px" }}>
-            <span className="section-label">LIVE YOUTUBE DATA API V3 METRICS</span>
-            <h2>Video views, likes & comments</h2>
+            <span className="section-label">YOUTUBE CHANNEL VIDEO BREAKDOWN</span>
+            <h2>Video views, likes, privacy & Studio origin ({ytFilteredVideos.length})</h2>
             {ytLoading && !ytData ? (
               <p className="muted">Loading live YouTube channel statistics…</p>
-            ) : ytData?.videos?.length ? (
+            ) : ytFilteredVideos.length ? (
               <div className="table-scroll">
                 <table className="lm-table">
                   <thead>
                     <tr>
                       <th>Video</th>
+                      <th>Origin</th>
                       <th>Published</th>
                       <th>Privacy</th>
                       <th>Views</th>
@@ -2822,12 +2992,24 @@ function Analytics({ data, reload, session, notify }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {ytData.videos.map((v) => (
+                    {ytFilteredVideos.map((v) => (
                       <tr key={v.video_id}>
-                        <td>
+                        <td style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          {v.thumbnail && (
+                            <img
+                              src={v.thumbnail}
+                              alt=""
+                              style={{ width: "44px", height: "32px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }}
+                            />
+                          )}
                           <a href={v.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>
                             {v.title}
                           </a>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: "0.76rem", fontWeight: 600, color: v.source === "studio" ? "#2563eb" : "#64748b" }}>
+                            {v.source === "studio" ? "✨ Studio" : "▶ External"}
+                          </span>
                         </td>
                         <td>{formatDate(v.published_at)}</td>
                         <td><StatusPill status={v.privacy === "public" ? "uploaded" : "idle"} label={v.privacy} /></td>
@@ -2840,9 +3022,7 @@ function Analytics({ data, reload, session, notify }) {
                 </table>
               </div>
             ) : (
-              <p className="muted">
-                Ensure YOUTUBE_TOKEN_JSON and YOUTUBE_CLIENT_SECRETS_JSON are saved in Secrets to view live YouTube views and likes.
-              </p>
+              <p className="muted">No videos match your filter—or add YOUTUBE_TOKEN_JSON in Secrets.</p>
             )}
           </section>
         </>
@@ -3402,6 +3582,20 @@ function Customization({ settings, session, reload, notify, navigate }) {
               />
             </label>
           )}
+      <label className="span-two">
+         Default 100% AI Cinematic Film Engine (used when Cinematic Mode is checked)
+         <select
+           value={form.cinematic_model || "free-flux-cinema"}
+           onChange={(e) => change("cinematic_model", e.target.value)}
+         >
+           {CINEMATIC_MODELS.map((cm) => (
+             <option value={cm.value} key={cm.value}>{cm.label}</option>
+           ))}
+         </select>
+         <small className="muted">
+           Start with <strong>Free Flux Photoreal 9:16</strong> (100% free, zero extra keys). Your selected AI provider ({providerMeta.label}) always writes the cinematic shot prompts.
+         </small>
+       </label>
 
           <label className="span-two">
             Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
@@ -3442,6 +3636,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
   const [form, setForm] = useState(settings?.schedule || fallback);
   const [runPrefs, setRunPrefs] = useState({
     ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+    cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
     audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
     subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
     voice_id: settings?.schedule?.voice_id ?? "",
@@ -3455,6 +3650,8 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
     visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
     topic_mode: settings?.schedule?.topic_mode || "auto",
     manual_topic: settings?.schedule?.manual_topic || "",
+    story_background: settings?.schedule?.story_background || "",
+    guidance: settings?.schedule?.guidance || "",
   });
 
   useEffect(() => {
@@ -3462,6 +3659,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
     setForm(settings?.schedule || fallback);
     setRunPrefs({
       ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+      cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
       audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
       subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
       voice_id: settings?.schedule?.voice_id ?? "",
@@ -3475,11 +3673,14 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
       visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
       topic_mode: settings?.schedule?.topic_mode || "auto",
       manual_topic: settings?.schedule?.manual_topic || "",
+      story_background: settings?.schedule?.story_background || "",
+      guidance: settings?.schedule?.guidance || "",
     });
   }, [settings]);
 
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [ideaBusy, setIdeaBusy] = useState(false);
 
   const isFilm = Boolean(runPrefs.ai_film_mode);
   const upcoming = getUpcomingRunsIST(form, 5);
@@ -3494,6 +3695,44 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
       days: x.days.includes(day) ? x.days.filter((d) => d !== day) : [...x.days, day].sort(),
     }));
 
+  const generateScheduleIdea = async () => {
+    setIdeaBusy(true);
+    try {
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "generate",
+          ai_film_mode: isFilm,
+          story_background: runPrefs.story_background.trim(),
+          manual_topic: runPrefs.manual_topic.trim(),
+          current_guidance: runPrefs.guidance.trim(),
+          cities: isFilm || runPrefs.story_background.trim() ? [] : parseCities(settings),
+          country: settings?.country || "IN",
+          duration: runPrefs.duration,
+          audio_language: runPrefs.audio_language,
+          llm_provider: runPrefs.llm_provider,
+          llm_model: runPrefs.llm_model,
+        },
+        session
+      );
+      setRunPrefs((p) => ({
+        ...p,
+        topic_mode: res.topic ? "manual" : p.topic_mode,
+        manual_topic: res.topic || p.manual_topic,
+        guidance: res.guidance || p.guidance,
+      }));
+      notify(
+        isFilm
+          ? `🎬 Cinematic film prompt generated via ${res.provider}! Click Save schedule to lock it in.`
+          : `✨ Scheduled idea & angle generated via ${res.provider}! Click Save schedule to keep it.`
+      );
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -3501,7 +3740,6 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
       const payload = {
         ...form,
         ...runPrefs,
-        topic_mode: isFilm ? "manual" : runPrefs.topic_mode,
         ai_savings_percent: isFilm ? 0 : runPrefs.ai_savings_percent,
       };
       const res = await callApi("save_schedule", payload, session);
@@ -3533,16 +3771,13 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
       <section className="panel form-panel">
         <div className="panel-heading">
           <div>
-            <span className="section-label">AUTOMATIC VIDEO CREATION</span>
+            <span className="section-label">AUTOMATIC VIDEO CREATION · 4X AUTO-RETRY ENABLED</span>
             <h2>Schedule configuration</h2>
           </div>
-          <StatusPill
-            status={form.enabled ? "uploaded" : "idle"}
-            label={form.enabled ? "Scheduled" : "Paused"}
-          />
+          <StatusPill status={form.enabled ? "uploaded" : "idle"} label={form.enabled ? "Scheduled" : "Paused"} />
         </div>
         <p className="muted">
-          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute.
+          Dispatches at your exact <strong>IST minute</strong> with automatic <strong>4-attempt timeout/error retry</strong> so scheduled runs always complete reliably.
         </p>
 
         <form onSubmit={save}>
@@ -3593,25 +3828,64 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
             <input
               type="checkbox"
               checked={isFilm}
-              onChange={(e) =>
-                setRunPrefs((p) => ({
-                  ...p,
-                  ai_film_mode: e.target.checked,
-                  topic_mode: e.target.checked ? "manual" : p.topic_mode,
-                }))
-              }
+              onChange={(e) => setRunPrefs((p) => ({ ...p, ai_film_mode: e.target.checked }))}
             />
             <div>
               <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
-                🎬 100% AI Cinematic Film Mode (No slides or cards)
+                🎬 100% AI Cinematic Film Mode (Full-screen movie short — No slides or cards)
               </strong>
               <small className="muted" style={{ display: "block", marginTop: "2px" }}>
-                Creates full-screen 9:16 AI cinema shorts on schedule; standard slide/subtitle/savings options below are greyed out.
+                Generates lifelike 9:16 cinema visuals & soundscape using your chosen AI writer + Cinematic Engine below.
               </small>
             </div>
           </label>
 
+          {isFilm && (
+            <label style={{ marginTop: "12px", display: "block" }}>
+              🎬 Scheduled Cinematic Video Engine
+              <select
+                value={runPrefs.cinematic_model}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, cinematic_model: e.target.value }))}
+              >
+                {CINEMATIC_MODELS.map((cm) => (
+                  <option value={cm.value} key={cm.value}>{cm.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <div className="two-col" style={{ marginTop: "14px" }}>
+            <label>
+              Scheduled AI provider (Prompt & Script)
+              <select
+                value={runPrefs.llm_provider}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setRunPrefs((p) => ({
+                    ...p,
+                    llm_provider: nextProv,
+                    llm_model: getModelForProvider(nextProv, settings),
+                  }));
+                }}
+              >
+                {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
+                  <option value={key} key={key}>{cfg.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              {activeProvCfg.label} model
+              <select
+                value={runPrefs.llm_model}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_model: e.target.value }))}
+              >
+                {activeProvCfg.models.map((m) => (
+                  <option value={m.value} key={m.value}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+
             <label>
               Scheduled audio / dialogue
               <select
@@ -3642,9 +3916,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
                 onChange={(e) => setRunPrefs((p) => ({ ...p, duration: Number(e.target.value) }))}
               >
                 {DURATION_OPTIONS.map((d) => (
-                  <option value={d.value} key={d.value}>
-                    {d.label}
-                  </option>
+                  <option value={d.value} key={d.value}>{d.label}</option>
                 ))}
               </select>
             </label>
@@ -3661,60 +3933,74 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
               </select>
             </label>
 
-            <label>
-              Scheduled AI provider
+            <label className="span-two">
+              Scheduled topic mode
               <select
-                value={runPrefs.llm_provider}
-                onChange={(e) => {
-                  const nextProv = e.target.value;
+                value={runPrefs.topic_mode}
+                onChange={(e) =>
                   setRunPrefs((p) => ({
                     ...p,
-                    llm_provider: nextProv,
-                    llm_model: getModelForProvider(nextProv, settings),
-                  }));
-                }}
+                    topic_mode: e.target.value,
+                    manual_topic: e.target.value === "auto" ? "" : p.manual_topic,
+                  }))
+                }
               >
-                {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
-                  <option value={key} key={key}>
-                    {cfg.label}
-                  </option>
-                ))}
+                <option value="auto">
+                  {isFilm ? "⚡ Auto-invent fresh Cinematic Film concept daily" : "⚡ Automatic trending stories"}
+                </option>
+                <option value="manual">✍️ Fixed / AI-crafted topic or theme</option>
               </select>
             </label>
 
-            <label>
-              {activeProvCfg.label} model
-              <select
-                value={runPrefs.llm_model}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_model: e.target.value }))}
-              >
-                {activeProvCfg.models.map((m) => (
-                  <option value={m.value} key={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-                {!activeProvCfg.models.some((m) => m.value === runPrefs.llm_model) && runPrefs.llm_model && (
-                  <option value={runPrefs.llm_model}>{runPrefs.llm_model}</option>
-                )}
-              </select>
-            </label>
-
-            {(runPrefs.topic_mode === "manual" || isFilm) && (
+            {runPrefs.topic_mode === "manual" && (
               <label className="span-two">
-                {isFilm ? "Scheduled AI Film theme / concept" : "Fixed scheduled topic"}
+                {isFilm ? "Scheduled Film title / theme" : "Scheduled topic / theme"}
                 <input
-                  required={runPrefs.topic_mode === "manual" && !isFilm}
+                  required
                   maxLength="160"
                   value={runPrefs.manual_topic}
                   onChange={(e) => setRunPrefs((p) => ({ ...p, manual_topic: e.target.value }))}
-                  placeholder={
-                    isFilm
-                      ? "Example: Cinematic minimalist tech product showcase at sunrise"
-                      : "Example: Daily Pune & Mumbai infrastructure update"
-                  }
+                  placeholder={isFilm ? "Example: Minimalist Luxury Watch Macro Film at Dusk" : "Example: Daily India Tech & Startup Brief"}
                 />
               </label>
             )}
+
+            <label className="span-two">
+              {isFilm ? "Film concept / mood seed (optional — overrides cities)" : "Custom background / creative theme (optional — overrides cities)"}
+              <textarea
+                rows={2}
+                maxLength="600"
+                value={runPrefs.story_background}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, story_background: e.target.value }))}
+                placeholder={
+                  isFilm
+                    ? "Enter a product, story, kids animation, or mood seed, then click '🎬 Generate AI Film Prompt' below…"
+                    : "Enter any creative theme, kids rhyme, or global context, then click '✨ Generate AI Idea' below…"
+                }
+              />
+            </label>
+
+            <div className="span-two idea-field-block" style={{ marginTop: 0 }}>
+              <div className="idea-header-row">
+                <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                  {isFilm ? "Scheduled Cinematic Director Prompt" : "Scheduled script / presentation angle"}
+                </span>
+                <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateScheduleIdea}>
+                  {ideaBusy ? "✨ Generating…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                maxLength="650"
+                value={runPrefs.guidance}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
+                placeholder={
+                  isFilm
+                    ? "Camera lens, slow pullback/macro motion, lighting, spoken line & ambient soundscape…"
+                    : "Hook angle, pacing, and visual direction for scheduled runs…"
+                }
+              />
+            </div>
           </div>
 
           <fieldset
@@ -3722,45 +4008,32 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
             style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}
           >
             <div className="two-col">
-              <label className="span-two">
-                Scheduled voice {isFilm ? "(Native AI Film Audio active)" : ""}
+              <label>
+                Scheduled voice
                 <select
                   value={runPrefs.voice_id}
                   onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}
                 >
-                  <option value="">Automatic matching free voice</option>
+                  <option value="">Expressive Shorts voice (Auto)</option>
                   {compatibleVoices.map((v) => (
-                    <option value={v.id} key={v.id}>
-                      {v.name} · {v.provider}
-                    </option>
+                    <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
                   ))}
                 </select>
               </label>
 
               <label>
-                Scheduled topic mode
-                <select
-                  value={runPrefs.topic_mode}
-                  onChange={(e) => setRunPrefs((p) => ({ ...p, topic_mode: e.target.value }))}
-                >
-                  <option value="auto">Automatic trending news</option>
-                  <option value="manual">Fixed topic / theme</option>
-                </select>
-              </label>
-
-              <label>
-                Scheduled background / visuals
+                Visual style
                 <select
                   value={runPrefs.visual_mode}
                   onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}
                 >
-                  <option value="multi_source">Source photos + AI image match</option>
-                  <option value="cards_only">Visual artwork only</option>
+                  <option value="multi_source">Photos + AI scene visuals (No text on cards)</option>
+                  <option value="cards_only">Pure visual artwork</option>
                 </select>
               </label>
 
               <label className="span-two">
-                Scheduled AI & Tavily credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
+                Scheduled credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
                 <input
                   type="range"
                   min="0"
@@ -3790,28 +4063,23 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
       <aside className="panel">
         <span className="section-label">UPCOMING RUNS & WORKFLOW STATUS</span>
         <h2>Live schedule status</h2>
-
         <div className="selection-card" style={{ marginBottom: "18px" }}>
           <dl>
             <div>
               <dt>Exact-Minute Trigger</dt>
-              <dd style={{ color: "var(--green)" }}>Supabase pg_cron (Studio Settings)</dd>
+              <dd style={{ color: "var(--green)" }}>Supabase pg_cron · 4x Auto-Retry</dd>
             </div>
             <div>
               <dt>Render Engine</dt>
-              <dd>{isFilm ? "🎬 100% AI Cinematic Film" : `${runPrefs.audio_language} audio · ${runPrefs.subtitle_language} subtitles`}</dd>
+              <dd>{isFilm ? `🎬 AI Film (${runPrefs.cinematic_model})` : `${runPrefs.audio_language} · ${runPrefs.subtitle_language} subs`}</dd>
+            </div>
+            <div>
+              <dt>AI Writer</dt>
+              <dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd>
             </div>
             <div>
               <dt>Duration & Privacy</dt>
               <dd>{runPrefs.duration}s · {runPrefs.privacy}</dd>
-            </div>
-            <div>
-              <dt>Scheduled AI & Model</dt>
-              <dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd>
-            </div>
-            <div>
-              <dt>Location Coverage</dt>
-              <dd>{isFilm ? "Global / Custom Film Concept" : formatCitySummary(parseCities(settings), settings?.country)}</dd>
             </div>
           </dl>
         </div>
@@ -3838,6 +4106,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   const [checking, setChecking] = useState(false);
   const [syncingBoth, setSyncingBoth] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
+  const [deletingKey, setDeletingKey] = useState("");
   const [syncToGitHub, setSyncToGitHub] = useState(true);
   const [activeEditor, setActiveEditor] = useState(null);
   const [secretValue, setSecretValue] = useState("");
@@ -3851,7 +4120,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
       setChecking(true);
       try {
         await onCheckLive?.();
-        if (showToast) notify("All Supabase & GitHub secret inventories refreshed.");
+        if (showToast) notify("Refreshed live Studio Vault, Supabase Edge & GitHub secrets.");
       } catch (e) {
         if (showToast) notify(e.message, "error");
       } finally {
@@ -3874,11 +4143,27 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     try {
       const res = await callApi("sync_all_secrets", {}, session);
       await runLiveCheck(false);
-      notify(res.message || "Synced Studio keys to GitHub & refreshed all GitHub + Supabase secrets!");
+      notify(res.message || "Secrets synced!");
     } catch (e) {
       notify(e.message, "error");
     } finally {
       setSyncingBoth(false);
+    }
+  };
+
+  const handleDeleteSecret = async (keyName, e) => {
+    e?.stopPropagation?.();
+    if (!confirm(`Delete "${keyName}" from Studio Vault, GitHub Actions, AND Supabase Edge Secrets?`)) return;
+    setDeletingKey(keyName);
+    try {
+      const res = await callApi("delete_secret", { key_name: keyName }, session);
+      if (activeEditor?.keyName === keyName) setActiveEditor(null);
+      await runLiveCheck(false);
+      notify(res.message || `Deleted ${keyName}.`);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setDeletingKey("");
     }
   };
 
@@ -3887,7 +4172,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     setActiveEditor({
       keyName: item.keyName,
       title: item.title,
-      placeholder: "Paste new secret / API key value…",
+      placeholder: item.keyName === "SUPABASE_ACCESS_TOKEN" ? "sbp_..." : "Paste secret / API key value…",
       isConfigured: Boolean(item.ok),
       isCustom: false,
     });
@@ -3914,12 +4199,8 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
       .trim()
       .replace(/[^A-Za-z0-9_]/g, "_")
       .toUpperCase();
-    if (!targetEnv) {
-      notify("Please enter a secret name.", "error");
-      return;
-    }
-    if (!secretValue.trim()) {
-      notify("Please enter a secret value.", "error");
+    if (!targetEnv || !secretValue.trim()) {
+      notify("Enter both secret name and value.", "error");
       return;
     }
     setSavingSecret(true);
@@ -3933,7 +4214,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         },
         session
       );
-      notify(res.message || `Saved ${targetEnv}${syncToGitHub ? " & synced GitHub Secret" : ""}.`);
+      notify(res.message || `Saved ${targetEnv}.`);
       setActiveEditor(null);
       setSecretValue("");
       setCustomName("");
@@ -3945,16 +4226,6 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     }
   };
 
-  const configure = async () => {
-    try {
-      await callApi("configure_telegram_webhook", {}, session);
-      notify("Telegram approval connected.");
-      await runLiveCheck(false);
-    } catch (e) {
-      notify(e.message, "error");
-    }
-  };
-
   const CATEGORY_LABELS = {
     essential_api: "Essential API",
     ai_provider: "AI Provider",
@@ -3962,22 +4233,8 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     github: "GitHub / Repo Secret",
   };
 
-  const catalog = Array.isArray(details?.__catalog)
-    ? details.__catalog
-    : Object.entries(status || {}).map(([name, ok]) => ({
-        keyName: PROVIDER_SECRET_MAP[name]?.envVar || `${name.toUpperCase()}_API_KEY`,
-        title: PROVIDER_SECRET_MAP[name]?.title || name.replaceAll("_", " "),
-        category: PROVIDER_SECRET_MAP[name]
-          ? ["groq", "gemini", "openrouter", "openai", "anthropic"].includes(name)
-            ? "ai_provider"
-            : "essential_api"
-          : "supabase",
-        ok: Boolean(ok),
-        inStudio: Boolean(ok),
-        inSupabaseEnv: false,
-        inGithub: Boolean(ok),
-        locationLabel: locations[name] || "Server-side",
-      }));
+  const catalog = Array.isArray(details?.__catalog) ? details.__catalog : [];
+  const edgeSyncConnected = Boolean(details?.__edge_sync_connected);
 
   const filteredCatalog = catalog.filter((item) => {
     const matchCat =
@@ -3987,16 +4244,18 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         ? item.inGithub || item.category === "github"
         : item.category === catFilter;
 
-    const inSupa = item.inStudio || item.inSupabaseEnv;
+    const inAnySupa = item.inStudio || item.inSupabaseEnv;
     const matchLoc =
       locFilter === "all"
         ? true
         : locFilter === "both"
-        ? inSupa && item.inGithub
+        ? inAnySupa && item.inGithub
+        : locFilter === "edge_only"
+        ? item.inSupabaseEnv
         : locFilter === "github_only"
-        ? item.inGithub && !inSupa
+        ? item.inGithub && !inAnySupa
         : locFilter === "supabase_only"
-        ? inSupa && !item.inGithub
+        ? inAnySupa && !item.inGithub
         : !item.ok;
 
     const matchQuery = `${item.title} ${item.keyName} ${item.locationLabel}`.toLowerCase().includes(search.toLowerCase());
@@ -4015,18 +4274,15 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
       <section className="panel secret-summary">
         <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
           <div>
-            <span className="section-label">TWO-WAY INVENTORY · SUPABASE & GITHUB SECRETS</span>
+            <span className="section-label">TWO-WAY INVENTORY · STUDIO VAULT, SUPABASE EDGE & GITHUB</span>
             <h2>Credentials, APIs & repository secrets</h2>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              Displays every secret present in <strong>Supabase</strong> and <strong>GitHub Actions</strong> (names & sync locations only—values stay encrypted).
-            </p>
           </div>
           <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
             {user?.role === "superadmin" && (
               <>
                 <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
-                  {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub"}
+                  {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub & Edge"}
                 </button>
                 <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
                   + Add Secret / API
@@ -4039,20 +4295,34 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
           </div>
         </div>
 
+        {!edgeSyncConnected && user?.role === "superadmin" && (
+          <div
+            style={{
+              margin: "12px 0",
+              padding: "10px 14px",
+              borderRadius: "10px",
+              border: "1px solid rgba(217,119,6,0.4)",
+              background: "rgba(245,158,11,0.08)",
+              fontSize: "0.84rem",
+            }}
+          >
+            <strong>Want secrets added here to also appear on Supabase’s "Edge Function Secrets" page?</strong> Create a Personal Access Token (<code>sbp_...</code>) at{" "}
+            <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer">
+              supabase.com/dashboard/account/tokens
+            </a>{" "}
+            and save it once as <code>SUPABASE_ACCESS_TOKEN</code> below.
+          </div>
+        )}
+
         <div className="lm-tabs" style={{ margin: "14px 0 12px" }}>
           {[
             ["all", "All"],
             ["essential_api", "Essential APIs"],
-            ["ai_provider", "AI Providers"],
+            ["ai_provider", "AI & Video Providers"],
             ["supabase", "Supabase Secrets"],
             ["github_all", "GitHub Secrets"],
           ].map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={catFilter === key ? "active" : ""}
-              onClick={() => setCatFilter(key)}
-            >
+            <button key={key} type="button" className={catFilter === key ? "active" : ""} onClick={() => setCatFilter(key)}>
               {label} ({countByCat(key)})
             </button>
           ))}
@@ -4062,12 +4332,13 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search secret name or env key (e.g. GEMINI_API_KEY, TAVILY, SUPABASE)…"
+            placeholder="Search secret name or env key (e.g. TEST, FAL_KEY, GEMINI_API_KEY)…"
           />
           <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
             <option value="all">All locations</option>
-            <option value="both">Synced in Both (Supabase + GitHub)</option>
-            <option value="supabase_only">Supabase Only</option>
+            <option value="both">Synced (Supabase + GitHub)</option>
+            <option value="edge_only">In Supabase Edge Function Secrets</option>
+            <option value="supabase_only">Studio / Supabase Only</option>
             <option value="github_only">GitHub Actions Only</option>
             <option value="missing">Not Configured / Missing</option>
           </select>
@@ -4076,6 +4347,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         <div className="secret-grid">
           {filteredCatalog.map((item) => {
             const editable = user?.role === "superadmin";
+            const canDelete = editable && item.ok && !item.keyName.startsWith("SUPABASE_URL") && !item.keyName.startsWith("SUPABASE_SERVICE");
             return (
               <div
                 key={item.keyName}
@@ -4084,21 +4356,25 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 className={`secret-card ${item.ok ? "is-ok" : "is-missing"}`}
                 style={{ cursor: editable ? "pointer" : "default" }}
                 onClick={() => editable && openItemEditor(item)}
-                onKeyDown={(e) => {
-                  if (editable && (e.key === "Enter" || e.key === " ")) {
-                    e.preventDefault();
-                    openItemEditor(item);
-                  }
-                }}
               >
                 <span className={`health-dot ${item.ok ? "ok" : "missing"}`} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                     <strong style={{ wordBreak: "break-word" }}>{item.title}</strong>
                     {editable && (
-                      <small style={{ fontWeight: 600, color: "var(--accent, #2563eb)", flexShrink: 0 }}>
-                        {item.ok ? "Update" : "Add"}
-                      </small>
+                      <span style={{ display: "inline-flex", gap: "8px", flexShrink: 0 }}>
+                        <small style={{ fontWeight: 600, color: "var(--accent, #2563eb)" }}>
+                          {item.ok ? "Update" : "Add"}
+                        </small>
+                        {canDelete && (
+                          <small
+                            style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }}
+                            onClick={(e) => handleDeleteSecret(item.keyName, e)}
+                          >
+                            {deletingKey === item.keyName ? "…" : "Delete"}
+                          </small>
+                        )}
+                      </span>
                     )}
                   </div>
                   <div style={{ fontSize: "0.75rem", fontFamily: "monospace", opacity: 0.78, marginTop: "2px" }}>
@@ -4106,8 +4382,11 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                   </div>
                   <div className="chips" style={{ marginTop: "6px" }}>
                     <span>{CATEGORY_LABELS[item.category] || "Secret"}</span>
-                    {(item.inStudio || item.inSupabaseEnv) && (
-                      <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e" }}>Supabase</span>
+                    {item.inStudio && (
+                      <span style={{ background: "rgba(124,58,237,0.13)", color: "#6d28d9" }}>Studio Vault</span>
+                    )}
+                    {item.inSupabaseEnv && (
+                      <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e" }}>Supabase Edge</span>
                     )}
                     {item.inGithub && (
                       <span style={{ background: "rgba(37,99,235,0.14)", color: "#1d4ed8" }}>GitHub</span>
@@ -4119,19 +4398,6 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
             );
           })}
         </div>
-
-        {!filteredCatalog.length && (
-          <div className="empty-state">
-            <h3>No matching secrets</h3>
-            <p>Change category or location filter above to view all configured secrets.</p>
-          </div>
-        )}
-
-        {status && status.approval_webhook === false && (
-          <button className="primary connect-button" onClick={configure}>
-            Connect Telegram approval
-          </button>
-        )}
       </section>
 
       {activeEditor && (
@@ -4143,9 +4409,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                   ? "Add Secret / API Key"
                   : `${activeEditor.isConfigured ? "Update" : "Add"} ${activeEditor.title}`}
               </h3>
-              <button type="button" className="toast-close" onClick={() => setActiveEditor(null)}>
-                ×
-              </button>
+              <button type="button" className="toast-close" onClick={() => setActiveEditor(null)}>×</button>
             </div>
 
             <form onSubmit={saveSingleSecret}>
@@ -4157,17 +4421,15 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                     required
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
-                    placeholder="e.g. GROQ_API_KEY or YOUTUBE_TOKEN_JSON"
+                    placeholder="e.g. SUPABASE_ACCESS_TOKEN or FAL_KEY"
                   />
                 </label>
               ) : (
-                <p className="muted">
-                  Secret key: <code>{activeEditor.keyName}</code>
-                </p>
+                <p className="muted">Secret key: <code>{activeEditor.keyName}</code></p>
               )}
 
               <label>
-                {activeEditor.isConfigured ? "New value (encrypted & never shown after saving)" : "Secret / API key value"}
+                Secret / API key value
                 <input
                   type="password"
                   autoFocus={!activeEditor.isCustom}
@@ -4180,21 +4442,26 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
               </label>
 
               <label className="check" style={{ marginTop: "10px" }}>
-                <input
-                  type="checkbox"
-                  checked={syncToGitHub}
-                  onChange={(e) => setSyncToGitHub(e.target.checked)}
-                />
-                <span>Sync to both Supabase Studio & GitHub Repository Secrets</span>
+                <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                <span>Sync to Studio Vault + Supabase Edge Secrets + GitHub Actions</span>
               </label>
 
-              <div className="button-row form-actions-row">
-                <button className="primary" disabled={savingSecret}>
-                  {savingSecret ? "Saving & syncing…" : "Save & sync secret"}
-                </button>
-                <button type="button" className="secondary" onClick={() => setActiveEditor(null)}>
-                  Cancel
-                </button>
+              <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
+                <div className="button-row">
+                  <button className="primary" disabled={savingSecret}>
+                    {savingSecret ? "Saving…" : "Save & sync"}
+                  </button>
+                  <button type="button" className="secondary" onClick={() => setActiveEditor(null)}>Cancel</button>
+                </div>
+                {!activeEditor.isCustom && activeEditor.isConfigured && (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={(e) => handleDeleteSecret(activeEditor.keyName, e)}
+                  >
+                    Delete everywhere
+                  </button>
+                )}
               </div>
             </form>
           </div>
