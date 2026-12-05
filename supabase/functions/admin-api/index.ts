@@ -395,12 +395,11 @@ async function deleteCloudinaryAsset(videoUrl?: string | null): Promise<boolean>
   const publicId = extractCloudinaryPublicId(String(videoUrl || ""));
   if (!publicId) return false;
 
-  const vault = await db.from("admin_settings").select("value").eq("key", "provider_keys").maybeSingle();
-  const keys = vault.data?.value && typeof vault.data.value === "object" ? vault.data.value : {};
-
-  const cloudName = Deno.env.get("CLOUDINARY_CLOUD_NAME") || keys.CLOUDINARY_CLOUD_NAME || "";
-  const apiKey = Deno.env.get("CLOUDINARY_API_KEY") || keys.CLOUDINARY_API_KEY || "";
-  const apiSecret = Deno.env.get("CLOUDINARY_API_SECRET") || keys.CLOUDINARY_API_SECRET || "";
+  const c = cloudinaryConfig();
+  const stored = await getStoredApiKeys();
+  const cloudName = c.cloud_name || stored.CLOUDINARY_CLOUD_NAME || "";
+  const apiKey = c.api_key || stored.CLOUDINARY_API_KEY || "";
+  const apiSecret = c.api_secret || stored.CLOUDINARY_API_SECRET || "";
   if (!cloudName || !apiKey || !apiSecret) return false;
 
   const timestamp = Math.floor(Date.now() / 1000);
@@ -593,8 +592,26 @@ Return ONLY valid JSON:
   "topic": "Crisp title/concept for this AI film (under 85 chars)",
   "guidance": "Complete 60-95 word cinematic 9:16 film direction prompt."
 }`
+      : storyBackground
+      ? `You are crafting a ${duration}-second vertical YouTube Short / Reel plan in ${language} strictly matching the genre and mood of this user input (IGNORE city/country limits; keep non-news 100% creative):
+"""
+${storyBackground}
+"""
+Optional title hint: ${manualSeed || "Create an enchanting title directly from the input above"}
+Return ONLY valid JSON:
+{
+  "topic": "Catchy, specific title/concept matching the exact genre of the input (under 90 chars)",
+  "guidance": "Actual creative script/verses or 3-part visual & voice direction (under 420 chars)."
+}`
+      : forcedHeadline
+      ? `You are crafting a ${duration}-second vertical video plan in ${language} for: "${forcedHeadline}" (${scopeText}).
+Return ONLY valid JSON:
+{
+  "topic": "${forcedHeadline.replace(/"/g, "'")}",
+  "guidance": "Energetic 2-second hook, 3 visual beats with verified facts, and crisp takeaway (under 380 chars)."
+}`
       : `You are helping a Shorts creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
-Topic hint: ${manualSeed || storyBackground || "Pick the most compelling story from the live headlines below"}
+Topic hint: ${manualSeed || "Pick the most compelling story from the live headlines below"}
 Live headlines:
 ${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current stories in " + scopeText}
 Return ONLY valid JSON:
@@ -621,10 +638,12 @@ Return ONLY valid JSON:
         const cKey = getKey(String(customCfg?.secret_key || "").toUpperCase());
         const cUrl = String(customCfg?.api_url || "").trim();
         const cModel = String(body.llm_model || s.custom_ai_models?.[p] || customCfg?.default_model || "default");
+        const authHeader = String(customCfg?.auth_header || "Authorization").trim();
+        const authPrefix = customCfg?.auth_prefix ?? "Bearer ";
         if (cKey && cUrl) {
           const r = await fetch(cUrl, {
             method: "POST",
-            headers: { Authorization: `Bearer ${cKey}`, "Content-Type": "application/json" },
+            headers: { [authHeader]: `${authPrefix}${cKey}`, "Content-Type": "application/json" },
             body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
           });
           if (!r.ok) throw new Error(`${p} HTTP ${r.status}`);
@@ -655,36 +674,58 @@ Return ONLY valid JSON:
           break;
         }
       } else if (p === "gemini" && getKey("GEMINI_API_KEY")) {
-        const model = String(body.llm_model && provider === "gemini" ? body.llm_model : s.gemini_model || "gemini-3.5-flash-lite");
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-          method: "POST",
-          headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
-          }),
-        });
-        if (!r.ok) throw new Error(`Gemini (${model}) HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
-        if (rawText) {
-          usedProvider = "Gemini";
-          break;
+        const primaryModel = String(body.llm_model && provider === "gemini" ? body.llm_model : s.gemini_model || "gemini-3.5-flash-lite");
+        const geminiModels = [primaryModel, String(s.gemini_fallback_model || "gemini-3.5-flash-lite")].filter(
+          (v, idx, arr) => v && arr.indexOf(v) === idx
+        );
+        for (const model of geminiModels) {
+          try {
+            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+              method: "POST",
+              headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
+              }),
+            });
+            if (!r.ok) throw new Error(`Gemini (${model}) HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
+            if (rawText) {
+              usedProvider = "Gemini";
+              break;
+            }
+          } catch (ge) {
+            const gErr = safeError(ge);
+            lastErr = gErr;
+            fallbackErrors.push(gErr);
+          }
         }
+        if (rawText) break;
       } else if (p === "openrouter" && getKey("OPENROUTER_API_KEY")) {
-        const model = String(body.llm_model && provider === "openrouter" ? body.llm_model : s.openrouter_model || "openrouter/free");
-        const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
-        });
-        if (!r.ok) throw new Error(`OpenRouter (${model}) HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
-        if (rawText) {
-          usedProvider = "OpenRouter";
-          break;
+        const primaryModel = String(body.llm_model && provider === "openrouter" ? body.llm_model : s.openrouter_model || "openrouter/free");
+        const openrouterModels = [primaryModel, "openrouter/free"].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+        for (const model of openrouterModels) {
+          try {
+            const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
+            });
+            if (!r.ok) throw new Error(`OpenRouter (${model}) HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+            if (rawText) {
+              usedProvider = "OpenRouter";
+              break;
+            }
+          } catch (oe) {
+            const oErr = safeError(oe);
+            lastErr = oErr;
+            fallbackErrors.push(oErr);
+          }
         }
+        if (rawText) break;
       } else if (p === "openai" && getKey("OPENAI_API_KEY")) {
         const model = String(body.llm_model && provider === "openai" ? body.llm_model : s.openai_model || "gpt-4o-mini");
         const r = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -957,8 +998,8 @@ async function listUsers() {
 
   let defaultTimeout = 15;
   try {
-    const settings = await getSettings();
-    defaultTimeout = Number(settings.default_session_timeout_minutes || 15);
+    const cfg = await getSessionTimeouts();
+    defaultTimeout = cfg.default_minutes;
   } catch {
     defaultTimeout = 15;
   }
@@ -1438,14 +1479,45 @@ async function analytics(body: any) {
   const nowMs = Date.now();
   const range = String(body.range || "24h");
   let sinceMs = nowMs - Math.min(365, Math.max(1, Number(body.days || 1))) * 86400000;
-  const untilMs = nowMs;
+  let untilMs = nowMs;
 
   if (range === "1h") sinceMs = nowMs - 3600_000;
   else if (range === "2h") sinceMs = nowMs - 2 * 3600_000;
   else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
   else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
-  else if (range === "7d") sinceMs = nowMs - 7 * 86400_000;
+  else if (range === "2d") sinceMs = nowMs - 2 * 86400_000;
+  else if (range === "7d" || range === "week") sinceMs = nowMs - 7 * 86400_000;
   else if (range === "month") sinceMs = nowMs - 30 * 86400_000;
+  else if (range === "custom" && body.start_at) {
+    const parsedStart = new Date(String(body.start_at)).getTime();
+    const parsedEnd = body.end_at ? new Date(String(body.end_at)).getTime() : nowMs;
+    if (Number.isFinite(parsedStart)) sinceMs = parsedStart;
+    if (Number.isFinite(parsedEnd) && parsedEnd > sinceMs) untilMs = parsedEnd;
+  }
+
+  const spanHours = (untilMs - sinceMs) / 3600_000;
+  const fineGrain = spanHours <= 48;
+
+  const fmtSlot = (iso: string) => {
+    const d = new Date(iso);
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      })
+        .formatToParts(d)
+        .map((p) => [p.type, p.value])
+    );
+    if (spanHours <= 6) return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+    if (fineGrain) return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
 
   const sinceIso = new Date(sinceMs).toISOString();
   const untilIso = new Date(untilMs).toISOString();
@@ -1463,9 +1535,17 @@ async function analytics(body: any) {
   const summaries = new Map<string, number>();
   const usageDaily: any[] = [];
   for (const row of usage) {
-    const day = String(row.created_at).slice(0, 10);
+    const slot = fmtSlot(row.created_at);
     const series = `${row.provider} · ${String(row.metric || "").replaceAll("_", " ")}`;
-    usageDaily.push({ day, exact_at: row.created_at, series, total: Number(row.amount) });
+    usageDaily.push({
+      day: slot,
+      exact_at: row.created_at,
+      details: row.details || "",
+      series,
+      total: Number(row.amount),
+      provider: row.provider,
+      metric: row.metric,
+    });
     const key = `${row.provider}|${row.metric}`;
     summaries.set(key, (summaries.get(key) || 0) + Number(row.amount));
   }
@@ -1477,24 +1557,48 @@ async function analytics(body: any) {
     .lte("created_at", untilIso)
     .order("created_at");
 
-  const jobDaily = jobs.map((row: any) => ({
-    day: String(row.created_at).slice(0, 10),
-    exact_at: row.created_at,
-    series: String(row.status || "updated").replaceAll("_", " "),
-    total: 1,
-  }));
+  const reasons = new Map<string, number>();
+  const failureDaily: any[] = [];
+  const jobDaily: any[] = [];
+  const statusTotals = new Map<string, number>();
+  for (const row of jobs) {
+    const slot = fmtSlot(String(row.created_at));
+    const status = String(row.status);
+    jobDaily.push({
+      day: slot,
+      exact_at: row.created_at,
+      title: row.title,
+      series: status.replaceAll("_", " "),
+      total: 1,
+    });
+    statusTotals.set(status, (statusTotals.get(status) || 0) + 1);
+    if (["failed", "upload_failed", "expired"].includes(status)) {
+      const reason =
+        status === "expired"
+          ? "Approval expired"
+          : String(row.error || status.replaceAll("_", " "))
+              .replace(/https?:\/\/\S+/g, "[service]")
+              .slice(0, 80);
+      reasons.set(reason, (reasons.get(reason) || 0) + 1);
+      failureDaily.push({ day: slot, exact_at: row.created_at, series: reason, total: 1 });
+    }
+  }
 
   return {
+    granularity: spanHours <= 6 ? "second" : fineGrain ? "minute" : "day",
     usage_daily: usageDaily,
+    events_log: usage.slice(-200).reverse(),
     job_daily: jobDaily,
-    failure_daily: [],
+    failure_daily: failureDaily,
     summary: [...summaries]
       .map(([key, total]) => {
         const [provider, metric] = key.split("|");
         return { provider, metric, total };
       })
       .sort((a, b) => b.total - a.total),
-    failures: [],
+    failures: [...reasons].map(([reason, total]) => ({ reason, total })).sort((a, b) => b.total - a.total),
+    recent_failures: jobs.filter((j: any) => ["failed", "upload_failed", "expired"].includes(j.status)).slice(-10).reverse(),
+    status_totals: [...statusTotals].map(([status, total]) => ({ status, total })),
     providers: [...new Set(usage.map((r: any) => r.provider))].sort(),
     metrics: [...new Set(usage.map((r: any) => r.metric))].sort(),
   };
@@ -1503,7 +1607,7 @@ async function analytics(body: any) {
 async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const saved = await getSettings();
 
-  const modelUpdates: Record<string, string> = {};
+  const modelUpdates: Record<string, any> = {};
   if (inputs.llm_provider && inputs.llm_model) {
     if (String(inputs.llm_provider).startsWith("custom:")) {
       modelUpdates.custom_ai_models = {
@@ -2654,6 +2758,23 @@ Deno.serve(async (req) => {
       const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
       if (!name || !voiceId) return json({ error: "Voice name and ElevenLabs voice ID are required." }, 400);
       const { error } = await db.from("voice_profiles").insert({ name, language, voice_id: voiceId, created_at: new Date().toISOString() });
+      if (error) throw error;
+      return json({ ok: true });
+    }
+    if (action === "update_voice") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      const id = Number(body.id);
+      const name = String(body.name || "").trim().slice(0, 60);
+      const voiceId = String(body.voice_id || "").trim().slice(0, 100);
+      const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
+      const { error } = await db.from("voice_profiles").update({ name, language, voice_id: voiceId }).eq("id", id);
+      if (error) throw error;
+      return json({ ok: true });
+    }
+    if (action === "delete_voice") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      const id = Number(body.id);
+      const { error } = await db.from("voice_profiles").delete().eq("id", id);
       if (error) throw error;
       return json({ ok: true });
     }
