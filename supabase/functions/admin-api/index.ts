@@ -387,10 +387,36 @@ async function handleCronTick() {
     {
       topic_mode: useManualTopic ? "manual" : "auto",
       manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
+      audio_language: sched.audio_language || s.audio_language || "English",
+      subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
+      voice_id: sched.voice_id ?? s.voice_id ?? "",
+      duration: sched.duration || s.duration || 45,
+      privacy: sched.privacy || s.privacy || "private",
+      llm_provider: sched.llm_provider || s.llm_provider || "groq",
+      llm_model: sched.llm_model || "",
+      visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
+      ai_savings_percent: sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
       allow_another_today: true,
     },
     "Scheduled daily run"
   );
+
+  const prevHistory = await getScheduleHistory();
+  const runEntry = {
+    id: crypto.randomUUID(),
+    kind: "run",
+    status: "dispatched",
+    created_at: now.toISOString(),
+    username: "scheduler",
+    enabled: true,
+    time: String(sched.time || "09:00"),
+    days: allowedDays,
+    cron: sched.cron || "",
+    github_synced: true,
+    note: `Triggered scheduled video (${sched.audio_language || s.audio_language || "English"} audio · ${sched.subtitle_language || s.subtitle_language || "Hindi"} subtitles)`,
+  };
+  await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([runEntry, ...prevHistory].slice(0, 80)) });
+
   return { ok: true, triggered: true, slot: slotLockKey, result: res };
 }
 
@@ -1165,32 +1191,101 @@ async function overview() {
     },
   };
 }
-
 async function analytics(body: any) {
-  const days = Math.min(365, Math.max(1, Number(body.days || 30)));
-  const since = new Date(Date.now() - days * 86400000).toISOString();
-  let query = db.from("usage_events").select("provider,metric,amount,created_at,details").gte("created_at", since).order("created_at");
+  const nowMs = Date.now();
+  const range = String(body.range || "");
+  let sinceMs = nowMs - Math.min(365, Math.max(1, Number(body.days || 30))) * 86400000;
+  let untilMs = nowMs;
+
+  if (range === "1h") sinceMs = nowMs - 3600_000;
+  else if (range === "6h") sinceMs = nowMs - 6 * 3600_000;
+  else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
+  else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
+  else if (range === "7d") sinceMs = nowMs - 7 * 86400000;
+  else if (range === "30d") sinceMs = nowMs - 30 * 86400000;
+  else if (range === "custom" && body.start_at) {
+    const parsedStart = new Date(String(body.start_at)).getTime();
+    const parsedEnd = body.end_at ? new Date(String(body.end_at)).getTime() : nowMs;
+    if (Number.isFinite(parsedStart)) sinceMs = parsedStart;
+    if (Number.isFinite(parsedEnd) && parsedEnd > sinceMs) untilMs = parsedEnd;
+  }
+
+  const spanHours = (untilMs - sinceMs) / 3600_000;
+  const fineGrain = spanHours <= 48;
+
+  const fmtSlot = (iso: string) => {
+    const d = new Date(iso);
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      })
+        .formatToParts(d)
+        .map((p) => [p.type, p.value])
+    );
+    if (spanHours <= 6) return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+    if (fineGrain) return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
+
+  const sinceIso = new Date(sinceMs).toISOString();
+  const untilIso = new Date(untilMs).toISOString();
+
+  let query = db
+    .from("usage_events")
+    .select("provider,metric,amount,created_at,details")
+    .gte("created_at", sinceIso)
+    .lte("created_at", untilIso)
+    .order("created_at");
   if (body.provider && body.provider !== "all") query = query.eq("provider", body.provider);
   if (body.metric && body.metric !== "all") query = query.eq("metric", body.metric);
   const { data: usage = [] } = await query;
+
   const summaries = new Map<string, number>();
   const usageDaily: any[] = [];
   for (const row of usage) {
-    const day = row.created_at.slice(0, 10);
+    const slot = fmtSlot(row.created_at);
     const series = `${row.provider} · ${row.metric.replaceAll("_", " ")}`;
-    usageDaily.push({ day, series, total: Number(row.amount), provider: row.provider, metric: row.metric });
+    usageDaily.push({
+      day: slot,
+      exact_at: row.created_at,
+      details: row.details || "",
+      series,
+      total: Number(row.amount),
+      provider: row.provider,
+      metric: row.metric,
+    });
     const key = `${row.provider}|${row.metric}`;
     summaries.set(key, (summaries.get(key) || 0) + Number(row.amount));
   }
-  const { data: jobs = [] } = await db.from("jobs").select("id,title,status,error,created_at").gte("created_at", since).order("created_at");
+
+  const { data: jobs = [] } = await db
+    .from("jobs")
+    .select("id,title,status,error,created_at")
+    .gte("created_at", sinceIso)
+    .lte("created_at", untilIso)
+    .order("created_at");
+
   const reasons = new Map<string, number>();
   const failureDaily: any[] = [];
   const jobDaily: any[] = [];
   const statusTotals = new Map<string, number>();
   for (const row of jobs) {
-    const day = String(row.created_at).slice(0, 10);
+    const slot = fmtSlot(String(row.created_at));
     const status = String(row.status);
-    jobDaily.push({ day, series: status.replaceAll("_", " "), total: 1 });
+    jobDaily.push({
+      day: slot,
+      exact_at: row.created_at,
+      title: row.title,
+      series: status.replaceAll("_", " "),
+      total: 1,
+    });
     statusTotals.set(status, (statusTotals.get(status) || 0) + 1);
     if (["failed", "upload_failed", "expired"].includes(status)) {
       const reason =
@@ -1200,11 +1295,14 @@ async function analytics(body: any) {
               .replace(/https?:\/\/\S+/g, "[service]")
               .slice(0, 80);
       reasons.set(reason, (reasons.get(reason) || 0) + 1);
-      failureDaily.push({ day, series: reason, total: 1 });
+      failureDaily.push({ day: slot, exact_at: row.created_at, series: reason, total: 1 });
     }
   }
+
   return {
+    granularity: spanHours <= 6 ? "second" : fineGrain ? "minute" : "day",
     usage_daily: usageDaily,
+    events_log: usage.slice(-200).reverse(),
     job_daily: jobDaily,
     failure_daily: failureDaily,
     summary: [...summaries]
@@ -1238,7 +1336,11 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     if (f && String(inputs.llm_model).trim()) modelUpdates[f] = String(inputs.llm_model).trim();
   }
   if (Object.keys(modelUpdates).length > 0) {
-    await db.from("app_settings").upsert({ id: "default", settings: { ...saved, ...modelUpdates }, updated_at: new Date().toISOString() });
+    await db.from("app_settings").upsert({
+      id: "default",
+      settings: { ...saved, ...modelUpdates },
+      updated_at: new Date().toISOString(),
+    });
   }
 
   inputs = { ...saved, ...inputs };
@@ -1301,6 +1403,20 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   });
 
   const now = new Date().toISOString();
+
+  // Save scheduled dispatch timestamp so Video History labels scheduled jobs accurately[span_2](start_span)[span_2](end_span)
+  if (/scheduled/i.test(triggerLabel)) {
+    const prevSchedRuns = await db.from("state").select("value").eq("key", "scheduled_dispatch_times").maybeSingle();
+    let times: string[] = [];
+    try {
+      times = JSON.parse(prevSchedRuns.data?.value || "[]");
+    } catch {}
+    await db.from("state").upsert({
+      key: "scheduled_dispatch_times",
+      value: JSON.stringify([now, ...times].slice(0, 100)),
+    });
+  }
+
   await db.from("state").upsert([
     { key: "generation_status", value: "queued" },
     { key: "generation_stage", value: `${triggerLabel} (${topicSummary} · ${chosenDuration}s) — GitHub runner starting` },
@@ -1312,6 +1428,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   ]);
   return { ok: true, message: `${triggerLabel} (${chosenDuration}s) queued in GitHub Actions.` };
 }
+
 
 async function retryUpload(jobId: string) {
   const { data: job } = await db.from("jobs").select("id,title,status").eq("id", jobId).maybeSingle();
@@ -1513,24 +1630,21 @@ async function deleteScheduleHistory(body: any, session: any) {
   await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify(filtered) });
   return { ok: true, message: "Schedule history record deleted." };
 }
-
 async function saveSchedule(body: any, session: any) {
   const enabled = Boolean(body.enabled);
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || "")) ? String(body.time) : "09:00";
-  const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6]).map(Number).filter((v: number) => v >= 0 && v <= 6);
+  const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6])
+    .map(Number)
+    .filter((v: number) => v >= 0 && v <= 6);
   if (enabled && !localDays.length) throw new Error("Choose at least one day.");
 
   const effectiveDays = [...new Set(localDays.length ? localDays : [0, 1, 2, 3, 4, 5, 6])].sort();
-  const [hour, minute] = time.split(":").map(Number);
-  const utcMinutes = hour * 60 + minute - 330;
-  const dayShift = utcMinutes < 0 ? -1 : 0;
-  const normalized = (utcMinutes + 1440) % 1440;
-  const shiftedDays = [...new Set(effectiveDays.map((d: number) => (d + dayShift + 7) % 7))].sort();
-  const utcDayExpr = shiftedDays.length === 7 ? "*" : shiftedDays.join(",");
-  const cron = enabled ? `${normalized % 60} ${Math.floor(normalized / 60)} * * ${utcDayExpr}` : "0 0 31 2 *";
+
+  // Keep GitHub workflow YAML cron inert so ONLY Supabase pg_cron fires with full Studio customization
+  const cron = "0 0 31 2 *";
 
   let githubSynced = false;
-  let syncNote = enabled ? `Active (${time} IST · Supabase + GitHub)` : "Schedule disabled";
+  let syncNote = enabled ? `Active (${time} IST · Supabase Scheduler)` : "Schedule disabled";
 
   try {
     const path = "/contents/.github/workflows/generate-video.yml";
@@ -1556,7 +1670,7 @@ async function saveSchedule(body: any, session: any) {
       } else {
         githubSynced = true;
       }
-      if (githubSynced) syncNote = enabled ? `Synced (${time} IST / ${cron} UTC)` : "Disabled";
+      if (githubSynced) syncNote = enabled ? `Active (${time} IST · Supabase Scheduler)` : "Disabled";
     }
   } catch {}
 
@@ -1565,17 +1679,31 @@ async function saveSchedule(body: any, session: any) {
 
   const nextProvider = ["gemini", "anthropic", "groq", "openrouter", "openai"].includes(body.llm_provider)
     ? body.llm_provider
-    : (existingSettings.llm_provider || "groq");
+    : existingSettings.llm_provider || "groq";
 
   const rawSavings = Number(body.ai_savings_percent ?? existingSettings.ai_savings_percent ?? 0);
   const nextSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
 
   const nextVisualMode = ["multi_source", "cards_only"].includes(body.visual_mode)
     ? body.visual_mode
-    : (existingSettings.visual_mode || "multi_source");
+    : existingSettings.visual_mode || "multi_source";
 
   const nextTopicMode = body.topic_mode === "manual" ? "manual" : "auto";
   const nextManualTopic = nextTopicMode === "manual" ? String(body.manual_topic || "").trim().slice(0, 160) : "";
+
+  const nextAudioLanguage = ["English", "Hindi"].includes(body.audio_language)
+    ? body.audio_language
+    : existingSettings.audio_language || "English";
+
+  const nextSubtitleLanguage = ["English", "Hindi"].includes(body.subtitle_language)
+    ? body.subtitle_language
+    : existingSettings.subtitle_language || "Hindi";
+
+  const nextVoiceId = String(body.voice_id ?? existingSettings.voice_id ?? "");
+  const nextDuration = normalizeDuration(body.duration ?? existingSettings.duration, 45);
+  const nextPrivacy = ["private", "unlisted", "public"].includes(body.privacy)
+    ? body.privacy
+    : existingSettings.privacy || "private";
 
   const modelFieldMap: Record<string, string> = {
     gemini: "gemini_model",
@@ -1597,6 +1725,11 @@ async function saveSchedule(body: any, session: any) {
     sync_note: syncNote,
     topic_mode: nextTopicMode,
     manual_topic: nextManualTopic,
+    audio_language: nextAudioLanguage,
+    subtitle_language: nextSubtitleLanguage,
+    voice_id: nextVoiceId,
+    duration: nextDuration,
+    privacy: nextPrivacy,
     llm_provider: nextProvider,
     llm_model: nextModel,
     ai_savings_percent: nextSavings,
@@ -1606,6 +1739,11 @@ async function saveSchedule(body: any, session: any) {
 
   const settings = {
     ...existingSettings,
+    audio_language: nextAudioLanguage,
+    subtitle_language: nextSubtitleLanguage,
+    voice_id: nextVoiceId,
+    duration: nextDuration,
+    privacy: nextPrivacy,
     llm_provider: nextProvider,
     ...(nextModel ? { [activeModelField]: nextModel } : {}),
     ai_savings_percent: nextSavings,
@@ -1617,19 +1755,32 @@ async function saveSchedule(body: any, session: any) {
 
   await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
 
-  const prevHistory = await getScheduleHistory();
+  // Mark older config entries as "superseded" so past schedules do not appear active[span_0](start_span)[span_0](end_span)
+  const rawPrevHistory = await getScheduleHistory();
+  const prevHistory = rawPrevHistory.map((item: any) =>
+    item.kind === "run" ? item : { ...item, status: item.status === "disabled" ? "disabled" : "superseded" }
+  );
+
   const entry = {
     id: crypto.randomUUID(),
+    kind: "config",
+    status: enabled ? "active" : "disabled",
     created_at: new Date().toISOString(),
     username: session.user?.username || "superadmin",
     enabled,
     time,
     days: effectiveDays,
+    audio_language: nextAudioLanguage,
+    subtitle_language: nextSubtitleLanguage,
+    duration: nextDuration,
+    privacy: nextPrivacy,
     cron,
     github_synced: githubSynced,
-    note: syncNote,
+    note: enabled
+      ? `Active (${time} IST · ${nextAudioLanguage} audio / ${nextSubtitleLanguage} subs · ${nextDuration}s)`
+      : "Schedule paused",
   };
-  await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([entry, ...prevHistory].slice(0, 60)) });
+  await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([entry, ...prevHistory].slice(0, 80)) });
 
   return {
     ok: true,
@@ -1788,22 +1939,33 @@ Deno.serve(async (req) => {
       return json(await saveSchedule(body, session));
     }
     if (action === "delete_schedule_history") return json(await deleteScheduleHistory(body, session));
-    if (action === "run_schedule_now") {
+       if (action === "run_schedule_now") {
       requireSuperadmin(session);
       const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
-      const sched = setting?.settings?.schedule || {};
+      const s = setting?.settings || {};
+      const sched = s.schedule || {};
       const useManualTopic = sched?.topic_mode === "manual" && String(sched?.manual_topic || "").trim().length > 0;
       return json(
         await dispatch(
           {
             topic_mode: useManualTopic ? "manual" : "auto",
             manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
+            audio_language: sched.audio_language || s.audio_language || "English",
+            subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
+            voice_id: sched.voice_id ?? s.voice_id ?? "",
+            duration: sched.duration || s.duration || 45,
+            privacy: sched.privacy || s.privacy || "private",
+            llm_provider: sched.llm_provider || s.llm_provider || "groq",
+            llm_model: sched.llm_model || "",
+            visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
+            ai_savings_percent: sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
             allow_another_today: true,
           },
           "Scheduled daily run"
         )
       );
     }
+
     if (action === "cancel_queue") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await cancelActiveQueue(session, req, body.device || {}));
@@ -1817,13 +1979,51 @@ Deno.serve(async (req) => {
       return json(await completeManualUpload(body));
     }
     if (action === "overview") return json(await overview());
-    if (action === "history") {
-      const [{ data = [] }, scheduleHistory] = await Promise.all([
+       if (action === "history") {
+      const [{ data = [] }, scheduleHistory, schedTimesRow] = await Promise.all([
         db.from("jobs").select("*").order("created_at", { ascending: false }).limit(150),
         getScheduleHistory(),
+        db.from("state").select("value").eq("key", "scheduled_dispatch_times").maybeSingle(),
       ]);
-      return json({ jobs: data, schedule_history: scheduleHistory });
+
+      let schedTimes: number[] = [];
+      try {
+        schedTimes = JSON.parse(schedTimesRow?.data?.value || "[]").map((t: string) => new Date(t).getTime());
+      } catch {}
+
+      const enrichedJobs = data.map((j: any) => {
+        const jt = new Date(j.created_at).getTime();
+        const matchedSched = schedTimes.some((st) => jt >= st - 60_000 && jt <= st + 20 * 60_000);
+        return {
+          ...j,
+          trigger_source:
+            j.trigger_source || (matchedSched ? "scheduled" : j.id?.startsWith("yt-") ? "youtube_sync" : "manual"),
+        };
+      });
+
+      const enrichedScheduleHistory = scheduleHistory.map((item: any, idx: number) => {
+        if (item.kind === "run") {
+          const rt = new Date(item.created_at).getTime();
+          const linkedJob = enrichedJobs.find((j: any) => {
+            const jt = new Date(j.created_at).getTime();
+            return jt >= rt - 60_000 && jt <= rt + 25 * 60_000;
+          });
+          return {
+            ...item,
+            status: linkedJob ? linkedJob.status : item.status || "dispatched",
+            job_id: linkedJob?.id || null,
+            job_title: linkedJob?.title || null,
+          };
+        }
+        return {
+          ...item,
+          status: item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled"),
+        };
+      });
+
+      return json({ jobs: enrichedJobs, schedule_history: enrichedScheduleHistory });
     }
+
     if (action === "analytics") return json(await analytics(body));
 
     if (action === "voices") {
