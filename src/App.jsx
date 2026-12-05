@@ -5392,14 +5392,13 @@ export function App() {
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
-  const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
-  const toastTimer = useRef(null);
   const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 15));
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
   const [remainingSec, setRemainingSec] = useState(cachedTimeoutMins * 60);
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
   const toastTimer = useRef(null);
   const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
+ 
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
     setPage(nextPage);
@@ -5439,6 +5438,7 @@ export function App() {
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
     const mins = Math.max(5, Number(timeoutMins || 15));
+    localStorage.setItem("admin_timeout_minutes", String(mins));
     setSessionTimeoutMinutes(mins);
     deadlineRef.current = Date.now() + mins * 60 * 1000;
     setRemainingSec(mins * 60);
@@ -5514,8 +5514,11 @@ export function App() {
           localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
         }
         if (byAction.me?.session_timeout_minutes) {
-          setSessionTimeoutMinutes(Math.max(5, Number(byAction.me.session_timeout_minutes)));
-        }
+         const mins = Math.max(5, Number(byAction.me.session_timeout_minutes));
+          localStorage.setItem("admin_timeout_minutes", String(mins));
+            setSessionTimeoutMinutes(mins);
+                      }
+
 
         setStore((x) => ({
           ...x,
