@@ -2804,7 +2804,7 @@ function Analytics({ data, reload, session, notify }) {
   }, [subTab, ytData, ytLoading, loadYoutubeStats]);
 
   const applyFilters = () => {
-    const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+    const daysMap = { "1d": 1, "2d": 2, "7d": 7, week: 7, month: 30 };
     reload({
       range,
       days: daysMap[range] || 1,
@@ -3033,17 +3033,19 @@ function Analytics({ data, reload, session, notify }) {
               <label>
                 Time window
                 <select value={range} onChange={(e) => setRange(e.target.value)}>
-                  <option value="1h">Last 1 hour (per-second)</option>
-                  <option value="6h">Last 6 hours (per-second)</option>
-                  <option value="12h">Last 12 hours (per-minute)</option>
-                  <option value="24h">1 day / 24 hours (per-minute)</option>
-                  <option value="7d">7 days</option>
-                  <option value="30d">30 days</option>
-                  <option value="90d">90 days</option>
-                  <option value="365d">1 year</option>
+                  <option value="1h">Last 1 hour</option>
+                  <option value="2h">Last 2 hours</option>
+                  <option value="12h">Last 12 hours</option>
+                  <option value="24h">Last 24 hours</option>
+                  <option value="1d">1 day (24h)</option>
+                  <option value="2d">2 days (48h)</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="week">Week (7 days)</option>
+                  <option value="month">Month (30 days)</option>
                   <option value="custom">Custom date & time</option>
                 </select>
               </label>
+
               {range === "custom" && (
                 <>
                   <label>
@@ -5007,19 +5009,29 @@ export function App() {
     toastTimer.current = setTimeout(() => setToast(null), 5500);
   }, []);
 
-  const savePrefs = (nextPrefs) => {
-    setPrefs(nextPrefs);
-    localStorage.setItem("studio_prefs", JSON.stringify(nextPrefs));
+    const savePrefs = (nextPrefs) => {
+    const cleanPrefs = {
+      timezone: nextPrefs?.timezone || "Asia/Kolkata",
+      landingPage: validPages.has(nextPrefs?.landingPage) ? nextPrefs.landingPage : "Overview",
+    };
+    setPrefs(cleanPrefs);
+    setPage(cleanPrefs.landingPage);
+    localStorage.setItem("studio_prefs", JSON.stringify(cleanPrefs));
+    localStorage.setItem("admin_active_page", cleanPrefs.landingPage);
     notify("Preferences saved.");
   };
 
   const login = (token, user, timeoutMins = 15) => {
+    const latestPrefs = readPrefs();
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
     const mins = Math.max(5, Number(timeoutMins || 15));
     setSessionTimeoutMinutes(mins);
     deadlineRef.current = Date.now() + mins * 60 * 1000;
     setRemainingSec(mins * 60);
+    setPrefs(latestPrefs);
+    setPage(latestPrefs.landingPage);
+    localStorage.setItem("admin_active_page", latestPrefs.landingPage);
     setReady(false);
     setSession(token);
     setStore((x) => ({ ...x, user }));
@@ -5029,12 +5041,15 @@ export function App() {
     try {
       if (session && !PREVIEW) await callApi("logout", {}, session);
     } catch {}
+    const savedPrefs = readPrefs();
     localStorage.removeItem("admin_session");
     localStorage.removeItem("admin_user");
     setSession("");
     setReady(false);
+    setPage(savedPrefs.landingPage);
     setStore(PREVIEW ? demo : { ...emptyStore, user: null });
   }, [session]);
+
 
   const loadSecretsLive = useCallback(async () => {
     if (!session) return;
