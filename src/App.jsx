@@ -1891,16 +1891,20 @@ function ManualUpload({ session, onDone, notify }) {
       for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
         body.append(key, String(signed[key]));
       }
-      const upload = await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
-        xhr.upload.onprogress = (event) =>
-          event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
-        xhr.onload = () =>
-          const res = JSON.parse(xhr.responseText || "{}");
-          if (xhr.status < 300) resolve(res);
-          else reject(new Error(res?.error?.message || `Cloudinary upload failed (${xhr.status}).`));};
-      });
+  const upload = await new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
+  xhr.upload.onprogress = (event) =>
+    event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+  xhr.onload = () => {
+    const res = JSON.parse(xhr.responseText || "{}");
+    if (xhr.status < 300) resolve(res);
+    else reject(new Error(res?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
+  };
+  xhr.onerror = () => reject(new Error("Cloudinary video upload failed."));
+  xhr.send(body);
+});
+
       await callApi(
         "manual_upload_complete",
         {
