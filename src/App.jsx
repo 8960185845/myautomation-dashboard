@@ -1897,9 +1897,9 @@ function ManualUpload({ session, onDone, notify }) {
         xhr.upload.onprogress = (event) =>
           event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
         xhr.onload = () =>
-          xhr.status < 300 ? resolve(JSON.parse(xhr.responseText)) : reject(new Error("Cloudinary video upload failed."));
-        xhr.onerror = () => reject(new Error("Cloudinary video upload failed."));
-        xhr.send(body);
+          const res = JSON.parse(xhr.responseText || "{}");
+          if (xhr.status < 300) resolve(res);
+          else reject(new Error(res?.error?.message || `Cloudinary upload failed (${xhr.status}).`));};
       });
       await callApi(
         "manual_upload_complete",
