@@ -4818,7 +4818,12 @@ function SecurityAuditPage({ session, notify }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState({ user: "all", event: "all", result: "all" });
+  const [filters, setFilters] = useState({
+    category: "all",
+    user: "all",
+    event: "all",
+    result: "all",
+  });
 
   useEffect(() => {
     (async () => {
@@ -4834,15 +4839,27 @@ function SecurityAuditPage({ session, notify }) {
     })();
   }, [session, notify]);
 
-  const eventTypes = [...new Set(events.map((x) => x.event_type))];
+  const categories = [...new Set(events.map((x) => x.category).filter(Boolean))];
+  const eventTypes = [...new Set(events.map((x) => x.event_type).filter(Boolean))];
   const eventUsers = [...new Set(events.map((x) => x.username).filter(Boolean))];
+
   const visible = events.filter(
     (x) =>
+      (filters.category === "all" || x.category === filters.category) &&
       (filters.user === "all" || x.username === filters.user) &&
       (filters.event === "all" || x.event_type === filters.event) &&
       (filters.result === "all" || String(x.success) === filters.result) &&
-      `${x.username || ""} ${x.event_type || ""} ${x.ip_address || ""} ${x.details || ""}`.toLowerCase().includes(search.toLowerCase())
+      `${x.category || ""} ${x.username || ""} ${x.event_type || ""} ${x.ip_display || ""} ${x.device_summary || ""} ${x.details || ""}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
   );
+
+  const catLabel = {
+    security: "Auth & Security",
+    studio_job: "Studio Job",
+    studio_usage: "AI / API Usage",
+    schedule: "Schedule",
+  };
 
   return (
     <section className="panel lm-users-panel">
@@ -4850,32 +4867,51 @@ function SecurityAuditPage({ session, notify }) {
         <div className="lm-filter-group">
           <div className="lm-search-box">
             <span>🔍</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search IP, user, or event…" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" />
           </div>
           <div className="lm-pill-select">
-            <span>User:</span>
+            <span>Log Type:</span>
+            <select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
+              <option value="all">All logs</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {catLabel[c] || c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="lm-pill-select">
+            <span>Actor / Provider:</span>
             <select value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
               <option value="all">All</option>
-              {eventUsers.map((x) => <option key={x}>{x}</option>)}
+              {eventUsers.map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
             </select>
           </div>
           <div className="lm-pill-select">
             <span>Event:</span>
             <select value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
               <option value="all">All</option>
-              {eventTypes.map((x) => <option key={x} value={x}>{x.replaceAll("_", " ")}</option>)}
+              {eventTypes.map((x) => (
+                <option key={x} value={x}>
+                  {String(x).replaceAll("_", " ")}
+                </option>
+              ))}
             </select>
           </div>
           <div className="lm-pill-select">
-            <span>Result:</span>
+            <span>Status:</span>
             <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
               <option value="all">All</option>
-              <option value="true">Success</option>
-              <option value="false">Blocked</option>
+              <option value="true">OK / Success</option>
+              <option value="false">Failed / Blocked</option>
             </select>
           </div>
         </div>
-        <span className="muted">{loading ? "Loading…" : `${visible.length} events`}</span>
+        <span className="muted">{loading ? "Loading…" : `${visible.length} entries`}</span>
       </div>
 
       <div className="table-scroll">
@@ -4883,11 +4919,11 @@ function SecurityAuditPage({ session, notify }) {
           <thead>
             <tr>
               <th>Time</th>
-              <th>User</th>
+              <th>Type</th>
+              <th>Actor</th>
               <th>Event</th>
-              <th>Result</th>
-              <th>IP Address</th>
-              <th>Browser & Device</th>
+              <th>Status</th>
+              <th>Meta / Metric</th>
               <th>Details</th>
             </tr>
           </thead>
@@ -4895,14 +4931,24 @@ function SecurityAuditPage({ session, notify }) {
             {visible.map((event) => (
               <tr key={event.id}>
                 <td>{formatDate(event.created_at)}</td>
-                <td><strong>{event.username ? `@${event.username}` : "Unknown"}</strong></td>
-                <td>{event.event_type.replaceAll("_", " ")}</td>
-                <td><StatusPill status={event.success ? "uploaded" : "failed"} /></td>
-                <td>{event.ip_address || event.ip_masked || "—"}</td>
                 <td>
-                  {event.device_metadata?.browser || "—"}
-                  <br />
-                  <span className="muted">{event.device_metadata?.platform || ""} {event.device_metadata?.screen || ""}</span>
+                  <span className="chip">{catLabel[event.category] || event.category}</span>
+                </td>
+                <td>
+                  <strong>{event.username || "—"}</strong>
+                </td>
+                <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
+                <td>
+                  <StatusPill status={event.success ? "uploaded" : "failed"} />
+                </td>
+                <td>
+                  {event.ip_display || "—"}
+                  {event.device_summary && event.device_summary !== "—" ? (
+                    <>
+                      <br />
+                      <span className="muted">{event.device_summary}</span>
+                    </>
+                  ) : null}
                 </td>
                 <td className="muted">{event.details || "—"}</td>
               </tr>
@@ -4910,7 +4956,7 @@ function SecurityAuditPage({ session, notify }) {
             {!loading && !visible.length && (
               <tr>
                 <td colSpan="7" className="empty-state">
-                  No matching audit events.
+                  No matching audit or Studio log entries.
                 </td>
               </tr>
             )}
