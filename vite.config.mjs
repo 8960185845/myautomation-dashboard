@@ -7,8 +7,12 @@ const productionCsp = {
   transformIndexHtml: {
     order: "pre",
     handler(html) {
-      const policy = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://urmbhwxlqdixvhajoimp.supabase.co; img-src 'self' data: https:; media-src https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
-      return html.replace("</head>", `    <meta http-equiv="Content-Security-Policy" content="${policy}" />\n  </head>`);
+      const policy =
+        "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://urmbhwxlqdixvhajoimp.supabase.co https://api.cloudinary.com https://www.googleapis.com; img-src 'self' data: https:; media-src https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+      return html.replace(
+        "</head>",
+        `    <meta http-equiv="Content-Security-Policy" content="${policy}" />\n  </head>`
+      );
     },
   },
 };
