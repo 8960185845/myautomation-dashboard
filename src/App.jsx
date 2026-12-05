@@ -1966,6 +1966,7 @@ function Generate({ data, voices, session, onDone, notify }) {
 }
 
 function ManualUpload({ session, onDone, notify }) {
+  const [mode, setMode] = useState("youtube");
   const [form, setForm] = useState({ title: "", description: "", privacy: "private", file: null });
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -1994,40 +1995,82 @@ function ManualUpload({ session, onDone, notify }) {
     setBusy(true);
     setProgress(0);
     try {
-      const signed = await callApi("manual_upload_signature", {}, session);
-      const body = new FormData();
-      body.append("file", form.file);
-      for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
-        body.append(key, String(signed[key]));
+      if (mode === "youtube") {
+        const init = await callApi(
+          "manual_youtube_upload_init",
+          {
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+            file_size: form.file.size,
+          },
+          session
+        );
+        const ytRes = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", init.upload_url);
+          xhr.setRequestHeader("Content-Type", "video/mp4");
+          xhr.upload.onprogress = (event) =>
+            event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+          xhr.onload = () => {
+            let parsed = {};
+            try {
+              parsed = JSON.parse(xhr.responseText || "{}");
+            } catch {}
+            if (xhr.status < 300 && parsed.id) resolve(parsed);
+            else reject(new Error(parsed?.error?.message || `YouTube upload failed (${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error("Network error while uploading directly to YouTube."));
+          xhr.send(form.file);
+        });
+        await callApi(
+          "manual_youtube_upload_complete",
+          {
+            video_id: ytRes.id,
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+          },
+          session
+        );
+        notify("Uploaded directly to YouTube and sent confirmation to Telegram!");
+      } else {
+        const signed = await callApi("manual_upload_signature", {}, session);
+        const body = new FormData();
+        body.append("file", form.file);
+        for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
+          body.append(key, String(signed[key]));
+        }
+        const upload = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
+          xhr.upload.onprogress = (event) =>
+            event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+          xhr.onload = () => {
+            let parsed = {};
+            try {
+              parsed = JSON.parse(xhr.responseText || "{}");
+            } catch {}
+            if (xhr.status < 300) resolve(parsed);
+            else reject(new Error(parsed?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error("Network error while uploading to Cloudinary."));
+          xhr.send(body);
+        });
+        await callApi(
+          "manual_upload_complete",
+          {
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+            video_url: upload.secure_url,
+            public_id: upload.public_id,
+          },
+          session
+        );
+        notify("Video uploaded to Cloudinary and sent to Telegram for approval.");
       }
-      const upload = await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
-        xhr.upload.onprogress = (event) =>
-          event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
-        xhr.onload = () => {
-          let parsed = {};
-          try {
-            parsed = JSON.parse(xhr.responseText || "{}");
-          } catch {}
-          if (xhr.status < 300) resolve(parsed);
-          else reject(new Error(parsed?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
-        };
-        xhr.onerror = () => reject(new Error("Network error while uploading to Cloudinary."));
-        xhr.send(body);
-      });
-      await callApi(
-        "manual_upload_complete",
-        {
-          title: form.title,
-          description: form.description,
-          privacy: form.privacy,
-          video_url: upload.secure_url,
-          public_id: upload.public_id,
-        },
-        session
-      );
-      notify("Video uploaded to Cloudinary and sent to Telegram for approval.");
+
       setForm({ title: "", description: "", privacy: "private", file: null });
       setProgress(0);
       onDone?.();
@@ -2044,7 +2087,21 @@ function ManualUpload({ session, onDone, notify }) {
     <section className="panel form-panel" style={{ maxWidth: "820px" }}>
       <span className="section-label">EXISTING MP4</span>
       <h2>Upload a finished video</h2>
-      <p className="muted">Drop an MP4 below or click Browse. It uploads directly to Cloudinary, then routes through Telegram approval.</p>
+
+      <div className="segmented" style={{ marginTop: "10px", marginBottom: "10px" }}>
+        <button type="button" className={mode === "youtube" ? "active" : ""} onClick={() => setMode("youtube")}>
+          ▶ Direct to YouTube + Telegram notice
+        </button>
+        <button type="button" className={mode === "cloudinary" ? "active" : ""} onClick={() => setMode("cloudinary")}>
+          ☁️ Via Cloudinary + Telegram approval
+        </button>
+      </div>
+
+      <p className="muted">
+        {mode === "youtube"
+          ? "Uploads your MP4 straight to YouTube (no Cloudinary size limit), logs it in History, and sends the link to Telegram."
+          : "Uploads to Cloudinary first, then sends a Telegram preview with Approve / Reject buttons before YouTube."}
+      </p>
 
       <form onSubmit={submit} style={{ display: "grid", gap: "14px", marginTop: "14px" }}>
         <div
@@ -2106,7 +2163,7 @@ function ManualUpload({ session, onDone, notify }) {
             />
           </label>
           <label style={{ marginTop: 0 }}>
-            Privacy after approval
+            {mode === "youtube" ? "YouTube privacy" : "Privacy after approval"}
             <select value={form.privacy} onChange={(e) => setForm({ ...form, privacy: e.target.value })}>
               <option value="private">Private</option>
               <option value="unlisted">Unlisted</option>
@@ -2129,7 +2186,7 @@ function ManualUpload({ session, onDone, notify }) {
         {busy && (
           <div className="live-progress" style={{ margin: 0 }}>
             <div>
-              <span>Uploading to Cloudinary…</span>
+              <span>{mode === "youtube" ? "Uploading directly to YouTube…" : "Uploading to Cloudinary…"}</span>
               <strong>{progress}%</strong>
             </div>
             <progress max="100" value={progress} />
@@ -2138,7 +2195,11 @@ function ManualUpload({ session, onDone, notify }) {
 
         <div className="button-row">
           <button className="primary" disabled={busy || !form.file}>
-            {busy ? `Uploading ${progress}%…` : "Upload and request approval"}
+            {busy
+              ? `Uploading ${progress}%…`
+              : mode === "youtube"
+              ? "Upload directly to YouTube"
+              : "Upload to Cloudinary & request approval"}
           </button>
           {form.file && !busy && (
             <button type="button" className="secondary" onClick={() => setForm({ ...form, file: null })}>
@@ -2150,6 +2211,7 @@ function ManualUpload({ session, onDone, notify }) {
     </section>
   );
 }
+
 
 function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify, initialTab, onConsumeTab }) {
   const validTabs = ["adhoc", "youtube", "failed", "schedule"];
