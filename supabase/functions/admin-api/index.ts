@@ -366,9 +366,62 @@ async function youtubeAnalytics() {
   };
 }
 
+async function sha1Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function extractCloudinaryPublicId(url: string): string | null {
+  if (!url || !url.includes("cloudinary.com")) return null;
+  const m = url.match(/\/(?:video|image)\/upload\/(?:v\d+\/)?(.+?)\.[a-zA-Z0-9]+(?:\?.*)?$/);
+  return m?.[1] || null;
+}
+
+async function deleteCloudinaryAsset(videoUrl?: string | null): Promise<boolean> {
+  const publicId = extractCloudinaryPublicId(String(videoUrl || ""));
+  if (!publicId) return false;
+
+  const vault = await db.from("admin_settings").select("value").eq("key", "provider_keys").maybeSingle();
+  const keys = (vault.data?.value && typeof vault.data.value === "object") ? vault.data.value : {};
+
+  const cloudName = Deno.env.get("CLOUDINARY_CLOUD_NAME") || keys.CLOUDINARY_CLOUD_NAME || "";
+  const apiKey = Deno.env.get("CLOUDINARY_API_KEY") || keys.CLOUDINARY_API_KEY || "";
+  const apiSecret = Deno.env.get("CLOUDINARY_API_SECRET") || keys.CLOUDINARY_API_SECRET || "";
+  if (!cloudName || !apiKey || !apiSecret) return false;
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = await sha1Hex(`invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`);
+
+  const form = new URLSearchParams({
+    public_id: publicId,
+    timestamp: String(timestamp),
+    api_key: apiKey,
+    invalidate: "true",
+    signature,
+  });
+
+  try {
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/video/destroy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    const out = await res.json().catch(() => ({}));
+    return out?.result === "ok" || out?.result === "not found";
+  } catch {
+    return false;
+  }
+}
+
 async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false) {
-  const { data: job } = await db.from("jobs").select("id,title,youtube_url,status").eq("id", jobId).maybeSingle();
-  if (!job) throw new Error("Video record not found in Supabase.");
+  const { data: job } = await db
+    .from("jobs")
+    .select("id,title,video_path,youtube_url,status")
+    .eq("id", jobId)
+    .maybeSingle();
+  if (!job) throw new Error("Video record not found.");
 
   let youtubeDeleted = false;
   if (deleteFromYoutube && job.youtube_url) {
@@ -387,10 +440,12 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
     }
   }
 
+  // Delete hosted MP4 from Cloudinary as well
+  const cloudinaryDeleted = await deleteCloudinaryAsset(job.video_path);
+
   const { error } = await db.from("jobs").delete().eq("id", jobId);
   if (error) throw error;
 
-  // Also clear current_job_id in admin_settings if it pointed to this deleted job
   const { data: st } = await db.from("admin_settings").select("value").eq("key", "studio_status").maybeSingle();
   if (st?.value && (st.value.current_job_id === jobId || st.value.job_id === jobId)) {
     await db.from("admin_settings").upsert({
@@ -403,9 +458,12 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
   return {
     ok: true,
     youtube_deleted: youtubeDeleted,
+    cloudinary_deleted: cloudinaryDeleted,
     message: youtubeDeleted
-      ? `Deleted "${job.title}" from YouTube AND Supabase database.`
-      : `Deleted "${job.title}" from Supabase database.`,
+      ? `Deleted "${job.title}" from YouTube, Cloudinary & Supabase.`
+      : cloudinaryDeleted
+      ? `Deleted "${job.title}" from Cloudinary & Supabase.`
+      : `Deleted "${job.title}" from Supabase.`,
   };
 }
 
@@ -1202,8 +1260,20 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
     return json({ error: "Too many login requests. Try again later." }, 429);
   }
 
+  // Run 7-day inactivity check first so stale non-superadmin accounts get suspended before login check
+  await listUsers();
+
   const user = await findOrBootstrapUser(username, password);
-  const suppliedValid = user?.active && secureEqual(await passwordHash(password, user.password_salt, user.password_iterations), user.password_hash);
+  const passwordMatches = user
+    ? secureEqual(await passwordHash(password, user.password_salt, user.password_iterations), user.password_hash)
+    : false;
+
+  if (user && passwordMatches && user.active === false) {
+    await audit(req, user, "password_login", false, metadata, "Blocked login: account suspended");
+    return json({ error: "Your account is suspended due to inactivity or admin action. Contact the superadmin." }, 403);
+  }
+
+  const suppliedValid = Boolean(user?.active && passwordMatches);
   if (!suppliedValid) {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     await Promise.all([
@@ -1241,6 +1311,7 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
   });
   return json({ challenge_id: data.id, expires_in: otpSeconds });
 }
+
 
 async function verifyOtp(body: any, req: Request) {
   const id = String(body.challenge_id || "");
@@ -1780,55 +1851,6 @@ async function saveUserStatusMeta(meta: Record<string, any>) {
   });
 }
 
-async function listUsers() {
-  const [usersRes, loginEventsRes, lifecycleMeta, settings] = await Promise.all([
-    db
-      .from("admin_users")
-      .select("id,username,display_name,role,telegram_chat_id,active,session_timeout_minutes,created_at")
-      .order("created_at", { ascending: true }),
-    db
-      .from("admin_security_events")
-      .select("username,ip_address,ip_masked,event_type,created_at")
-      .in("event_type", ["login_completed", "session_takeover", "otp_verified"])
-      .eq("success", true)
-      .order("created_at", { ascending: false })
-      .limit(400),
-    getUserStatusMeta(),
-    getSettings(),
-  ]);
-  if (usersRes.error) throw usersRes.error;
-
-  const lastLoginByUser = new Map<string, { at: string; ip: string }>();
-  for (const ev of loginEventsRes.data || []) {
-    const uname = String(ev.username || "").toLowerCase();
-    if (uname && !lastLoginByUser.has(uname)) {
-      lastLoginByUser.set(uname, {
-        at: ev.created_at,
-        ip: ev.ip_address || ev.ip_masked || "—",
-      });
-    }
-  }
-
-  const enriched = (usersRes.data || []).map((u: any) => {
-    const loginInfo = lastLoginByUser.get(String(u.username || "").toLowerCase());
-    const life = lifecycleMeta[String(u.id)] || {};
-    const isDeleted = Boolean(life.deleted);
-    return {
-      ...u,
-      is_deleted: isDeleted,
-      deleted_at: life.deleted_at || null,
-      status_label: isDeleted ? "Deleted" : u.active === false ? "Suspended" : "Active",
-      last_login_at: loginInfo?.at || null,
-      last_login_ip: loginInfo?.ip || "Never",
-    };
-  });
-
-  return {
-    users: enriched,
-    default_session_timeout_minutes: Number(settings.default_session_timeout_minutes || 15),
-  };
-}
-
 async function createUser(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const username = normalizeUsername(String(body.username || ""));
@@ -1849,6 +1871,102 @@ async function createUser(body: any, session: any, req: Request) {
   await audit(req, session.user, "user_created", true, body.device || {}, `${username} (${role})`);
   return { ok: true, user: data };
 }
+const INACTIVITY_SUSPEND_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+async function getUserStatusMeta(): Promise<Record<string, { deleted?: boolean; deleted_at?: string; reactivated_at?: string }>> {
+  const { data } = await db.from("admin_settings").select("value").eq("key", "user_lifecycle_meta").maybeSingle();
+  return data?.value && typeof data.value === "object" ? data.value : {};
+}
+
+async function saveUserStatusMeta(meta: Record<string, any>) {
+  await db.from("admin_settings").upsert({
+    key: "user_lifecycle_meta",
+    value: meta,
+    updated_at: new Date().toISOString(),
+  });
+}
+
+async function listUsers() {
+  const [usersRes, loginEventsRes, lifecycleMeta, settings] = await Promise.all([
+    db
+      .from("admin_users")
+      .select("id,username,display_name,role,telegram_chat_id,active,session_timeout_minutes,created_at")
+      .order("created_at", { ascending: true }),
+    db
+      .from("admin_security_events")
+      .select("username,ip_address,ip_masked,event_type,created_at")
+      .in("event_type", ["login_completed", "session_takeover", "otp_verified"])
+      .eq("success", true)
+      .order("created_at", { ascending: false })
+      .limit(500),
+    getUserStatusMeta(),
+    getSettings(),
+  ]);
+  if (usersRes.error) throw usersRes.error;
+
+  const lastLoginByUser = new Map<string, { at: string; ip: string }>();
+  for (const ev of loginEventsRes.data || []) {
+    const uname = String(ev.username || "").toLowerCase();
+    if (uname && !lastLoginByUser.has(uname)) {
+      lastLoginByUser.set(uname, {
+        at: ev.created_at,
+        ip: ev.ip_address || ev.ip_masked || "—",
+      });
+    }
+  }
+
+  const nowMs = Date.now();
+  const autoSuspendIds: string[] = [];
+  const autoSuspendUsers: string[] = [];
+
+  const enriched = (usersRes.data || []).map((u: any) => {
+    const loginInfo = lastLoginByUser.get(String(u.username || "").toLowerCase());
+    const life = lifecycleMeta[String(u.id)] || {};
+    const isDeleted = Boolean(life.deleted);
+
+    // Reference timestamp: latest of last_login_at, manual reactivated_at, or created_at
+    const refMs = Math.max(
+      loginInfo?.at ? new Date(loginInfo.at).getTime() : 0,
+      life.reactivated_at ? new Date(life.reactivated_at).getTime() : 0,
+      u.created_at ? new Date(u.created_at).getTime() : 0
+    );
+
+    let isActive = u.active !== false;
+    if (!isDeleted && isActive && u.role !== "superadmin" && refMs > 0 && nowMs - refMs > INACTIVITY_SUSPEND_MS) {
+      isActive = false;
+      autoSuspendIds.push(u.id);
+      autoSuspendUsers.push(u.username);
+    }
+
+    return {
+      ...u,
+      active: isActive,
+      is_deleted: isDeleted,
+      deleted_at: life.deleted_at || null,
+      status_label: isDeleted ? "Deleted" : !isActive ? "Suspended" : "Active",
+      last_login_at: loginInfo?.at || null,
+      last_login_ip: loginInfo?.ip || "Never",
+    };
+  });
+
+  if (autoSuspendIds.length > 0) {
+    await db.from("admin_users").update({ active: false }).in("id", autoSuspendIds);
+    await db.from("admin_sessions").delete().in("user_id", autoSuspendIds);
+    await db.from("admin_security_events").insert(
+      autoSuspendUsers.map((uname) => ({
+        username: uname,
+        event_type: "auto_suspended_7d_inactive",
+        success: false,
+        details: "Automatically suspended after >7 days without login",
+      }))
+    );
+  }
+
+  return {
+    users: enriched,
+    default_session_timeout_minutes: Number(settings.default_session_timeout_minutes || 15),
+  };
+}
 
 async function updateUser(body: any, session: any, _req?: Request) {
   requireSuperadmin(session);
@@ -1861,18 +1979,17 @@ async function updateUser(body: any, session: any, _req?: Request) {
   if (body.telegram_chat_id !== undefined) {
     updates.telegram_chat_id = String(body.telegram_chat_id || "").trim() || null;
   }
-  if (typeof body.active === "boolean") {
-    updates.active = body.active;
-  }
+  if (typeof body.active === "boolean") updates.active = body.active;
 
   if (Object.keys(updates).length > 0) {
     const { error } = await db.from("admin_users").update(updates).eq("id", userId).neq("role", "superadmin");
     if (error) throw error;
   }
 
-  if (body.restore) {
+  // Record reactivated_at so a newly unsuspended user gets a fresh 7-day login window
+  if (body.restore || updates.active === true) {
     const meta = await getUserStatusMeta();
-    delete meta[userId];
+    meta[userId] = { reactivated_at: new Date().toISOString() };
     await saveUserStatusMeta(meta);
     await db.from("admin_users").update({ active: true }).eq("id", userId);
   }
