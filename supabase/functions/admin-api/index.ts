@@ -574,7 +574,6 @@ async function fetchLiveHeadlines(cities: string[], country: string, topicHint =
     return [];
   }
 }
-
 async function generateIdea(body: any) {
   const [{ data: setting }, storedKeys] = await Promise.all([
     db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
@@ -582,7 +581,10 @@ async function generateIdea(body: any) {
   ]);
   const s = setting?.settings || {};
   const provider = String(body.llm_provider || s.llm_provider || "groq").toLowerCase();
-  const cities: string[] = Array.isArray(body.cities)
+
+  const storyBackground = String(body.story_background || "").trim().slice(0, 1200);
+  const editorialSeed = String(body.editorial_seed || "").trim().slice(0, 500);
+  const rawCities: string[] = Array.isArray(body.cities)
     ? body.cities.filter(Boolean)
     : Array.isArray(s.cities)
     ? s.cities.filter(Boolean)
@@ -590,6 +592,9 @@ async function generateIdea(body: any) {
         .split(",")
         .map((c: string) => c.trim())
         .filter(Boolean);
+
+  // When story_background is entered, ignore city & country filters completely
+  const cities = storyBackground ? [] : rawCities;
   const country = String(body.country || s.country || "IN").toUpperCase();
   const duration = normalizeDuration(body.duration || s.duration, 45);
   const language = String(body.audio_language || s.audio_language || "English");
@@ -598,14 +603,37 @@ async function generateIdea(body: any) {
   const currentGuidance = String(body.current_guidance || "").trim();
   const targetKind = String(body.target || "generate");
 
-  const headlines = await fetchLiveHeadlines(cities, country, forcedHeadline ? "" : manualSeed);
-  const scopeText = cities.length ? `${cities.join(", ")} (${country})` : `Nationwide (${country})`;
+  const headlines = await fetchLiveHeadlines(
+    cities,
+    storyBackground ? "US" : country,
+    forcedHeadline ? "" : storyBackground ? storyBackground.slice(0, 90) : manualSeed
+  );
+  const scopeText = storyBackground
+    ? "Global / Any location matching user background (ignore city/country limits)"
+    : cities.length
+    ? `${cities.join(", ")} (${country})`
+    : `Nationwide (${country})`;
 
   const prompt =
     targetKind === "editorial"
-      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe news videos covering ${scopeText} in ${language}.
+      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe news videos in ${language}.
+User prompt / desired rule direction: ${editorialSeed || "Sharp, verifiable, high-retention storytelling"}
 Current draft: ${currentGuidance || "None"}
 Return ONLY valid JSON: {"guidance": "..."}`
+      : storyBackground
+      ? `You are crafting a ${duration}-second vertical video plan in ${language} strictly based on this user-provided background/input (IGNORE all city or country restrictions—cover any place or subject mentioned):
+"""
+${storyBackground}
+"""
+Optional headline hint: ${manualSeed || "Derive the sharpest searchable headline directly from the background above"}
+Related live headlines (if relevant):
+${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Use the user background directly"}
+
+Return ONLY valid JSON:
+{
+  "topic": "Sharp, specific searchable headline/topic from the background (under 95 chars)",
+  "guidance": "Actionable 3-part storytelling plan (under 380 chars): immediate hook, key facts from the background to verify, and crisp takeaway."
+}`
       : forcedHeadline
       ? `You are crafting a ${duration}-second vertical news video plan in ${language} specifically for this headline:
 "${forcedHeadline}"
@@ -806,16 +834,18 @@ Return ONLY valid JSON:
   };
 }
 
+
 async function probeGithubAndYoutube() {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
   let repoLive = false;
   let secretNames = new Set<string>();
+  let secretsList: Array<{ name: string; updated_at: string }> = [];
   let secretsReadable = false;
   let uploadSecretsStepPassed = false;
   let workflowCron = "";
 
   if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) {
-    return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, workflowCron };
+    return { repoLive, secretNames, secretsList, secretsReadable, uploadSecretsStepPassed, workflowCron };
   }
 
   try {
@@ -824,10 +854,14 @@ async function probeGithubAndYoutube() {
   } catch {}
 
   try {
-    const secRes = await fetch(`${base}/actions/secrets`, { headers: ghHeaders() });
+    const secRes = await fetch(`${base}/actions/secrets?per_page=100`, { headers: ghHeaders() });
     if (secRes.ok) {
       const body = await secRes.json();
-      secretNames = new Set<string>((body.secrets || []).map((x: any) => x.name));
+      secretsList = (body.secrets || []).map((x: any) => ({
+        name: String(x.name || ""),
+        updated_at: String(x.updated_at || ""),
+      }));
+      secretNames = new Set<string>(secretsList.map((x) => x.name));
       secretsReadable = true;
     }
   } catch {}
@@ -855,8 +889,9 @@ async function probeGithubAndYoutube() {
     }
   } catch {}
 
-  return { repoLive, secretNames, secretsReadable, uploadSecretsStepPassed, workflowCron };
+  return { repoLive, secretNames, secretsList, secretsReadable, uploadSecretsStepPassed, workflowCron };
 }
+
 
 async function authenticate(req: Request, bodyDevice: any = {}) {
   const raw = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
@@ -1344,6 +1379,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   }
 
   inputs = { ...saved, ...inputs };
+  const storyBackground = String(inputs.story_background || "").trim().slice(0, 500);
+  const overrideGeo = storyBackground.length > 0;
+
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
   const subtitles = ["English", "Hindi"].includes(inputs.subtitle_language) ? inputs.subtitle_language : "Hindi";
   const privacy = ["private", "unlisted", "public"].includes(inputs.privacy) ? inputs.privacy : "private";
@@ -1353,7 +1391,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     voiceId = profile?.voice_id || "";
   }
 
-  const cities: string[] = Array.isArray(inputs.cities)
+  const cities: string[] = overrideGeo
+    ? []
+    : Array.isArray(inputs.cities)
     ? inputs.cities.map((c: any) => String(c).trim()).filter(Boolean)
     : String(inputs.city || "")
         .split(",")
@@ -1361,15 +1401,20 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
         .filter(Boolean);
 
   const country = String(inputs.country || "IN").slice(0, 2).toUpperCase();
-  const cityString = cities.join(", ").slice(0, 120);
-  const locationGuidance =
-    cities.length > 1
-      ? `Cover relevant news/topics across any of these cities: ${cities.join(", ")}.`
-      : cities.length === 0
-      ? `Cover nationwide stories across ${country}.`
-      : "";
+  const cityString = overrideGeo ? "" : cities.join(", ").slice(0, 120);
+  const locationGuidance = overrideGeo
+    ? `[OVERRIDE_LOCATION] Background context: ${storyBackground}`
+    : cities.length > 1
+    ? `Cover relevant news/topics across any of these cities: ${cities.join(", ")}.`
+    : cities.length === 0
+    ? `Cover nationwide stories across ${country}.`
+    : "";
 
-  const guidance = [String(inputs.editorial_rule || "").trim(), locationGuidance, String(inputs.guidance || "").trim()]
+  const guidance = [
+    overrideGeo ? "" : String(inputs.editorial_rule || "").trim(),
+    locationGuidance,
+    String(inputs.guidance || "").trim(),
+  ]
     .filter(Boolean)
     .join(" ")
     .slice(0, 750);
@@ -1379,8 +1424,9 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     : "groq";
   const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 45));
   const manualTopicClean = String(inputs.manual_topic || "").trim().slice(0, 160);
-  const topicSummary =
-    inputs.topic_mode === "manual" && manualTopicClean ? manualTopicClean.slice(0, 90) : "Automatic topic";
+  const isManualTopic = (inputs.topic_mode === "manual" && Boolean(manualTopicClean)) || overrideGeo;
+  const effectiveManualTopic = isManualTopic ? (manualTopicClean || storyBackground.slice(0, 120)) : "";
+  const topicSummary = effectiveManualTopic ? effectiveManualTopic.slice(0, 90) : "Automatic topic";
 
   const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
   const aiSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
@@ -1389,7 +1435,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     audio_language: allowedLanguage,
     subtitle_language: subtitles,
     privacy,
-    manual_topic: inputs.topic_mode === "manual" ? manualTopicClean : "",
+    manual_topic: effectiveManualTopic,
     guidance,
     allow_another_today: String(Boolean(inputs.allow_another_today ?? true)),
     voice_id: voiceId,
@@ -1403,32 +1449,28 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   });
 
   const now = new Date().toISOString();
+  const isScheduled = /scheduled/i.test(triggerLabel);
+  const sourceType = isScheduled ? "scheduled" : isManualTopic ? "manual" : "adhoc";
 
-  // Save scheduled dispatch timestamp so Video History labels scheduled jobs accurately[span_2](start_span)[span_2](end_span)
-  if (/scheduled/i.test(triggerLabel)) {
-    const prevSchedRuns = await db.from("state").select("value").eq("key", "scheduled_dispatch_times").maybeSingle();
-    let times: string[] = [];
-    try {
-      times = JSON.parse(prevSchedRuns.data?.value || "[]");
-    } catch {}
-    await db.from("state").upsert({
-      key: "scheduled_dispatch_times",
-      value: JSON.stringify([now, ...times].slice(0, 100)),
-    });
-  }
+  const prevRecordsRow = await db.from("state").select("value").eq("key", "dispatch_records").maybeSingle();
+  let records: any[] = [];
+  try {
+    records = JSON.parse(prevRecordsRow.data?.value || "[]");
+  } catch {}
+  records = [{ at: now, source_type: sourceType, topic: effectiveManualTopic }, ...records].slice(0, 200);
 
   await db.from("state").upsert([
+    { key: "dispatch_records", value: JSON.stringify(records) },
     { key: "generation_status", value: "queued" },
-    { key: "generation_stage", value: `${triggerLabel} (${topicSummary} · ${chosenDuration}s) — GitHub runner starting` },
+    { key: "generation_stage", value: `${sourceType.toUpperCase()}: ${topicSummary} (${chosenDuration}s) — GitHub runner starting` },
     { key: "generation_progress", value: "4" },
     { key: "generation_error", value: "" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
-    { key: "generation_trigger", value: triggerLabel },
+    { key: "generation_trigger", value: sourceType },
   ]);
-  return { ok: true, message: `${triggerLabel} (${chosenDuration}s) queued in GitHub Actions.` };
+  return { ok: true, source_type: sourceType, message: `${sourceType.toUpperCase()} (${chosenDuration}s) queued in GitHub Actions.` };
 }
-
 
 async function retryUpload(jobId: string) {
   const { data: job } = await db.from("jobs").select("id,title,status").eq("id", jobId).maybeSingle();
@@ -1979,26 +2021,64 @@ Deno.serve(async (req) => {
       return json(await completeManualUpload(body));
     }
     if (action === "overview") return json(await overview());
-       if (action === "history") {
-      const [{ data = [] }, scheduleHistory, schedTimesRow] = await Promise.all([
-        db.from("jobs").select("*").order("created_at", { ascending: false }).limit(150),
+    if (action === "history") {
+      const [{ data = [] }, scheduleHistory, dispatchRecRow, settingRow] = await Promise.all([
+        db.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
         getScheduleHistory(),
-        db.from("state").select("value").eq("key", "scheduled_dispatch_times").maybeSingle(),
+        db.from("state").select("value").eq("key", "dispatch_records").maybeSingle(),
+        db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
       ]);
 
-      let schedTimes: number[] = [];
+      let dispatchRecords: Array<{ at: string; source_type: string; topic?: string }> = [];
       try {
-        schedTimes = JSON.parse(schedTimesRow?.data?.value || "[]").map((t: string) => new Date(t).getTime());
+        dispatchRecords = JSON.parse(dispatchRecRow?.data?.value || "[]");
       } catch {}
 
+      // Collect known IST schedule HH:MM slots (active + historical) so older scheduled videos (e.g. 07:15 -> 07:21 IST) get labeled accurately
+      const knownSchedMinutes = new Set<number>();
+      const activeTime = settingRow?.data?.settings?.schedule?.time;
+      for (const tStr of [activeTime, ...scheduleHistory.map((h: any) => h.time)].filter(Boolean)) {
+        const m = String(tStr).match(/^(\d{2}):(\d{2})$/);
+        if (m) knownSchedMinutes.add(Number(m[1]) * 60 + Number(m[2]));
+      }
+
+      const getIstMinuteOfDay = (iso: string) => {
+        const parts = Object.fromEntries(
+          new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Kolkata",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          })
+            .formatToParts(new Date(iso))
+            .map((p) => [p.type, p.value])
+        );
+        return Number(parts.hour || 0) * 60 + Number(parts.minute || 0);
+      };
+
       const enrichedJobs = data.map((j: any) => {
+        if (String(j.id || "").startsWith("yt-") || j.topic === "Synced from YouTube") {
+          return { ...j, trigger_source: "youtube_sync" };
+        }
+        if (String(j.id || "").startsWith("manual-") || j.visual_mode === "Manual upload") {
+          return { ...j, trigger_source: "manual" };
+        }
         const jt = new Date(j.created_at).getTime();
-        const matchedSched = schedTimes.some((st) => jt >= st - 60_000 && jt <= st + 20 * 60_000);
-        return {
-          ...j,
-          trigger_source:
-            j.trigger_source || (matchedSched ? "scheduled" : j.id?.startsWith("yt-") ? "youtube_sync" : "manual"),
-        };
+        const matchedRec = dispatchRecords.find((r) => {
+          const rt = new Date(r.at).getTime();
+          return jt >= rt - 60_000 && jt <= rt + 22 * 60_000;
+        });
+        if (matchedRec?.source_type) {
+          return { ...j, trigger_source: matchedRec.source_type };
+        }
+        const istMin = getIstMinuteOfDay(j.created_at);
+        for (const sm of knownSchedMinutes) {
+          const diff = (istMin - sm + 1440) % 1440;
+          if (diff >= 0 && diff <= 15) {
+            return { ...j, trigger_source: "scheduled" };
+          }
+        }
+        return { ...j, trigger_source: j.trigger_source || "adhoc" };
       });
 
       const enrichedScheduleHistory = scheduleHistory.map((item: any, idx: number) => {
@@ -2023,7 +2103,26 @@ Deno.serve(async (req) => {
 
       return json({ jobs: enrichedJobs, schedule_history: enrichedScheduleHistory });
     }
-
+    if (action === "sync_all_secrets") {
+      requireSuperadmin(session);
+      const storedKeys = await getStoredApiKeys();
+      const synced: string[] = [];
+      const failed: string[] = [];
+      for (const [k, v] of Object.entries(storedKeys)) {
+        if (!v || typeof v !== "string") continue;
+        const res = await syncGithubSecret(k, v);
+        if (res.ok) synced.push(k);
+        else failed.push(`${k} (${res.reason})`);
+      }
+      return json({
+        ok: true,
+        synced,
+        failed,
+        message: synced.length
+          ? `Synced ${synced.length} Supabase Studio secret(s) to GitHub Actions${failed.length ? `; ${failed.length} failed` : ""}.`
+          : "No Studio-saved keys needed pushing—all GitHub & Supabase secrets refreshed.",
+      });
+    }
     if (action === "analytics") return json(await analytics(body));
 
     if (action === "voices") {
@@ -2104,7 +2203,7 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-    if (action === "secrets_status") {
+if (action === "secrets_status") {
       let webhook = false;
       let telegramBotOk = false;
       try {
@@ -2138,16 +2237,111 @@ Deno.serve(async (req) => {
         approval_webhook: webhook,
       };
 
+      // Discover all Supabase Edge runtime env secret names (never values)
+      const SYSTEM_NOISE = /^(PATH|HOME|USER|HOSTNAME|PORT|PWD|SHLVL|TMPDIR|LANG|LC_|DENO_|AWS_|XDG_|SSL_|LD_|_)/i;
+      const KNOWN_EDGE_VARS = [
+        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SB_SECRET_KEY", "SUPABASE_ANON_KEY",
+        "DATABASE_URL", "OTP_HASH_SECRET", "SESSION_SIGNING_SECRET", "TELEGRAM_WEBHOOK_SECRET",
+        "CRON_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GITHUB_TOKEN",
+        "GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_BRANCH", "CLOUDINARY_URL",
+        "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "ALLOWED_ORIGIN",
+      ];
+      const edgeEnvKeys = new Set<string>();
+      try {
+        for (const [k, v] of Object.entries(Deno.env.toObject())) {
+          if (v && !SYSTEM_NOISE.test(k)) edgeEnvKeys.add(k);
+        }
+      } catch {}
+      for (const k of KNOWN_EDGE_VARS) {
+        if (env(k)) edgeEnvKeys.add(k);
+      }
+
+      const ghUpdatedMap = new Map<string, string>(
+        (gh.secretsList || []).map((s: any) => [s.name, s.updated_at])
+      );
+
+      const FRIENDLY_META: Record<string, { title: string; category: string }> = {
+        GROQ_API_KEY: { title: "Groq AI", category: "ai_provider" },
+        GEMINI_API_KEY: { title: "Google Gemini AI", category: "ai_provider" },
+        OPENROUTER_API_KEY: { title: "OpenRouter AI", category: "ai_provider" },
+        OPENAI_API_KEY: { title: "OpenAI", category: "ai_provider" },
+        ANTHROPIC_API_KEY: { title: "Claude / Anthropic", category: "ai_provider" },
+        TAVILY_API_KEY: { title: "Tavily News Search", category: "essential_api" },
+        ELEVENLABS_API_KEY: { title: "ElevenLabs Voice TTS", category: "essential_api" },
+        CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
+        YOUTUBE_TOKEN_JSON: { title: "YouTube OAuth Token JSON", category: "essential_api" },
+        YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets JSON", category: "essential_api" },
+        TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
+        TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
+        SUPABASE_URL: { title: "Supabase Project URL", category: "supabase" },
+        SUPABASE_SERVICE_ROLE_KEY: { title: "Supabase Service Role Key", category: "supabase" },
+        DATABASE_URL: { title: "Postgres Database URL", category: "supabase" },
+        CRON_SECRET: { title: "Supabase pg_cron Secret", category: "supabase" },
+        OTP_HASH_SECRET: { title: "OTP HMAC Secret", category: "supabase" },
+        SESSION_SIGNING_SECRET: { title: "Session & Webhook Signing Secret", category: "supabase" },
+        GITHUB_TOKEN: { title: "GitHub Actions Dispatch Token", category: "github" },
+        GITHUB_OWNER: { title: "GitHub Repository Owner", category: "github" },
+        GITHUB_REPOSITORY: { title: "GitHub Repository Name", category: "github" },
+      };
+
+      const classifyKey = (k: string): string => {
+        if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
+        if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM/i.test(k)) return "ai_provider";
+        if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|TELEGRAM/i.test(k)) return "essential_api";
+        if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
+        return "github";
+      };
+
+      const allSecretKeys = new Set<string>([
+        ...Object.keys(FRIENDLY_META),
+        ...Object.keys(storedKeys),
+        ...gh.secretNames,
+        ...edgeEnvKeys,
+      ]);
+
+      const catalog = [...allSecretKeys]
+        .sort((a, b) => a.localeCompare(b))
+        .map((keyName) => {
+          const inStudio = Boolean(storedKeys[keyName]);
+          const inSupabaseEnv = edgeEnvKeys.has(keyName);
+          const inGithub = gh.secretNames.has(keyName);
+          const inSupabaseAny = inStudio || inSupabaseEnv;
+          const ok = inSupabaseAny || inGithub;
+          const category = classifyKey(keyName);
+          const locationLabel =
+            inSupabaseAny && inGithub
+              ? "Synced: Supabase + GitHub"
+              : inGithub
+              ? "GitHub Actions Secret"
+              : inStudio
+              ? "Supabase Studio Vault"
+              : inSupabaseEnv
+              ? "Supabase Edge Secret"
+              : "Not configured";
+
+          return {
+            keyName,
+            title: FRIENDLY_META[keyName]?.title || keyName.replaceAll("_", " "),
+            category,
+            ok,
+            inStudio,
+            inSupabaseEnv,
+            inGithub,
+            locationLabel,
+            updatedAt: ghUpdatedMap.get(keyName) || "",
+          };
+        });
+
       const locations: Record<string, string> = {
-        youtube: youtubeStudioOk ? "Studio + GitHub (Sync & Delete enabled)" : "GitHub Actions (Add JSON in Studio for Sync)",
-        groq: storedKeys.GROQ_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
-        gemini: storedKeys.GEMINI_API_KEY ? "Saved in Studio & GitHub" : "GitHub Actions",
+        youtube: youtubeStudioOk ? "Studio + GitHub (Sync & Delete enabled)" : "GitHub Actions",
+        groq: storedKeys.GROQ_API_KEY && gh.secretNames.has("GROQ_API_KEY") ? "Saved in Studio & GitHub" : "GitHub Actions",
+        gemini: storedKeys.GEMINI_API_KEY && gh.secretNames.has("GEMINI_API_KEY") ? "Saved in Studio & GitHub" : "GitHub Actions",
       };
 
       return json({
         secrets,
         locations,
-        details: {},
+        details: { __catalog: catalog },
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
       });
