@@ -4412,7 +4412,12 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                     {item.inGithub && (
                       <span style={{ background: "rgba(37,99,235,0.14)", color: "#1d4ed8" }}>GitHub</span>
                     )}
-                    {!item.ok && <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c" }}>Missing</span>}
+                   {item.ok ? (
+                      <span style={{ background: "rgba(15,159,110,0.15)", color: "#0f766e", fontWeight: 700 }}>Active</span>
+                    ) : (
+                      <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c", fontWeight: 700 }}>Missing</span>
+                    )}
+
                   </div>
                 </div>
               </div>
@@ -4536,8 +4541,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
       .toLowerCase()
       .includes(search.toLowerCase());
     const matchesRole = roleFilter === "all" || u.role === roleFilter;
-    const uState = u.is_deleted ? "deleted" : u.active === false ? "suspended" : "active";
-    const matchesStatus = statusFilter === "all" || statusFilter === uState;
+    const stateKey = u.is_deleted ? "deleted" : u.active === false ? "suspended" : "active";
+    const matchesStatus = statusFilter === "all" || statusFilter === stateKey;
     const hasPersonal = Boolean(u.telegram_chat_id);
     const matchesOtp = otpFilter === "all" || (otpFilter === "personal" ? hasPersonal : !hasPersonal);
     return matchesQuery && matchesRole && matchesStatus && matchesOtp;
@@ -4603,7 +4608,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
         { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
         session
       );
-      notify(`Saved account & status settings for @${editUser.username}.`);
+      notify(`Saved account & status for @${editUser.username}.`);
       onTimeoutUpdated?.();
       setEditUser(null);
       setNewPass("");
@@ -4643,12 +4648,12 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
   const remove = async (user, permanent = false) => {
     const msg = permanent
       ? `Permanently erase @${user.username} from Supabase?`
-      : `Delete @${user.username}? (They will be hidden unless 'Show deleted users' is toggled on.)`;
+      : `Delete @${user.username}? (Hidden by default; toggle 'Show deleted users' anytime to view or restore.)`;
     if (!confirm(msg)) return;
     setSaving(true);
     try {
       await callApi("delete_user", { user_id: user.id, permanent }, session);
-      notify(permanent ? `Permanently deleted @${user.username}.` : `Deleted @${user.username} (hidden).`);
+      notify(permanent ? `Permanently erased @${user.username}.` : `Deleted @${user.username} (hidden).`);
       setEditUser(null);
       await load();
     } catch (error) {
@@ -4874,8 +4879,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
                         value={editUser.active === false ? "suspended" : "active"}
                         onChange={(e) => setEditUser({ ...editUser, active: e.target.value === "active" })}
                       >
-                        <option value="active">Active (Can sign in)</option>
-                        <option value="suspended">Suspended (Sign-in blocked & sessions revoked)</option>
+                        <option value="active">Active</option>
+                        <option value="suspended">Suspended (Blocks login & revokes active session)</option>
                       </select>
                     </label>
                     <label className="span-two">
