@@ -1745,6 +1745,12 @@ function Generate({ data, voices, session, onDone, notify }) {
     const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
     setIdeaBusy(true);
 
+    const briefMatch = `${form.manual_topic} ${form.story_background}`.match(/\b(20|30|45|60)\s*(?:s|sec|secs|second|seconds)\b/i);
+    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : Number(form.duration || 45);
+    if (briefMatch && effectiveDuration !== form.duration) {
+      setForm((prev) => ({ ...prev, duration: effectiveDuration }));
+    }
+
     if (forced) {
       setForm((prev) => ({
         ...prev,
@@ -1767,7 +1773,7 @@ function Generate({ data, voices, session, onDone, notify }) {
           current_guidance: forced || isRepeatClick ? "" : form.guidance,
           cities: hasBackgroundOverride ? [] : form.cities,
           country: form.country,
-          duration: form.duration,
+          duration: effectiveDuration,
           audio_language: form.audio_language,
           llm_provider: form.llm_provider,
           llm_model: form.llm_model,
@@ -1776,18 +1782,25 @@ function Generate({ data, voices, session, onDone, notify }) {
       );
 
       const finalTopic = forced || res.topic || "";
+      const cleanedGuidance = String(res.guidance || "").replace(
+        /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
+        `${effectiveDuration}-second`
+      );
+
       setIdeaPreview({
         ...res,
         topic: finalTopic,
+        guidance: cleanedGuidance,
         headlines: isFilm ? [] : res.headlines || [],
       });
       setForm((prev) => ({
         ...prev,
+        duration: effectiveDuration,
         topic_mode: finalTopic ? "manual" : prev.topic_mode,
         manual_topic: finalTopic || prev.manual_topic,
-        guidance: res.guidance || "",
+        guidance: cleanedGuidance,
       }));
-      notify(isFilm ? `🎬 AI Film Director prompt ready (${res.provider})!` : `AI idea ready (${res.provider || form.llm_provider})!`);
+      notify(isFilm ? `🎬 ${effectiveDuration}s AI Film prompt ready (${res.provider})!` : `AI idea ready (${res.provider || form.llm_provider})!`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -2334,9 +2347,15 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               Delete + YouTube
             </button>
           )}
-          <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-            Remove log
+            <button
+            className="secondary compact-btn"
+            disabled={Boolean(working)}
+            onClick={() => act("delete_job", job, false)}
+            title="Deletes this video record from Supabase"
+          >
+            Delete from Studio
           </button>
+
         </div>
       </article>
     );
@@ -4473,6 +4492,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   );
 }
 
+
 function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
   const empty = { display_name: "", username: "", password: "", role: "operator", telegram_chat_id: "" };
   const [users, setUsers] = useState([]);
@@ -4480,7 +4500,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [otpFilter, setOtpFilter] = useState("all");
+  const [showDeleted, setShowDeleted] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [form, setForm] = useState(empty);
@@ -4506,12 +4528,19 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
     load();
   }, [load]);
 
+  const deletedCount = users.filter((u) => u.is_deleted).length;
+
   const visible = users.filter((u) => {
-    const matchesQuery = `${u.display_name || ""} ${u.username || ""}`.toLowerCase().includes(search.toLowerCase());
+    if (!showDeleted && u.is_deleted) return false;
+    const matchesQuery = `${u.display_name || ""} ${u.username || ""} ${u.last_login_ip || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
     const matchesRole = roleFilter === "all" || u.role === roleFilter;
+    const uState = u.is_deleted ? "deleted" : u.active === false ? "suspended" : "active";
+    const matchesStatus = statusFilter === "all" || statusFilter === uState;
     const hasPersonal = Boolean(u.telegram_chat_id);
     const matchesOtp = otpFilter === "all" || (otpFilter === "personal" ? hasPersonal : !hasPersonal);
-    return matchesQuery && matchesRole && matchesOtp;
+    return matchesQuery && matchesRole && matchesStatus && matchesOtp;
   });
 
   const applyBulkTimeout = async () => {
@@ -4561,6 +4590,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
             display_name: editUser.display_name,
             role: editUser.role,
             telegram_chat_id: editUser.telegram_chat_id,
+            active: editUser.active !== false,
           },
           session
         );
@@ -4573,7 +4603,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
         { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
         session
       );
-      notify(`Saved account & timeout settings for @${editUser.username}.`);
+      notify(`Saved account & status settings for @${editUser.username}.`);
       onTimeoutUpdated?.();
       setEditUser(null);
       setNewPass("");
@@ -4585,11 +4615,40 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
     }
   };
 
-  const remove = async (user) => {
-    if (!confirm(`Delete @${user.username}?`)) return;
+  const restoreUser = async (user) => {
+    setSaving(true);
     try {
-      await callApi("delete_user", { user_id: user.id }, session);
-      notify(`Deleted user @${user.username}.`);
+      await callApi(
+        "update_user",
+        {
+          user_id: user.id,
+          display_name: user.display_name,
+          role: user.role,
+          telegram_chat_id: user.telegram_chat_id || "",
+          active: true,
+          restore: true,
+        },
+        session
+      );
+      notify(`Restored @${user.username} to Active.`);
+      setEditUser(null);
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (user, permanent = false) => {
+    const msg = permanent
+      ? `Permanently erase @${user.username} from Supabase?`
+      : `Delete @${user.username}? (They will be hidden unless 'Show deleted users' is toggled on.)`;
+    if (!confirm(msg)) return;
+    setSaving(true);
+    try {
+      await callApi("delete_user", { user_id: user.id, permanent }, session);
+      notify(permanent ? `Permanently deleted @${user.username}.` : `Deleted @${user.username} (hidden).`);
       setEditUser(null);
       await load();
     } catch (error) {
@@ -4605,9 +4664,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
         <div className="lm-filter-group">
           <div className="lm-search-box">
             <span>🔍</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users…" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" />
           </div>
-          <span className="lm-filter-label">Filter by:</span>
           <div className="lm-pill-select">
             <span>Roles:</span>
             <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
@@ -4618,6 +4676,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
             </select>
           </div>
           <div className="lm-pill-select">
+            <span>Status:</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+              {showDeleted && <option value="deleted">Deleted</option>}
+            </select>
+          </div>
+          <div className="lm-pill-select">
             <span>OTP Routing:</span>
             <select value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
               <option value="all">All</option>
@@ -4625,6 +4692,10 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
               <option value="personal">Personal Chat ID</option>
             </select>
           </div>
+          <label className="check" style={{ margin: 0, fontSize: "0.82rem", cursor: "pointer" }}>
+            <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
+            <span>Show deleted users ({deletedCount})</span>
+          </label>
         </div>
         <button type="button" className="primary" onClick={() => setShowAddModal(true)}>
           + Add User
@@ -4673,50 +4744,70 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
               <th>Display Name</th>
               <th>User Name</th>
               <th>Role</th>
+              <th>Last Login & IP</th>
               <th>Session Timeout</th>
               <th>Telegram OTP Routing</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
-            {visible.map((u) => (
-              <tr key={u.id}>
-                <td>
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.includes(u.id)}
-                    onChange={(e) =>
-                      setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
-                    }
-                  />
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    className="icon-action-btn"
-                    onClick={() => {
-                      setEditUser({
-                        ...u,
-                        telegram_chat_id: u.telegram_chat_id || "",
-                        session_timeout_minutes: u.session_timeout_minutes || 15,
-                      });
-                      setNewPass("");
-                    }}
-                  >
-                    ✎
-                  </button>
-                </td>
-                <td><strong>{u.display_name || "—"}</strong></td>
-                <td>@{u.username}</td>
-                <td><span className={`role-badge ${u.role}`}>{u.role}</span></td>
-                <td>{u.session_timeout_minutes || 15}m</td>
-                <td>{u.telegram_chat_id ? `Personal (${u.telegram_chat_id})` : <span className="muted">Central Admin Chat</span>}</td>
-                <td><StatusPill status={u.active !== false ? "uploaded" : "failed"} /></td>
-              </tr>
-            ))}
+            {visible.map((u) => {
+              const isDeleted = Boolean(u.is_deleted);
+              const isActive = !isDeleted && u.active !== false;
+              const pillStatus = isDeleted ? "failed" : isActive ? "uploaded" : "idle";
+              const pillLabel = isDeleted ? "Deleted" : isActive ? "Active" : "Suspended";
+
+              return (
+                <tr key={u.id} style={{ opacity: isDeleted ? 0.62 : 1 }}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(u.id)}
+                      onChange={(e) =>
+                        setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
+                      }
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="icon-action-btn"
+                      onClick={() => {
+                        setEditUser({
+                          ...u,
+                          active: u.active !== false,
+                          telegram_chat_id: u.telegram_chat_id || "",
+                          session_timeout_minutes: u.session_timeout_minutes || 15,
+                        });
+                        setNewPass("");
+                      }}
+                    >
+                      ✎
+                    </button>
+                  </td>
+                  <td><strong>{u.display_name || "—"}</strong></td>
+                  <td>@{u.username}</td>
+                  <td><span className={`role-badge ${u.role}`}>{u.role}</span></td>
+                  <td>
+                    {u.last_login_at ? (
+                      <>
+                        <strong>{formatDate(u.last_login_at)}</strong>
+                        <br />
+                        <small className="muted" style={{ fontFamily: "monospace" }}>{u.last_login_ip || "—"}</small>
+                      </>
+                    ) : (
+                      <span className="muted">Never signed in</span>
+                    )}
+                  </td>
+                  <td>{u.session_timeout_minutes || 15}m</td>
+                  <td>{u.telegram_chat_id ? `Personal (${u.telegram_chat_id})` : <span className="muted">Central Admin Chat</span>}</td>
+                  <td><StatusPill status={pillStatus} label={pillLabel} /></td>
+                </tr>
+              );
+            })}
             {!loading && !visible.length && (
               <tr>
-                <td colSpan="8" className="empty-state">
+                <td colSpan="9" className="empty-state">
                   No users match your filters.
                 </td>
               </tr>
@@ -4778,6 +4869,16 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
                       </select>
                     </label>
                     <label className="span-two">
+                      Account status
+                      <select
+                        value={editUser.active === false ? "suspended" : "active"}
+                        onChange={(e) => setEditUser({ ...editUser, active: e.target.value === "active" })}
+                      >
+                        <option value="active">Active (Can sign in)</option>
+                        <option value="suspended">Suspended (Sign-in blocked & sessions revoked)</option>
+                      </select>
+                    </label>
+                    <label className="span-two">
                       Personal Telegram Chat ID
                       <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} />
                     </label>
@@ -4799,13 +4900,24 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
                   />
                 </label>
               </div>
-              <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
+              <div className="button-row form-actions-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
                 <div className="button-row">
                   <button className="primary" disabled={saving}>Save changes</button>
+                  {editUser.is_deleted && (
+                    <button type="button" className="secondary" disabled={saving} onClick={() => restoreUser(editUser)}>
+                      Restore user
+                    </button>
+                  )}
                   <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
                 </div>
                 {editUser.role !== "superadmin" && (
-                  <button type="button" className="danger" onClick={() => remove(editUser)}>Delete user</button>
+                  <div className="button-row">
+                    {!editUser.is_deleted ? (
+                      <button type="button" className="danger" onClick={() => remove(editUser, false)}>Delete user</button>
+                    ) : (
+                      <button type="button" className="danger" onClick={() => remove(editUser, true)}>Erase permanently</button>
+                    )}
+                  </div>
                 )}
               </div>
             </form>
@@ -4880,7 +4992,6 @@ function SecurityAuditPage({ session, notify }) {
         if (ts < nowMs - rangeMsMap[timeRange]) return false;
       }
     }
-
     return (
       (filters.category === "all" || x.category === filters.category) &&
       (filters.user === "all" || x.username === filters.user) &&
@@ -4903,7 +5014,7 @@ function SecurityAuditPage({ session, notify }) {
     if (ev.status_label) return ev.status_label;
     if (ev.category === "studio_usage") return "Logged";
     if (ev.category === "studio_job") return String(ev.event_type || "").replace(/^job_/, "").replaceAll("_", " ");
-    return ev.success ? "OK" : "Blocked";
+    return ev.success ? "Active / OK" : "Blocked";
   };
 
   return (
@@ -4928,7 +5039,7 @@ function SecurityAuditPage({ session, notify }) {
               <option value="week">Week</option>
               <option value="month">Month</option>
               <option value="all">All time</option>
-              <option value="custom">Custom</option>
+              <option value="custom">Custom range</option>
             </select>
           </div>
 
@@ -4939,14 +5050,12 @@ function SecurityAuditPage({ session, notify }) {
                 value={customStart}
                 onChange={(e) => setCustomStart(e.target.value)}
                 style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
-                aria-label="Start date and time"
               />
               <input
                 type="datetime-local"
                 value={customEnd}
                 onChange={(e) => setCustomEnd(e.target.value)}
                 style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
-                aria-label="End date and time"
               />
             </>
           )}
@@ -4956,9 +5065,7 @@ function SecurityAuditPage({ session, notify }) {
             <select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
               <option value="all">All logs</option>
               {categories.map((c) => (
-                <option key={c} value={c}>
-                  {catLabel[c] || c}
-                </option>
+                <option key={c} value={c}>{catLabel[c] || c}</option>
               ))}
             </select>
           </div>
@@ -4968,9 +5075,7 @@ function SecurityAuditPage({ session, notify }) {
             <select value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
               <option value="all">All</option>
               {eventUsers.map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
+                <option key={x} value={x}>{x}</option>
               ))}
             </select>
           </div>
@@ -4980,9 +5085,7 @@ function SecurityAuditPage({ session, notify }) {
             <select value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
               <option value="all">All</option>
               {eventTypes.map((x) => (
-                <option key={x} value={x}>
-                  {String(x).replaceAll("_", " ")}
-                </option>
+                <option key={x} value={x}>{String(x).replaceAll("_", " ")}</option>
               ))}
             </select>
           </div>
@@ -4991,7 +5094,7 @@ function SecurityAuditPage({ session, notify }) {
             <span>Status:</span>
             <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
               <option value="all">All</option>
-              <option value="true">OK / Success</option>
+              <option value="true">Active / OK</option>
               <option value="false">Failed / Blocked</option>
             </select>
           </div>
@@ -5016,12 +5119,8 @@ function SecurityAuditPage({ session, notify }) {
             {visible.map((event) => (
               <tr key={event.id}>
                 <td>{formatDate(event.created_at)}</td>
-                <td>
-                  <span className="chip">{catLabel[event.category] || event.category}</span>
-                </td>
-                <td>
-                  <strong>{event.username || "—"}</strong>
-                </td>
+                <td><span className="chip">{catLabel[event.category] || event.category}</span></td>
+                <td><strong>{event.username || "—"}</strong></td>
                 <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
                 <td>
                   <StatusPill
