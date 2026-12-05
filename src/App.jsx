@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://urmbhwxlqdixvhajoimp.supabase.co";
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const PUBLIC_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
 const API_URL = `${SUPABASE_URL}/functions/v1/admin-api`;
 const PREVIEW = new URLSearchParams(location.search).get("preview") === "1";
