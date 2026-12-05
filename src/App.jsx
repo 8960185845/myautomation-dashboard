@@ -39,7 +39,8 @@ const DURATION_OPTIONS = [
   { value: 45, label: "45 seconds (Standard)" },
   { value: 60, label: "60 seconds (Full story)" },
 ];
-const CINEMATIC_MODELS = [
+
+const BASE_CINEMATIC_MODELS = [
   {
     value: "free-flux-cinema",
     label: "Free Flux Photoreal 9:16 + Cinema Motion & SFX (100% Free · Recommended)",
@@ -58,7 +59,7 @@ const CINEMATIC_MODELS = [
   },
 ];
 
-const PROVIDER_CONFIG = {
+const BASE_PROVIDER_CONFIG = {
   groq: {
     label: "Groq",
     secretKey: "GROQ_API_KEY",
@@ -107,16 +108,39 @@ const PROVIDER_CONFIG = {
   },
 };
 
+function buildProviderConfig(src = {}) {
+  const merged = { ...BASE_PROVIDER_CONFIG };
+  const customList = Array.isArray(src?.custom_ai_providers) ? src.custom_ai_providers : [];
+  for (const item of customList) {
+    if (!item?.id) continue;
+    const key = String(item.id).startsWith("custom:") ? String(item.id) : `custom:${String(item.id)}`;
+    const defaultModel = String(item.default_model || "default").trim();
+    merged[key] = {
+      label: key,
+      secretKey: String(item.secret_key || "CUSTOM_AI_KEY").trim().toUpperCase(),
+      defaultModel,
+      models: [{ value: defaultModel, label: `${defaultModel} (${item.display_name || key})` }],
+      customMeta: item,
+    };
+  }
+  return merged;
+}
 
-const PROVIDER_SECRET_MAP = {
-  groq: { title: "Groq", envVar: "GROQ_API_KEY", placeholder: "gsk_…" },
-  gemini: { title: "Google Gemini", envVar: "GEMINI_API_KEY", placeholder: "AIzaSy…" },
-  openrouter: { title: "OpenRouter", envVar: "OPENROUTER_API_KEY", placeholder: "sk-or-v1-…" },
-  openai: { title: "OpenAI", envVar: "OPENAI_API_KEY", placeholder: "sk-…" },
-  anthropic: { title: "Claude / Anthropic", envVar: "ANTHROPIC_API_KEY", placeholder: "sk-ant-api03-…" },
-  tavily: { title: "Tavily Search", envVar: "TAVILY_API_KEY", placeholder: "tvly-…" },
-  elevenlabs: { title: "ElevenLabs TTS", envVar: "ELEVENLABS_API_KEY", placeholder: "sk_…" },
-};
+function buildCinematicModels(src = {}) {
+  const list = [...BASE_CINEMATIC_MODELS];
+  const customVideos = Array.isArray(src?.custom_video_generators) ? src.custom_video_generators : [];
+  for (const vid of customVideos) {
+    if (!vid?.id) continue;
+    const val = String(vid.id);
+    if (!list.some((x) => x.value === val)) {
+      list.push({
+        value: val,
+        label: `${vid.display_name || val} · Custom Video API (${vid.secret_key || "API Key"})`,
+      });
+    }
+  }
+  return list;
+}
 
 const MOBILE_AND_ENHANCEMENT_CSS = `
 @keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
@@ -144,14 +168,8 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   cursor: pointer;
   font-size: 0.85rem;
 }
-.appearance-submenu button:hover {
-  background: rgba(37, 99, 235, 0.14);
-}
-.appearance-submenu button.active {
-  background: var(--accent, #2563eb);
-  color: #fff;
-  font-weight: 600;
-}
+.appearance-submenu button:hover { background: rgba(37, 99, 235, 0.14); }
+.appearance-submenu button.active { background: var(--accent, #2563eb); color: #fff; font-weight: 600; }
 .session-timer-pill {
   font-size: 0.78rem;
   font-weight: 600;
@@ -166,20 +184,8 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   background: rgba(220, 38, 38, 0.14);
   color: #ef4444;
 }
-
-.idea-field-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 14px;
-}
-.idea-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
+.idea-field-block { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.idea-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ai-idea-btn {
   display: inline-flex;
   align-items: center;
@@ -194,40 +200,7 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
-.ai-idea-btn:hover:not(:disabled) {
-  background: rgba(37, 99, 235, 0.24);
-}
-.ai-idea-box {
-  margin-top: 12px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid rgba(37, 99, 235, 0.22);
-  background: rgba(37, 99, 235, 0.04);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.headline-pills {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-}
-.headline-pill {
-  font-size: 0.82rem;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: var(--surface, #fff);
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.headline-pill:hover:not(:disabled) {
-  border-color: var(--accent, #2563eb);
-  background: rgba(37, 99, 235, 0.06);
-}
+.ai-idea-btn:hover:not(:disabled) { background: rgba(37, 99, 235, 0.24); }
 .conflict-box {
   margin-top: 14px;
   padding: 14px;
@@ -238,145 +211,15 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
 
 @media (max-width: 820px) {
   html { font-size: 14px; }
-  .login-shell {
-    grid-template-columns: 1fr !important;
-    padding: 16px !important;
-    gap: 16px !important;
-  }
-  .login-brand {
-    padding: 18px !important;
-  }
-  .login-brand h1 {
-    font-size: 1.45rem !important;
-  }
-  .login-card {
-    padding: 18px !important;
-  }
-  .workspace {
-    padding: 12px !important;
-    width: 100% !important;
-    max-width: 100vw !important;
-    overflow-x: hidden !important;
-  }
-  .page-header {
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 10px !important;
-    padding-bottom: 12px !important;
-  }
-  .page-header h1 {
-    font-size: 1.35rem !important;
-    line-height: 1.25 !important;
-    margin: 4px 0 2px !important;
-  }
-  .page-header p {
-    font-size: 0.85rem !important;
-  }
-  .header-actions {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    justify-content: space-between !important;
-    gap: 8px !important;
-    width: 100% !important;
-  }
-  .tz-label {
-    display: none !important;
-  }
-  .overview-grid,
-  .generate-layout,
-  .analytics-grid,
-  .two-col,
-  .metrics-grid,
-  .secret-grid,
-  .voice-grid {
-    grid-template-columns: 1fr !important;
-    gap: 12px !important;
-  }
-  .span-two {
-    grid-column: span 1 !important;
-  }
-  .panel {
-    padding: 14px !important;
-    border-radius: 12px !important;
-    max-width: 100% !important;
-    overflow-x: hidden !important;
-  }
-  .status-panel h2 {
-    font-size: 1.15rem !important;
-    word-break: break-word !important;
-  }
-  .stage-track {
-    display: grid !important;
-    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
-    gap: 4px !important;
-    font-size: 0.7rem !important;
-  }
-  .stage-track small {
-    font-size: 0.66rem !important;
-    text-align: center !important;
-  }
-  .button-row,
-  .row-actions,
-  .toolbar,
-  .lm-toolbar,
-  .lm-filter-group {
-    flex-wrap: wrap !important;
-    gap: 8px !important;
-  }
-  .button-row > button,
-  .row-actions > button,
-  .row-actions > a {
-    flex: 1 1 auto !important;
-    min-width: 120px !important;
-    justify-content: center !important;
-    padding: 9px 12px !important;
-    font-size: 0.86rem !important;
-  }
-  .lm-tabs {
-    display: flex !important;
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
-    gap: 6px !important;
-    padding-bottom: 4px !important;
-  }
-  .lm-tabs button {
-    white-space: nowrap !important;
-    font-size: 0.82rem !important;
-    padding: 8px 10px !important;
-  }
-  .history-row,
-  .current-job,
-  .schedule-current-banner {
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 10px !important;
-  }
-  .table-scroll {
-    width: 100% !important;
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
-  }
-  .modal-card {
-    width: calc(100vw - 24px) !important;
-    max-width: 100% !important;
-    padding: 16px !important;
-    margin: 12px !important;
-  }
-  .day-picker {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 6px !important;
-  }
-  .day-picker button {
-    flex: 1 1 calc(25% - 6px) !important;
-    min-width: 44px !important;
-    padding: 8px 6px !important;
-  }
-  .profile-menu {
-    right: 0 !important;
-    left: auto !important;
-    max-width: calc(100vw - 24px) !important;
-  }
+  .login-shell { grid-template-columns: 1fr !important; padding: 16px !important; gap: 16px !important; }
+  .workspace { padding: 12px !important; width: 100% !important; max-width: 100vw !important; overflow-x: hidden !important; }
+  .page-header { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; padding-bottom: 12px !important; }
+  .header-actions { display: flex !important; flex-wrap: wrap !important; justify-content: space-between !important; gap: 8px !important; width: 100% !important; }
+  .tz-label { display: none !important; }
+  .overview-grid, .generate-layout, .analytics-grid, .two-col, .metrics-grid, .secret-grid, .voice-grid { grid-template-columns: 1fr !important; gap: 12px !important; }
+  .span-two { grid-column: span 1 !important; }
+  .panel { padding: 14px !important; border-radius: 12px !important; max-width: 100% !important; overflow-x: hidden !important; }
+  .table-scroll { width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
 }
 `;
 
@@ -405,14 +248,18 @@ const formatDate = (value) => {
 };
 
 const getModelForProvider = (provider, src = {}) => {
-  if (provider === "anthropic") return src.anthropic_model || PROVIDER_CONFIG.anthropic.defaultModel;
+  const cfgMap = buildProviderConfig(src);
+  if (String(provider || "").startsWith("custom:")) {
+    return src?.custom_ai_models?.[provider] || cfgMap[provider]?.defaultModel || "default";
+  }
+  if (provider === "anthropic") return src.anthropic_model || BASE_PROVIDER_CONFIG.anthropic.defaultModel;
   if (provider === "groq") {
-    const m = src.groq_model || PROVIDER_CONFIG.groq.defaultModel;
+    const m = src.groq_model || BASE_PROVIDER_CONFIG.groq.defaultModel;
     return m === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : m;
   }
-  if (provider === "openrouter") return src.openrouter_model || PROVIDER_CONFIG.openrouter.defaultModel;
-  if (provider === "openai") return src.openai_model || PROVIDER_CONFIG.openai.defaultModel;
-  return src.gemini_model || PROVIDER_CONFIG.gemini.defaultModel;
+  if (provider === "openrouter") return src.openrouter_model || BASE_PROVIDER_CONFIG.openrouter.defaultModel;
+  if (provider === "openai") return src.openai_model || BASE_PROVIDER_CONFIG.openai.defaultModel;
+  return src.gemini_model || BASE_PROVIDER_CONFIG.gemini.defaultModel;
 };
 
 function getUpcomingRunsIST(schedule, count = 3) {
@@ -523,6 +370,7 @@ const emptyStore = {
     providers: [],
     metrics: [],
     summary: [],
+    events_log: [],
   },
   voices: [],
   settings: {
@@ -545,6 +393,9 @@ const emptyStore = {
     tts_provider: "local",
     ai_savings_percent: 0,
     family_safe: true,
+    custom_ai_providers: [],
+    custom_ai_models: {},
+    custom_video_generators: [],
   },
   secrets: {},
   secretLocations: {},
@@ -553,7 +404,6 @@ const emptyStore = {
   secretsCheckedAt: "",
   user: readCachedUser(),
 };
-
 
 const demo = {
   ...emptyStore,
@@ -602,9 +452,9 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel"].includes(action)
+  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics"].includes(action)
     ? 25000
-    : 14000;
+    : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -868,12 +718,7 @@ function Login({ onLogin }) {
               {conflict.last_seen_at ? ` (Last active: ${formatDate(conflict.last_seen_at)})` : ""}
             </p>
             <div className="button-row">
-              <button
-                type="button"
-                className="primary"
-                disabled={busy}
-                onClick={() => submitOtpVerification(true)}
-              >
+              <button type="button" className="primary" disabled={busy} onClick={() => submitOtpVerification(true)}>
                 {busy ? "Taking over…" : "Take over session"}
               </button>
               <button
@@ -972,18 +817,14 @@ function PreferencesModal({ open, onClose, prefs, onSave }) {
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>Dashboard preferences</h3>
-          <button type="button" className="toast-close" onClick={onClose}>
-            ×
-          </button>
+          <button type="button" className="toast-close" onClick={onClose}>×</button>
         </div>
         <form onSubmit={submit}>
           <label>
             Display timezone
             <select value={draft.timezone} onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}>
               {TIMEZONE_OPTIONS.map((tz) => (
-                <option value={tz.value} key={tz.value}>
-                  {tz.label}
-                </option>
+                <option value={tz.value} key={tz.value}>{tz.label}</option>
               ))}
             </select>
           </label>
@@ -991,17 +832,13 @@ function PreferencesModal({ open, onClose, prefs, onSave }) {
             Default landing page
             <select value={draft.landingPage} onChange={(e) => setDraft({ ...draft, landingPage: e.target.value })}>
               {["Overview", "Generate", "Schedule", "History", "Analytics", "Customization"].map((p) => (
-                <option value={p} key={p}>
-                  {p}
-                </option>
+                <option value={p} key={p}>{p}</option>
               ))}
             </select>
           </label>
           <div className="button-row form-actions-row">
             <button className="primary">Save preferences</button>
-            <button type="button" className="secondary" onClick={onClose}>
-              Cancel
-            </button>
+            <button type="button" className="secondary" onClick={onClose}>Cancel</button>
           </div>
         </form>
       </div>
@@ -1047,9 +884,7 @@ function Header({
   return (
     <header className="page-header">
       <div>
-        <button className="menu-button" onClick={onMenu}>
-          ☰ Menu
-        </button>
+        <button className="menu-button" onClick={onMenu}>☰ Menu</button>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </div>
@@ -1094,9 +929,7 @@ function Header({
                 <span className="menu-icon">👤</span>
                 <div>
                   <strong>{user?.display_name || "Administrator"}</strong>
-                  <small>
-                    @{user?.username || "user"} · {user?.role || "admin"}
-                  </small>
+                  <small>@{user?.username || "user"} · {user?.role || "admin"}</small>
                 </div>
               </div>
 
@@ -1270,9 +1103,7 @@ function PasswordModal({ open, onClose, session, notify }) {
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{challengeId ? "Enter Telegram OTP to confirm" : "Change password (requires Telegram OTP)"}</h3>
-          <button type="button" className="toast-close" onClick={onClose}>
-            ×
-          </button>
+          <button type="button" className="toast-close" onClick={onClose}>×</button>
         </div>
 
         {!challengeId ? (
@@ -1318,9 +1149,7 @@ function PasswordModal({ open, onClose, session, notify }) {
                 <button className="primary" disabled={saving}>
                   {saving ? "Sending OTP…" : "Send Telegram OTP →"}
                 </button>
-                <button type="button" className="secondary" onClick={onClose}>
-                  Cancel
-                </button>
+                <button type="button" className="secondary" onClick={onClose}>Cancel</button>
               </div>
             </form>
           </>
@@ -1347,9 +1176,7 @@ function PasswordModal({ open, onClose, session, notify }) {
                 <button className="primary" disabled={saving || otpCode.length !== 6}>
                   {saving ? "Verifying & updating…" : "Verify OTP & Save Password"}
                 </button>
-                <button type="button" className="secondary" onClick={() => setChallengeId("")}>
-                  Back
-                </button>
+                <button type="button" className="secondary" onClick={() => setChallengeId("")}>Back</button>
               </div>
             </form>
           </>
@@ -1362,30 +1189,14 @@ function PasswordModal({ open, onClose, session, notify }) {
 function StatusPill({ status, label }) {
   const key = String(status || "unknown").toLowerCase();
   const text = label || key.replaceAll("_", " ");
-
   const isGreen = ["active", "uploaded", "approved", "completed"].includes(key);
-  const isRed = ["deleted", "failed", "upload_failed", "rejected", "expired", "error", "blocked"].includes(key);
+  const isRed = ["deleted", "failed", "upload_failed", "rejected", "expired", "error", "blocked", "stale"].includes(key);
 
   const badgeStyle = isGreen
-    ? {
-        backgroundColor: "rgba(16, 185, 129, 0.18)",
-        color: "#047857",
-        border: "1px solid rgba(16, 185, 129, 0.42)",
-        fontWeight: 700,
-      }
+    ? { backgroundColor: "rgba(16, 185, 129, 0.18)", color: "#047857", border: "1px solid rgba(16, 185, 129, 0.42)" }
     : isRed
-    ? {
-        backgroundColor: "rgba(239, 68, 68, 0.18)",
-        color: "#b91c1c",
-        border: "1px solid rgba(239, 68, 68, 0.45)",
-        fontWeight: 700,
-      }
-    : {
-        backgroundColor: "rgba(245, 158, 11, 0.22)",
-        color: "#b45309",
-        border: "1px solid rgba(245, 158, 11, 0.48)",
-        fontWeight: 700,
-      };
+    ? { backgroundColor: "rgba(239, 68, 68, 0.18)", color: "#b91c1c", border: "1px solid rgba(239, 68, 68, 0.45)" }
+    : { backgroundColor: "rgba(245, 158, 11, 0.22)", color: "#b45309", border: "1px solid rgba(245, 158, 11, 0.48)" };
 
   return (
     <span className={`status ${key}`} style={badgeStyle}>
@@ -1583,18 +1394,14 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             ))}
           </ol>
           <div className="button-row">
-            <button className="primary" onClick={() => navigate("Generate")}>
-              Create video
-            </button>
+            <button className="primary" onClick={() => navigate("Generate")}>Create video</button>
             {user?.role === "superadmin" && (
               <button className="secondary" onClick={() => navigate("Schedule")}>
                 {sched?.enabled ? `Scheduled · ${sched.time} IST` : "Set up schedule"}
               </button>
             )}
             {data.current_job && (
-              <button className="secondary" onClick={() => navigate("History", "adhoc")}>
-                View in History
-              </button>
+              <button className="secondary" onClick={() => navigate("History", "adhoc")}>View in History</button>
             )}
             {canCancelQueue && (
               <button className="danger" disabled={cancelling} onClick={cancelQueue}>
@@ -1612,36 +1419,14 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
         <article className="panel selection-card">
           <span className="section-label">CURRENT DEFAULTS</span>
           <dl>
-            <div>
-              <dt>Audio</dt>
-              <dd>{current.audio || "English"}</dd>
-            </div>
-            <div>
-              <dt>Subtitles</dt>
-              <dd>{current.subtitles || "Hindi"}</dd>
-            </div>
-            <div>
-              <dt>Privacy</dt>
-              <dd>{current.privacy || "private"}</dd>
-            </div>
-            <div>
-              <dt>AI Writer & Model</dt>
-              <dd>{activeModel}</dd>
-            </div>
-            <div>
-              <dt>Voice</dt>
-              <dd>{current.voice || "Automatic"}</dd>
-            </div>
-            <div>
-              <dt>Length / coverage</dt>
-              <dd>
-                {current.duration || 45}s · {current.city || "Nationwide"}
-              </dd>
-            </div>
+            <div><dt>Audio</dt><dd>{current.audio || "English"}</dd></div>
+            <div><dt>Subtitles</dt><dd>{current.subtitles || "Hindi"}</dd></div>
+            <div><dt>Privacy</dt><dd>{current.privacy || "private"}</dd></div>
+            <div><dt>AI Writer & Model</dt><dd>{activeModel}</dd></div>
+            <div><dt>Voice</dt><dd>{current.voice || "Automatic"}</dd></div>
+            <div><dt>Length / coverage</dt><dd>{current.duration || 45}s · {current.city || "Nationwide"}</dd></div>
           </dl>
-          <button className="text-action" onClick={() => navigate("Customization")}>
-            Change defaults & models
-          </button>
+          <button className="text-action" onClick={() => navigate("Customization")}>Change defaults & models</button>
         </article>
       </section>
 
@@ -1675,9 +1460,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               <button className="secondary compact-btn" disabled={triggering} onClick={triggerScheduledNow}>
                 {triggering ? "Starting…" : "Run scheduled job now"}
               </button>
-              <button className="primary compact-btn" onClick={() => navigate("Schedule")}>
-                Configure schedule
-              </button>
+              <button className="primary compact-btn" onClick={() => navigate("Schedule")}>Configure schedule</button>
             </>
           )}
         </div>
@@ -1695,15 +1478,11 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
           <div>
             <span className="section-label">LATEST COMPLETED / ACTIVE VIDEO</span>
             <h3>{data.current_job.title}</h3>
-            <p>
-              {data.current_job.topic || "Video generation"} · {formatDate(data.current_job.created_at)}
-            </p>
+            <p>{data.current_job.topic || "Video generation"} · {formatDate(data.current_job.created_at)}</p>
           </div>
           <div>
             <StatusPill status={data.current_job.status} />
-            <button className="text-action" onClick={() => navigate("History", "adhoc")}>
-              View details
-            </button>
+            <button className="text-action" onClick={() => navigate("History", "adhoc")}>View details</button>
           </div>
         </article>
       )}
@@ -1713,7 +1492,10 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
 
 function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
+  const providerConfig = buildProviderConfig(defaults);
+  const cinematicModels = buildCinematicModels(defaults);
   const initialProvider = defaults.llm_provider || "groq";
+
   const [form, setForm] = useState({
     ai_film_mode: false,
     topic_mode: "auto",
@@ -1732,7 +1514,7 @@ function Generate({ data, voices, session, onDone, notify }) {
     country: defaults.country || "IN",
     allow_another_today: true,
     ai_savings_percent: Number(defaults.ai_savings_percent || 0),
-    cinematic_model: defaults.cinematic_model || "free-flux-cinema", 
+    cinematic_model: defaults.cinematic_model || "free-flux-cinema",
   });
 
   const [ideaBusy, setIdeaBusy] = useState(false);
@@ -1861,7 +1643,7 @@ function Generate({ data, voices, session, onDone, notify }) {
   };
 
   const compatible = voices.filter((v) => v.language === form.audio_language || v.language === "Multilingual");
-  const activeProviderCfg = PROVIDER_CONFIG[form.llm_provider] || PROVIDER_CONFIG.groq;
+  const activeProviderCfg = providerConfig[form.llm_provider] || BASE_PROVIDER_CONFIG.groq;
 
   return (
     <form className="generate-layout" onSubmit={submit}>
@@ -1880,11 +1662,7 @@ function Generate({ data, voices, session, onDone, notify }) {
             cursor: "pointer",
           }}
         >
-          <input
-            type="checkbox"
-            checked={isFilm}
-            onChange={(e) => set("ai_film_mode", e.target.checked)}
-          />
+          <input type="checkbox" checked={isFilm} onChange={(e) => set("ai_film_mode", e.target.checked)} />
           <div>
             <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
               🎬 100% AI Cinematic Film Mode (Real-motion Reels / Movie Short — No slides or cards)
@@ -1897,18 +1675,10 @@ function Generate({ data, voices, session, onDone, notify }) {
 
         <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: 0, opacity: isFilm ? 0.42 : 1 }}>
           <div className="segmented">
-            <button
-              type="button"
-              className={form.topic_mode === "auto" ? "active" : ""}
-              onClick={() => switchTopicMode("auto")}
-            >
+            <button type="button" className={form.topic_mode === "auto" ? "active" : ""} onClick={() => switchTopicMode("auto")}>
               ⚡ Automatic trending (Ad-hoc)
             </button>
-            <button
-              type="button"
-              className={form.topic_mode === "manual" ? "active" : ""}
-              onClick={() => switchTopicMode("manual")}
-            >
+            <button type="button" className={form.topic_mode === "manual" ? "active" : ""} onClick={() => switchTopicMode("manual")}>
               ✍️ Manual / Custom topic
             </button>
           </div>
@@ -1967,7 +1737,7 @@ function Generate({ data, voices, session, onDone, notify }) {
             onChange={(e) => set("guidance", e.target.value)}
             placeholder={
               isFilm
-                ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt (lens, motion, lighting, spoken line, room ambience, negative constraints)…"
+                ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt…"
                 : "Click '✨ Generate AI Idea' or write your creative direction…"
             }
             maxLength="750"
@@ -2016,7 +1786,7 @@ function Generate({ data, voices, session, onDone, notify }) {
                 }));
               }}
             >
-              {Object.entries(PROVIDER_CONFIG).map(([k, cfg]) => (
+              {Object.entries(providerConfig).map(([k, cfg]) => (
                 <option value={k} key={k}>{cfg.label}</option>
               ))}
             </select>
@@ -2024,11 +1794,16 @@ function Generate({ data, voices, session, onDone, notify }) {
 
           <label>
             {activeProviderCfg.label} model
-            <select value={form.llm_model} onChange={(e) => set("llm_model", e.target.value)}>
-              {activeProviderCfg.models.map((m) => (
+            <input
+              list="generate-provider-models"
+              value={form.llm_model}
+              onChange={(e) => set("llm_model", e.target.value)}
+            />
+            <datalist id="generate-provider-models">
+              {(activeProviderCfg.models || []).map((m) => (
                 <option value={m.value} key={m.value}>{m.label}</option>
               ))}
-            </select>
+            </datalist>
           </label>
 
           <label>
@@ -2077,19 +1852,20 @@ function Generate({ data, voices, session, onDone, notify }) {
             </label>
           </div>
         </fieldset>
-            {isFilm && (
-       <label style={{ display: "block", marginBottom: "12px" }}>
-         🎬 Cinematic Video Engine
-         <select value={form.cinematic_model} onChange={(e) => set("cinematic_model", e.target.value)}>
-           {CINEMATIC_MODELS.map((cm) => (
-             <option value={cm.value} key={cm.value}>{cm.label}</option>
-           ))}
-         </select>
-         <small className="muted">
-           Prompt & dialogue are written by <strong>{activeProviderCfg.label} ({form.llm_model})</strong> with 4x auto-retry.
-         </small>
-       </label>
-     )}
+
+        {isFilm && (
+          <label style={{ display: "block", marginBottom: "12px" }}>
+            🎬 Cinematic Video Engine
+            <select value={form.cinematic_model} onChange={(e) => set("cinematic_model", e.target.value)}>
+              {cinematicModels.map((cm) => (
+                <option value={cm.value} key={cm.value}>{cm.label}</option>
+              ))}
+            </select>
+            <small className="muted">
+              Prompt & dialogue are written by <strong>{activeProviderCfg.label} ({form.llm_model})</strong> with 4x auto-retry.
+            </small>
+          </label>
+        )}
 
         <button className="primary wide" disabled={busy}>
           {busy ? "Queuing…" : isFilm ? `🎬 Generate ${form.duration}s AI Cinematic Film` : `Generate ${form.duration}s Short`}
@@ -2242,7 +2018,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
   const nonFailed = jobs.filter((j) => !failedStatuses.has(j.status));
 
-  // Separate Studio-created videos from external YouTube-synced videos
   const studioJobs = nonFailed.filter((j) => getJobSource(j) !== "youtube_sync");
   const youtubeExternalJobs = nonFailed.filter((j) => getJobSource(j) === "youtube_sync");
 
@@ -2340,52 +2115,31 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           {job.description && (
             <details className="dropdown-details">
               <summary>Description and sources</summary>
-              <div className="details-body">
-                <p>{job.description}</p>
-              </div>
+              <div className="details-body"><p>{job.description}</p></div>
             </details>
           )}
         </div>
         <div className="row-actions">
           {job.video_path && src !== "youtube_sync" && (
-            <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
-              Preview
-            </a>
+            <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">Preview</a>
           )}
           {job.youtube_url && job.youtube_url !== "#" && (
-            <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
-              YouTube
-            </a>
+            <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">YouTube</a>
           )}
           {["approved", "upload_failed"].includes(job.status) && (
-            <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
-              Upload
-            </button>
+            <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
           )}
           {["awaiting_approval", "approved"].includes(job.status) && (
-            <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
-              Resend Telegram
-            </button>
+            <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>Resend Telegram</button>
           )}
           {job.youtube_url && job.youtube_url !== "#" && (
-            <button
-              className="danger compact-btn"
-              disabled={Boolean(working)}
-              onClick={() => act("delete_job", job, true)}
-              title="Deletes video from YouTube channel AND removes record from dashboard"
-            >
+            <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, true)}>
               Delete + YouTube
             </button>
           )}
-            <button
-            className="secondary compact-btn"
-            disabled={Boolean(working)}
-            onClick={() => act("delete_job", job, false)}
-            title="Deletes this video record from Supabase"
-          >
+          <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
             Delete from Studio
           </button>
-
         </div>
       </article>
     );
@@ -2454,7 +2208,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       ) : tab === "youtube" ? (
         <>
           <div className="toolbar">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search external YouTube channel videos (not created in Studio)…" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search external YouTube channel videos…" />
           </div>
           <div className="history-list">
             {visibleYoutube.map(renderVideoCard)}
@@ -2469,11 +2223,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       ) : tab === "failed" ? (
         <>
           <div className="toolbar">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search failed jobs by title, topic, or error…"
-            />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search failed jobs by title, topic, or error…" />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="all">All failed statuses</option>
               <option value="failed">Failed</option>
@@ -2499,20 +2249,15 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                         <StatusPill status={job.status} />
                       </div>
                       <p>
-                        <strong style={{ color: badge.color }}>{badge.label}</strong> · {job.topic || "Video generation"} ·{" "}
-                        {formatDate(job.created_at)}
+                        <strong style={{ color: badge.color }}>{badge.label}</strong> · {job.topic || "Video generation"} · {formatDate(job.created_at)}
                       </p>
                       {job.error && <p className="notice error">{job.error}</p>}
                     </div>
                     <div className="row-actions">
                       {job.status === "upload_failed" && (
-                        <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
-                          Retry upload
-                        </button>
+                        <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Retry upload</button>
                       )}
-                      <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-                        Delete
-                      </button>
+                      <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>Delete</button>
                     </div>
                   </article>
                 );
@@ -2536,9 +2281,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   : "Automatic schedule is paused"}
               </h3>
               <p className="muted">
-                {settings?.schedule?.enabled && nextScheduleSlots[0]
-                  ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} · `
-                  : ""}
+                {settings?.schedule?.enabled && nextScheduleSlots[0] ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} · ` : ""}
                 Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} ·{" "}
                 {settings?.schedule?.audio_language || settings?.audio_language || "English"} audio /{" "}
                 {settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi"} subs ·{" "}
@@ -2547,7 +2290,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               </p>
             </div>
             <StatusPill
-              status={settings?.schedule?.enabled ? "uploaded" : "idle"}
+              status={settings?.schedule?.enabled ? "active" : "paused"}
               label={settings?.schedule?.enabled ? "Active" : "Paused"}
             />
           </div>
@@ -2586,8 +2329,8 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                         ? "uploaded"
                         : "running"
                       : st === "active"
-                      ? "uploaded"
-                      : "idle";
+                      ? "active"
+                      : "paused";
                     const pillLabel = isRun
                       ? `Run · ${String(st).replaceAll("_", " ")}`
                       : st === "active"
@@ -3010,11 +2753,7 @@ function Analytics({ data, reload, session, notify }) {
                     </span>
                     <strong>{v.views.toLocaleString()}</strong>
                   </div>
-                  <progress
-                    style={{ width: "100%", height: "8px", accentColor: "#2563eb" }}
-                    max={maxTopViews}
-                    value={v.views}
-                  />
+                  <progress style={{ width: "100%", height: "8px", accentColor: "#2563eb" }} max={maxTopViews} value={v.views} />
                 </div>
               ))}
               {!topTenVideos.length && <p className="muted">No videos match the current filters.</p>}
@@ -3045,15 +2784,9 @@ function Analytics({ data, reload, session, notify }) {
                       <tr key={v.video_id}>
                         <td style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                           {v.thumbnail && (
-                            <img
-                              src={v.thumbnail}
-                              alt=""
-                              style={{ width: "44px", height: "32px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }}
-                            />
+                            <img src={v.thumbnail} alt="" style={{ width: "44px", height: "32px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }} />
                           )}
-                          <a href={v.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>
-                            {v.title}
-                          </a>
+                          <a href={v.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{v.title}</a>
                         </td>
                         <td>
                           <span style={{ fontSize: "0.76rem", fontWeight: 600, color: v.source === "studio" ? "#2563eb" : "#64748b" }}>
@@ -3061,7 +2794,7 @@ function Analytics({ data, reload, session, notify }) {
                           </span>
                         </td>
                         <td>{formatDate(v.published_at)}</td>
-                        <td><StatusPill status={v.privacy === "public" ? "uploaded" : "idle"} label={v.privacy} /></td>
+                        <td><StatusPill status={v.privacy === "public" ? "active" : "paused"} label={v.privacy} /></td>
                         <td><strong>{v.views.toLocaleString()}</strong></td>
                         <td>{v.likes.toLocaleString()}</td>
                         <td>{v.comments.toLocaleString()}</td>
@@ -3126,9 +2859,7 @@ function Analytics({ data, reload, session, notify }) {
                 </select>
               </label>
             </div>
-            <button className="primary" onClick={applyFilters}>
-              Apply filters
-            </button>
+            <button className="primary" onClick={applyFilters}>Apply filters</button>
           </section>
 
           <section className="metrics-grid compact-metrics">
@@ -3299,9 +3030,7 @@ function Voices({ voices, session, reload, notify }) {
                 <span className="voice-avatar">{v.name.slice(0, 2).toUpperCase()}</span>
                 <div className="voice-info">
                   <strong>{v.name}</strong>
-                  <p>
-                    {v.language} · {v.provider || "Saved profile"}
-                  </p>
+                  <p>{v.language} · {v.provider || "Saved profile"}</p>
                   {custom && v.voice_id && <small className="voice-id-chip">ID: {v.voice_id}</small>}
                 </div>
                 {custom && (
@@ -3346,12 +3075,8 @@ function Voices({ voices, session, reload, notify }) {
               </label>
             </div>
             <div className="button-row form-actions-row">
-              <button className="primary" disabled={busy}>
-                Save changes
-              </button>
-              <button type="button" className="secondary" onClick={() => setEditing(null)}>
-                Cancel
-              </button>
+              <button className="primary" disabled={busy}>Save changes</button>
+              <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
             </div>
           </form>
         )}
@@ -3377,9 +3102,7 @@ function Voices({ voices, session, reload, notify }) {
             <input required placeholder="Paste voice ID from ElevenLabs" value={form.voice_id} onChange={(e) => setForm({ ...form, voice_id: e.target.value })} />
           </label>
           <div className="span-two form-actions-row">
-            <button className="primary" disabled={busy}>
-              Save voice
-            </button>
+            <button className="primary" disabled={busy}>Save voice</button>
           </div>
         </form>
       </details>
@@ -3405,21 +3128,26 @@ function Customization({ settings, session, reload, notify, navigate }) {
   }, [settings]);
 
   const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
+  const providerConfig = buildProviderConfig(form);
+  const cinematicModels = buildCinematicModels(form);
   const selectedProvider = form.llm_provider || "groq";
-  const providerMeta = PROVIDER_CONFIG[selectedProvider] || PROVIDER_CONFIG.groq;
+  const providerMeta = providerConfig[selectedProvider] || BASE_PROVIDER_CONFIG.groq;
 
-  const currentModelField =
-    selectedProvider === "anthropic"
-      ? "anthropic_model"
-      : selectedProvider === "groq"
-      ? "groq_model"
-      : selectedProvider === "openrouter"
-      ? "openrouter_model"
-      : selectedProvider === "openai"
-      ? "openai_model"
-      : "gemini_model";
+  const currentModelField = String(selectedProvider).startsWith("custom:")
+    ? "custom_active_model"
+    : selectedProvider === "anthropic"
+    ? "anthropic_model"
+    : selectedProvider === "groq"
+    ? "groq_model"
+    : selectedProvider === "openrouter"
+    ? "openrouter_model"
+    : selectedProvider === "openai"
+    ? "openai_model"
+    : "gemini_model";
 
-  const currentModelValue = form[currentModelField] || providerMeta.defaultModel;
+  const currentModelValue = String(selectedProvider).startsWith("custom:")
+    ? form.custom_ai_models?.[selectedProvider] || providerMeta.defaultModel
+    : form[currentModelField] || providerMeta.defaultModel;
 
   const generateEditorialRule = async () => {
     setIdeaBusy(true);
@@ -3453,10 +3181,15 @@ function Customization({ settings, session, reload, notify, navigate }) {
   const save = async (e) => {
     e.preventDefault();
     try {
+      const nextCustomModels = String(selectedProvider).startsWith("custom:")
+        ? { ...(form.custom_ai_models || {}), [selectedProvider]: currentModelValue }
+        : form.custom_ai_models || {};
+
       const payload = {
         ...form,
         cities: form.cities,
         city: form.cities.join(", "),
+        custom_ai_models: nextCustomModels,
         active_model: currentModelValue,
       };
       await callApi("save_settings", { settings: payload }, session);
@@ -3544,9 +3277,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
             Default duration (you decide)
             <select value={form.duration} onChange={(e) => change("duration", Number(e.target.value))}>
               {DURATION_OPTIONS.map((d) => (
-                <option value={d.value} key={d.value}>
-                  {d.label}
-                </option>
+                <option value={d.value} key={d.value}>{d.label}</option>
               ))}
             </select>
           </label>
@@ -3557,12 +3288,23 @@ function Customization({ settings, session, reload, notify, navigate }) {
         <summary>AI model & narration provider</summary>
         <div className="details-body two-col">
           <label>
-            AI provider
+            AI provider (includes custom: providers)
             <select
               value={selectedProvider}
               onChange={(e) => {
                 const nextProv = e.target.value;
-                const cfg = PROVIDER_CONFIG[nextProv];
+                const cfg = providerConfig[nextProv] || BASE_PROVIDER_CONFIG.groq;
+                if (nextProv.startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    llm_provider: nextProv,
+                    custom_ai_models: {
+                      ...(prev.custom_ai_models || {}),
+                      [nextProv]: prev.custom_ai_models?.[nextProv] || cfg.defaultModel,
+                    },
+                  }));
+                  return;
+                }
                 const field =
                   nextProv === "anthropic"
                     ? "anthropic_model"
@@ -3580,10 +3322,8 @@ function Customization({ settings, session, reload, notify, navigate }) {
                 }));
               }}
             >
-              {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
-                <option value={key} key={key}>
-                  {cfg.label}
-                </option>
+              {Object.entries(providerConfig).map(([key, cfg]) => (
+                <option value={key} key={key}>{cfg.label}</option>
               ))}
             </select>
           </label>
@@ -3601,12 +3341,20 @@ function Customization({ settings, session, reload, notify, navigate }) {
             {providerMeta.label} model (preset)
             <select
               value={providerMeta.models.some((m) => m.value === currentModelValue) ? currentModelValue : ""}
-              onChange={(e) => e.target.value && change(currentModelField, e.target.value)}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                if (String(selectedProvider).startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    custom_ai_models: { ...(prev.custom_ai_models || {}), [selectedProvider]: e.target.value },
+                  }));
+                } else {
+                  change(currentModelField, e.target.value);
+                }
+              }}
             >
               {providerMeta.models.map((m) => (
-                <option value={m.value} key={m.value}>
-                  {m.label}
-                </option>
+                <option value={m.value} key={m.value}>{m.label}</option>
               ))}
               {!providerMeta.models.some((m) => m.value === currentModelValue) && (
                 <option value="">Custom: {currentModelValue}</option>
@@ -3618,7 +3366,16 @@ function Customization({ settings, session, reload, notify, navigate }) {
             Selected {providerMeta.label} model ID (editable)
             <input
               value={currentModelValue}
-              onChange={(e) => change(currentModelField, e.target.value)}
+              onChange={(e) => {
+                if (String(selectedProvider).startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    custom_ai_models: { ...(prev.custom_ai_models || {}), [selectedProvider]: e.target.value },
+                  }));
+                } else {
+                  change(currentModelField, e.target.value);
+                }
+              }}
               placeholder={providerMeta.defaultModel}
             />
           </label>
@@ -3633,20 +3390,21 @@ function Customization({ settings, session, reload, notify, navigate }) {
               />
             </label>
           )}
-      <label className="span-two">
-         Default 100% AI Cinematic Film Engine (used when Cinematic Mode is checked)
-         <select
-           value={form.cinematic_model || "free-flux-cinema"}
-           onChange={(e) => change("cinematic_model", e.target.value)}
-         >
-           {CINEMATIC_MODELS.map((cm) => (
-             <option value={cm.value} key={cm.value}>{cm.label}</option>
-           ))}
-         </select>
-         <small className="muted">
-           Start with <strong>Free Flux Photoreal 9:16</strong> (100% free, zero extra keys). Your selected AI provider ({providerMeta.label}) always writes the cinematic shot prompts.
-         </small>
-       </label>
+
+          <label className="span-two">
+            Default 100% AI Cinematic Film Engine (includes custom Video APIs)
+            <select
+              value={form.cinematic_model || "free-flux-cinema"}
+              onChange={(e) => change("cinematic_model", e.target.value)}
+            >
+              {cinematicModels.map((cm) => (
+                <option value={cm.value} key={cm.value}>{cm.label}</option>
+              ))}
+            </select>
+            <small className="muted">
+              Start with <strong>Free Flux Photoreal 9:16</strong> (100% free, zero extra keys). Your selected AI provider ({providerMeta.label}) always writes the cinematic shot prompts.
+            </small>
+          </label>
 
           <label className="span-two">
             Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
@@ -3681,8 +3439,10 @@ function Customization({ settings, session, reload, notify, navigate }) {
   );
 }
 
-function Schedule({ settings, voices = [], workflowCron, session, reload, notify, navigate }) {
+function Schedule({ settings, voices = [], session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
+  const providerConfig = buildProviderConfig(settings);
+  const cinematicModels = buildCinematicModels(settings);
   const initialProv = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
   const [form, setForm] = useState(settings?.schedule || fallback);
   const [runPrefs, setRunPrefs] = useState({
@@ -3735,7 +3495,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
   const isFilm = Boolean(runPrefs.ai_film_mode);
   const upcoming = getUpcomingRunsIST(form, 5);
-  const activeProvCfg = PROVIDER_CONFIG[runPrefs.llm_provider] || PROVIDER_CONFIG.groq;
+  const activeProvCfg = providerConfig[runPrefs.llm_provider] || BASE_PROVIDER_CONFIG.groq;
   const compatibleVoices = (voices || []).filter(
     (v) => v.language === runPrefs.audio_language || v.language === "Multilingual"
   );
@@ -3825,7 +3585,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
             <span className="section-label">AUTOMATIC VIDEO CREATION · 4X AUTO-RETRY ENABLED</span>
             <h2>Schedule configuration</h2>
           </div>
-          <StatusPill status={form.enabled ? "uploaded" : "idle"} label={form.enabled ? "Scheduled" : "Paused"} />
+          <StatusPill status={form.enabled ? "active" : "paused"} label={form.enabled ? "Scheduled" : "Paused"} />
         </div>
         <p className="muted">
           Dispatches at your exact <strong>IST minute</strong> with automatic <strong>4-attempt timeout/error retry</strong> so scheduled runs always complete reliably.
@@ -3833,33 +3593,19 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
         <form onSubmit={save}>
           <label className="check schedule-check">
-            <input
-              type="checkbox"
-              checked={Boolean(form.enabled)}
-              onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-            />
+            <input type="checkbox" checked={Boolean(form.enabled)} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
             <span>Enable automatic scheduled video creation</span>
           </label>
 
           <label className="narrow-field">
             Daily start time (IST)
-            <input
-              type="time"
-              required
-              value={form.time || "09:00"}
-              onChange={(e) => setForm({ ...form, time: e.target.value })}
-            />
+            <input type="time" required value={form.time || "09:00"} onChange={(e) => setForm({ ...form, time: e.target.value })} />
           </label>
 
           <label>Active days of week</label>
           <div className="day-picker">
             {dayNames.map((name, index) => (
-              <button
-                type="button"
-                key={name}
-                className={form.days?.includes(index) ? "active" : ""}
-                onClick={() => toggle(index)}
-              >
+              <button type="button" key={name} className={form.days?.includes(index) ? "active" : ""} onClick={() => toggle(index)}>
                 {name}
               </button>
             ))}
@@ -3876,11 +3622,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
               cursor: "pointer",
             }}
           >
-            <input
-              type="checkbox"
-              checked={isFilm}
-              onChange={(e) => setRunPrefs((p) => ({ ...p, ai_film_mode: e.target.checked }))}
-            />
+            <input type="checkbox" checked={isFilm} onChange={(e) => setRunPrefs((p) => ({ ...p, ai_film_mode: e.target.checked }))} />
             <div>
               <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
                 🎬 100% AI Cinematic Film Mode (Full-screen movie short — No slides or cards)
@@ -3894,11 +3636,8 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
           {isFilm && (
             <label style={{ marginTop: "12px", display: "block" }}>
               🎬 Scheduled Cinematic Video Engine
-              <select
-                value={runPrefs.cinematic_model}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, cinematic_model: e.target.value }))}
-              >
-                {CINEMATIC_MODELS.map((cm) => (
+              <select value={runPrefs.cinematic_model} onChange={(e) => setRunPrefs((p) => ({ ...p, cinematic_model: e.target.value }))}>
+                {cinematicModels.map((cm) => (
                   <option value={cm.value} key={cm.value}>{cm.label}</option>
                 ))}
               </select>
@@ -3919,7 +3658,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
                   }));
                 }}
               >
-                {Object.entries(PROVIDER_CONFIG).map(([key, cfg]) => (
+                {Object.entries(providerConfig).map(([key, cfg]) => (
                   <option value={key} key={key}>{cfg.label}</option>
                 ))}
               </select>
@@ -3927,22 +3666,21 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
             <label>
               {activeProvCfg.label} model
-              <select
+              <input
+                list="schedule-provider-models"
                 value={runPrefs.llm_model}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, llm_model: e.target.value }))}
-              >
-                {activeProvCfg.models.map((m) => (
+              />
+              <datalist id="schedule-provider-models">
+                {(activeProvCfg.models || []).map((m) => (
                   <option value={m.value} key={m.value}>{m.label}</option>
                 ))}
-              </select>
+              </datalist>
             </label>
 
             <label>
               Scheduled audio / dialogue
-              <select
-                value={runPrefs.audio_language}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, audio_language: e.target.value, voice_id: "" }))}
-              >
+              <select value={runPrefs.audio_language} onChange={(e) => setRunPrefs((p) => ({ ...p, audio_language: e.target.value, voice_id: "" }))}>
                 <option value="English">English</option>
                 <option value="Hindi">Hindi</option>
               </select>
@@ -3950,11 +3688,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
             <label style={{ opacity: isFilm ? 0.4 : 1 }}>
               Scheduled subtitles {isFilm ? "(Disabled in Film)" : ""}
-              <select
-                disabled={isFilm}
-                value={runPrefs.subtitle_language}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}
-              >
+              <select disabled={isFilm} value={runPrefs.subtitle_language} onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}>
                 <option value="Hindi">Hindi</option>
                 <option value="English">English</option>
               </select>
@@ -3962,10 +3696,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
             <label>
               Scheduled duration
-              <select
-                value={runPrefs.duration}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, duration: Number(e.target.value) }))}
-              >
+              <select value={runPrefs.duration} onChange={(e) => setRunPrefs((p) => ({ ...p, duration: Number(e.target.value) }))}>
                 {DURATION_OPTIONS.map((d) => (
                   <option value={d.value} key={d.value}>{d.label}</option>
                 ))}
@@ -3974,10 +3705,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
             <label>
               After approval (YouTube privacy)
-              <select
-                value={runPrefs.privacy}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, privacy: e.target.value }))}
-              >
+              <select value={runPrefs.privacy} onChange={(e) => setRunPrefs((p) => ({ ...p, privacy: e.target.value }))}>
                 <option value="private">Private</option>
                 <option value="unlisted">Unlisted</option>
                 <option value="public">Public</option>
@@ -4023,11 +3751,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
                 maxLength="600"
                 value={runPrefs.story_background}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, story_background: e.target.value }))}
-                placeholder={
-                  isFilm
-                    ? "Enter a product, story, kids animation, or mood seed, then click '🎬 Generate AI Film Prompt' below…"
-                    : "Enter any creative theme, kids rhyme, or global context, then click '✨ Generate AI Idea' below…"
-                }
+                placeholder={isFilm ? "Enter a product, story, kids animation, or mood seed…" : "Enter any creative theme, kids rhyme, or global context…"}
               />
             </label>
 
@@ -4045,26 +3769,16 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
                 maxLength="650"
                 value={runPrefs.guidance}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
-                placeholder={
-                  isFilm
-                    ? "Camera lens, slow pullback/macro motion, lighting, spoken line & ambient soundscape…"
-                    : "Hook angle, pacing, and visual direction for scheduled runs…"
-                }
+                placeholder={isFilm ? "Camera lens, slow pullback/macro motion, lighting, spoken line…" : "Hook angle, pacing, and visual direction for scheduled runs…"}
               />
             </div>
           </div>
 
-          <fieldset
-            disabled={isFilm}
-            style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}
-          >
+          <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}>
             <div className="two-col">
               <label>
                 Scheduled voice
-                <select
-                  value={runPrefs.voice_id}
-                  onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}
-                >
+                <select value={runPrefs.voice_id} onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}>
                   <option value="">Expressive Shorts voice (Auto)</option>
                   {compatibleVoices.map((v) => (
                     <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
@@ -4074,10 +3788,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
               <label>
                 Visual style
-                <select
-                  value={runPrefs.visual_mode}
-                  onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}
-                >
+                <select value={runPrefs.visual_mode} onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}>
                   <option value="multi_source">Photos + AI scene visuals (No text on cards)</option>
                   <option value="cards_only">Pure visual artwork</option>
                 </select>
@@ -4098,15 +3809,11 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
           </fieldset>
 
           <div className="button-row form-actions-row">
-            <button className="primary" disabled={busy}>
-              {busy ? "Saving…" : "Save schedule"}
-            </button>
+            <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save schedule"}</button>
             <button type="button" className="secondary" disabled={testing} onClick={runNow}>
               {testing ? "Triggering…" : "▶ Run scheduled job now"}
             </button>
-            <button type="button" className="secondary" onClick={() => navigate("History", "schedule")}>
-              Schedule history
-            </button>
+            <button type="button" className="secondary" onClick={() => navigate("History", "schedule")}>Schedule history</button>
           </div>
         </form>
       </section>
@@ -4116,22 +3823,10 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
         <h2>Live schedule status</h2>
         <div className="selection-card" style={{ marginBottom: "18px" }}>
           <dl>
-            <div>
-              <dt>Exact-Minute Trigger</dt>
-              <dd style={{ color: "var(--green)" }}>Supabase pg_cron · 4x Auto-Retry</dd>
-            </div>
-            <div>
-              <dt>Render Engine</dt>
-              <dd>{isFilm ? `🎬 AI Film (${runPrefs.cinematic_model})` : `${runPrefs.audio_language} · ${runPrefs.subtitle_language} subs`}</dd>
-            </div>
-            <div>
-              <dt>AI Writer</dt>
-              <dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd>
-            </div>
-            <div>
-              <dt>Duration & Privacy</dt>
-              <dd>{runPrefs.duration}s · {runPrefs.privacy}</dd>
-            </div>
+            <div><dt>Exact-Minute Trigger</dt><dd style={{ color: "var(--green)" }}>Supabase pg_cron · 4x Auto-Retry</dd></div>
+            <div><dt>Render Engine</dt><dd>{isFilm ? `🎬 AI Film (${runPrefs.cinematic_model})` : `${runPrefs.audio_language} · ${runPrefs.subtitle_language} subs`}</dd></div>
+            <div><dt>AI Writer</dt><dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd></div>
+            <div><dt>Duration & Privacy</dt><dd>{runPrefs.duration}s · {runPrefs.privacy}</dd></div>
           </dl>
         </div>
 
@@ -4153,7 +3848,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
   );
 }
 
-function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, user }) {
+function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, settings, onSettingsUpdated, refreshTick }) {
   const [checking, setChecking] = useState(false);
   const [syncingBoth, setSyncingBoth] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
@@ -4165,6 +3860,19 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   const [catFilter, setCatFilter] = useState("all");
   const [locFilter, setLocFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(() => localStorage.getItem("dismissed_edge_pat_notice") === "1");
+
+  const [showVideoApiModal, setShowVideoApiModal] = useState(false);
+  const [videoApiForm, setVideoApiForm] = useState({
+    display_name: "",
+    secret_key: "",
+    secret_value: "",
+    api_url: "",
+    auth_header: "Authorization",
+    auth_prefix: "Bearer ",
+    default_model: "",
+    register_custom_ai: false,
+  });
 
   const runLiveCheck = useCallback(
     async (showToast = false) => {
@@ -4184,10 +3892,8 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   useEffect(() => {
     const hasCatalog = Array.isArray(details?.__catalog) && details.__catalog.length > 0;
     const ageMs = checkedAt ? Date.now() - new Date(checkedAt).getTime() : Infinity;
-    if (!hasCatalog || ageMs > 3600_000) runLiveCheck(false);
-    const timer = setInterval(() => runLiveCheck(false), 3600_000);
-    return () => clearInterval(timer);
-  }, [checkedAt, details?.__catalog, runLiveCheck]);
+    if (!hasCatalog || ageMs > 3600_000 || refreshTick > 0) runLiveCheck(false);
+  }, [checkedAt, details?.__catalog, refreshTick, runLiveCheck]);
 
   const handleSyncBothWays = async () => {
     setSyncingBoth(true);
@@ -4265,11 +3971,104 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
         },
         session
       );
+      if (targetEnv === "SUPABASE_ACCESS_TOKEN") {
+        localStorage.setItem("dismissed_edge_pat_notice", "1");
+        setDismissedEdgeNotice(true);
+      }
       notify(res.message || `Saved ${targetEnv}.`);
       setActiveEditor(null);
       setSecretValue("");
       setCustomName("");
       await runLiveCheck(false);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const saveGenericVideoGeneratorApi = async (e) => {
+    e.preventDefault();
+    const cleanName = videoApiForm.display_name.trim() || "Custom Video API";
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom_api";
+    const envKey = (videoApiForm.secret_key || `${slug}_api_key`)
+      .trim()
+      .replace(/[^A-Za-z0-9_]/g, "_")
+      .toUpperCase();
+
+    if (!videoApiForm.api_url.trim() || !videoApiForm.secret_value.trim()) {
+      notify("Enter API URL and API key/secret value.", "error");
+      return;
+    }
+
+    setSavingSecret(true);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: { [envKey]: videoApiForm.secret_value.trim() },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+
+      const existingVideos = Array.isArray(settings?.custom_video_generators) ? settings.custom_video_generators : [];
+      const vidId = `custom_vid:${slug}`;
+      const nextVideos = [
+        ...existingVideos.filter((v) => v.id !== vidId),
+        {
+          id: vidId,
+          display_name: cleanName,
+          secret_key: envKey,
+          api_url: videoApiForm.api_url.trim(),
+          auth_header: videoApiForm.auth_header.trim() || "Authorization",
+          auth_prefix: videoApiForm.auth_prefix ?? "Bearer ",
+          default_model: videoApiForm.default_model.trim() || "default",
+        },
+      ];
+
+      const existingAi = Array.isArray(settings?.custom_ai_providers) ? settings.custom_ai_providers : [];
+      const customAiId = `custom:${slug}`;
+      const nextAi = videoApiForm.register_custom_ai
+        ? [
+            ...existingAi.filter((a) => a.id !== customAiId),
+            {
+              id: customAiId,
+              display_name: cleanName,
+              secret_key: envKey,
+              api_url: videoApiForm.api_url.trim(),
+              default_model: videoApiForm.default_model.trim() || "default",
+            },
+          ]
+        : existingAi;
+
+      await callApi(
+        "save_settings",
+        {
+          settings: {
+            ...(settings || {}),
+            custom_video_generators: nextVideos,
+            custom_ai_providers: nextAi,
+          },
+        },
+        session
+      );
+
+      notify(`Saved "${cleanName}" (${envKey}) — now available in video generator dropdowns!`);
+      setShowVideoApiModal(false);
+      setVideoApiForm({
+        display_name: "",
+        secret_key: "",
+        secret_value: "",
+        api_url: "",
+        auth_header: "Authorization",
+        auth_prefix: "Bearer ",
+        default_model: "",
+        register_custom_ai: false,
+      });
+      await runLiveCheck(false);
+      onSettingsUpdated?.();
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -4286,6 +4085,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
 
   const catalog = Array.isArray(details?.__catalog) ? details.__catalog : [];
   const edgeSyncConnected = Boolean(details?.__edge_sync_connected);
+  const hasSupabasePat = catalog.some((x) => x.keyName === "SUPABASE_ACCESS_TOKEN" && x.ok);
 
   const filteredCatalog = catalog.filter((item) => {
     const matchCat =
@@ -4335,6 +4135,9 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
                   {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub & Edge"}
                 </button>
+                <button type="button" className="secondary compact-btn" onClick={() => setShowVideoApiModal(true)}>
+                  + Add Video Generator API
+                </button>
                 <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
                   + Add Secret / API
                 </button>
@@ -4346,7 +4149,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
           </div>
         </div>
 
-        {!edgeSyncConnected && user?.role === "superadmin" && (
+        {!checking && catalog.length > 0 && !edgeSyncConnected && !hasSupabasePat && !dismissedEdgeNotice && user?.role === "superadmin" && (
           <div
             style={{
               margin: "12px 0",
@@ -4355,13 +4158,29 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
               border: "1px solid rgba(217,119,6,0.4)",
               background: "rgba(245,158,11,0.08)",
               fontSize: "0.84rem",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "12px",
             }}
           >
-            <strong>Want secrets added here to also appear on Supabase’s "Edge Function Secrets" page?</strong> Create a Personal Access Token (<code>sbp_...</code>) at{" "}
-            <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer">
-              supabase.com/dashboard/account/tokens
-            </a>{" "}
-            and save it once as <code>SUPABASE_ACCESS_TOKEN</code> below.
+            <div>
+              <strong>Want secrets added here to also appear on Supabase’s "Edge Function Secrets" page?</strong> Create a Personal Access Token (<code>sbp_...</code>) at{" "}
+              <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer">
+                supabase.com/dashboard/account/tokens
+              </a>{" "}
+              and save it once as <code>SUPABASE_ACCESS_TOKEN</code> below.
+            </div>
+            <button
+              type="button"
+              className="secondary compact-btn"
+              onClick={() => {
+                localStorage.setItem("dismissed_edge_pat_notice", "1");
+                setDismissedEdgeNotice(true);
+              }}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -4379,12 +4198,32 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
           ))}
         </div>
 
+        {catFilter === "ai_provider" && user?.role === "superadmin" && (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "12px 14px",
+              borderRadius: "10px",
+              border: "1px solid rgba(37,99,235,0.28)",
+              background: "rgba(37,99,235,0.05)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div style={{ fontSize: "0.85rem" }}>
+              <strong>Add any AI or Video Generator API (generic URL + key):</strong> Once added, its display name appears in the video generator dropdowns and optionally under <code>custom:&lt;name&gt;</code>.
+            </div>
+            <button type="button" className="primary compact-btn" onClick={() => setShowVideoApiModal(true)}>
+              + Add Video Generator API
+            </button>
+          </div>
+        )}
+
         <div className="toolbar" style={{ marginBottom: "14px" }}>
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search secret name or env key (e.g. TEST, FAL_KEY, GEMINI_API_KEY)…"
-          />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secret name or env key…" />
           <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
             <option value="all">All locations</option>
             <option value="both">Synced (Supabase + GitHub)</option>
@@ -4410,44 +4249,30 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
               >
                 <span className={`health-dot ${item.ok ? "ok" : "missing"}`} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <strong style={{ wordBreak: "break-word" }}>{item.title}</strong>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                    <strong>{item.title}</strong>
                     {editable && (
                       <span style={{ display: "inline-flex", gap: "8px", flexShrink: 0 }}>
-                        <small style={{ fontWeight: 600, color: "var(--accent, #2563eb)" }}>
-                          {item.ok ? "Update" : "Add"}
-                        </small>
+                        <small style={{ fontWeight: 600, color: "var(--blue)" }}>{item.ok ? "Update" : "Add"}</small>
                         {canDelete && (
-                          <small
-                            style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }}
-                            onClick={(e) => handleDeleteSecret(item.keyName, e)}
-                          >
+                          <small style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }} onClick={(e) => handleDeleteSecret(item.keyName, e)}>
                             {deletingKey === item.keyName ? "…" : "Delete"}
                           </small>
                         )}
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: "0.75rem", fontFamily: "monospace", opacity: 0.78, marginTop: "2px" }}>
-                    {item.keyName}
-                  </div>
+                  <div className="secret-env-key">{item.keyName}</div>
                   <div className="chips" style={{ marginTop: "6px" }}>
                     <span>{CATEGORY_LABELS[item.category] || "Secret"}</span>
-                    {item.inStudio && (
-                      <span style={{ background: "rgba(124,58,237,0.13)", color: "#6d28d9" }}>Studio Vault</span>
-                    )}
-                    {item.inSupabaseEnv && (
-                      <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e" }}>Supabase Edge</span>
-                    )}
-                    {item.inGithub && (
-                      <span style={{ background: "rgba(37,99,235,0.14)", color: "#1d4ed8" }}>GitHub</span>
-                    )}
-                   {item.ok ? (
+                    {item.inStudio && <span style={{ background: "rgba(124,58,237,0.13)", color: "#6d28d9" }}>Studio Vault</span>}
+                    {item.inSupabaseEnv && <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e" }}>Supabase Edge</span>}
+                    {item.inGithub && <span style={{ background: "rgba(37,99,235,0.14)", color: "#1d4ed8" }}>GitHub</span>}
+                    {item.ok ? (
                       <span style={{ background: "rgba(15,159,110,0.15)", color: "#0f766e", fontWeight: 700 }}>Active</span>
                     ) : (
                       <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c", fontWeight: 700 }}>Missing</span>
                     )}
-
                   </div>
                 </div>
               </div>
@@ -4455,6 +4280,100 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
           })}
         </div>
       </section>
+
+      {showVideoApiModal && (
+        <div className="modal-backdrop" onClick={() => setShowVideoApiModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Add Video Generator / AI API</h3>
+              <button type="button" className="toast-close" onClick={() => setShowVideoApiModal(false)}>×</button>
+            </div>
+            <form onSubmit={saveGenericVideoGeneratorApi}>
+              <div className="two-col">
+                <label>
+                  Display name (shown in dropdown)
+                  <input
+                    required
+                    value={videoApiForm.display_name}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, display_name: e.target.value })}
+                    placeholder="e.g. Runway Gen-3 or Custom Replicate"
+                  />
+                </label>
+                <label>
+                  Secret / Env Key Name
+                  <input
+                    value={videoApiForm.secret_key}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, secret_key: e.target.value })}
+                    placeholder="e.g. CUSTOM_VIDEO_API_KEY"
+                  />
+                </label>
+                <label className="span-two">
+                  API Endpoint URL
+                  <input
+                    required
+                    type="url"
+                    value={videoApiForm.api_url}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, api_url: e.target.value })}
+                    placeholder="https://api.example.com/v1/generations"
+                  />
+                </label>
+                <label>
+                  Auth Header
+                  <input
+                    value={videoApiForm.auth_header}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, auth_header: e.target.value })}
+                    placeholder="Authorization"
+                  />
+                </label>
+                <label>
+                  Auth Prefix
+                  <input
+                    value={videoApiForm.auth_prefix}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, auth_prefix: e.target.value })}
+                    placeholder="Bearer "
+                  />
+                </label>
+                <label className="span-two">
+                  Default Model ID (optional)
+                  <input
+                    value={videoApiForm.default_model}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, default_model: e.target.value })}
+                    placeholder="e.g. gen3a_turbo"
+                  />
+                </label>
+                <label className="span-two">
+                  API Key / Secret Value
+                  <input
+                    required
+                    type="password"
+                    value={videoApiForm.secret_value}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, secret_value: e.target.value })}
+                    placeholder="Paste API key…"
+                  />
+                </label>
+              </div>
+              <label className="check" style={{ marginTop: "10px" }}>
+                <input
+                  type="checkbox"
+                  checked={videoApiForm.register_custom_ai}
+                  onChange={(e) => setVideoApiForm({ ...videoApiForm, register_custom_ai: e.target.checked })}
+                />
+                <span>Also add as custom:&lt;name&gt; in AI Director / Writer dropdown</span>
+              </label>
+              <label className="check" style={{ marginTop: "6px" }}>
+                <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                <span>Sync secret to Studio Vault + Supabase Edge Secrets + GitHub Actions</span>
+              </label>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={savingSecret}>
+                  {savingSecret ? "Saving…" : "Save API & Add to Dropdowns"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowVideoApiModal(false)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {activeEditor && (
         <div className="modal-backdrop" onClick={() => setActiveEditor(null)}>
@@ -4504,17 +4423,11 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
 
               <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
                 <div className="button-row">
-                  <button className="primary" disabled={savingSecret}>
-                    {savingSecret ? "Saving…" : "Save & sync"}
-                  </button>
+                  <button className="primary" disabled={savingSecret}>{savingSecret ? "Saving…" : "Save & sync"}</button>
                   <button type="button" className="secondary" onClick={() => setActiveEditor(null)}>Cancel</button>
                 </div>
                 {!activeEditor.isCustom && activeEditor.isConfigured && (
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={(e) => handleDeleteSecret(activeEditor.keyName, e)}
-                  >
+                  <button type="button" className="danger" onClick={(e) => handleDeleteSecret(activeEditor.keyName, e)}>
                     Delete everywhere
                   </button>
                 )}
@@ -4527,8 +4440,7 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   );
 }
 
-
-function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
+function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
   const empty = { display_name: "", username: "", password: "", role: "operator", telegram_chat_id: "" };
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -4561,7 +4473,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, refreshTick]);
 
   const deletedCount = users.filter((u) => u.is_deleted).length;
 
@@ -4732,9 +4644,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
             <span>Show deleted users ({deletedCount})</span>
           </label>
         </div>
-        <button type="button" className="primary" onClick={() => setShowAddModal(true)}>
-          + Add User
-        </button>
+        <button type="button" className="primary" onClick={() => setShowAddModal(true)}>+ Add User</button>
       </div>
 
       <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(148,163,184,0.2)" }}>
@@ -4789,7 +4699,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
             {visible.map((u) => {
               const isDeleted = Boolean(u.is_deleted);
               const isActive = !isDeleted && u.active !== false;
-              const pillStatus = isDeleted ? "failed" : isActive ? "uploaded" : "idle";
+              const pillStatus = isDeleted ? "deleted" : isActive ? "active" : "suspended";
               const pillLabel = isDeleted ? "Deleted" : isActive ? "Active" : "Suspended";
 
               return (
@@ -4842,9 +4752,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
             })}
             {!loading && !visible.length && (
               <tr>
-                <td colSpan="9" className="empty-state">
-                  No users match your filters.
-                </td>
+                <td colSpan="9" className="empty-state">No users match your filters.</td>
               </tr>
             )}
           </tbody>
@@ -4963,7 +4871,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated }) {
   );
 }
 
-function SecurityAuditPage({ session, notify }) {
+function SecurityAuditPage({ session, notify, refreshTick }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -4998,7 +4906,7 @@ function SecurityAuditPage({ session, notify }) {
     if (timeRange !== "custom" || customStart) {
       loadAudit();
     }
-  }, [loadAudit, timeRange, customStart]);
+  }, [loadAudit, timeRange, customStart, refreshTick]);
 
   const categories = [...new Set(events.map((x) => x.category).filter(Boolean))];
   const eventTypes = [...new Set(events.map((x) => x.event_type).filter(Boolean))];
@@ -5151,30 +5059,33 @@ function SecurityAuditPage({ session, notify }) {
             </tr>
           </thead>
           <tbody>
-            {visible.map((event) => (
-              <tr key={event.id}>
-                <td>{formatDate(event.created_at)}</td>
-                <td><span className="chip">{catLabel[event.category] || event.category}</span></td>
-                <td><strong>{event.username || "—"}</strong></td>
-                <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
-                <td>
-                  <StatusPill
-                    status={event.success ? "uploaded" : "failed"}
-                    label={formatStatusLabel(event)}
-                  />
-                </td>
-                <td>
-                  {event.ip_display || "—"}
-                  {event.device_summary && event.device_summary !== "—" ? (
-                    <>
-                      <br />
-                      <span className="muted">{event.device_summary}</span>
-                    </>
-                  ) : null}
-                </td>
-                <td className="muted">{event.details || "—"}</td>
-              </tr>
-            ))}
+            {visible.map((event) => {
+              const labelText = formatStatusLabel(event);
+              const pillStatus = !event.success || /blocked|failed|suspended|deleted/i.test(labelText)
+                ? "failed"
+                : /logged|superseded|paused|disabled/i.test(labelText)
+                ? "suspended"
+                : "active";
+              return (
+                <tr key={event.id}>
+                  <td>{formatDate(event.created_at)}</td>
+                  <td><span className="chip">{catLabel[event.category] || event.category}</span></td>
+                  <td><strong>{event.username || "—"}</strong></td>
+                  <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
+                  <td><StatusPill status={pillStatus} label={labelText} /></td>
+                  <td>
+                    {event.ip_display || "—"}
+                    {event.device_summary && event.device_summary !== "—" ? (
+                      <>
+                        <br />
+                        <span className="muted">{event.device_summary}</span>
+                      </>
+                    ) : null}
+                  </td>
+                  <td className="muted">{event.details || "—"}</td>
+                </tr>
+              );
+            })}
             {!loading && !visible.length && (
               <tr>
                 <td colSpan="7" className="empty-state">
@@ -5196,6 +5107,7 @@ export function App() {
   const [historyTabTarget, setHistoryTabTarget] = useState("");
   const [menu, setMenu] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [ready, setReady] = useState(PREVIEW);
   const [error, setError] = useState("");
   const [toast, setToast] = useState(null);
@@ -5229,7 +5141,7 @@ export function App() {
     toastTimer.current = setTimeout(() => setToast(null), 5500);
   }, []);
 
-    const savePrefs = (nextPrefs) => {
+  const savePrefs = (nextPrefs) => {
     const cleanPrefs = {
       timezone: nextPrefs?.timezone || "Asia/Kolkata",
       landingPage: validPages.has(nextPrefs?.landingPage) ? nextPrefs.landingPage : "Overview",
@@ -5270,7 +5182,6 @@ export function App() {
     setStore(PREVIEW ? demo : { ...emptyStore, user: null });
   }, [session]);
 
-
   const loadSecretsLive = useCallback(async () => {
     if (!session) return;
     const res = await callApi("secrets_status", {}, session);
@@ -5291,13 +5202,18 @@ export function App() {
       const startedAt = Date.now();
       if (isManual) {
         setManualRefreshing(true);
-        uiResetTimer = setTimeout(() => setManualRefreshing(false), 4000);
+        setRefreshTick((t) => t + 1);
+        uiResetTimer = setTimeout(() => setManualRefreshing(false), 3000);
       }
       setError("");
       try {
-        const names = ["overview", "history", "analytics", "voices", "settings", "me"];
+        const fastActions = ["overview", "history", "voices", "settings", "me"];
+        const actions = page === "Analytics" || Object.keys(params || {}).length > 0
+          ? [...fastActions, "analytics"]
+          : fastActions;
+
         const results = await Promise.allSettled(
-          names.map((action) => callApi(action, action === "analytics" ? params : {}, session))
+          actions.map((action) => callApi(action, action === "analytics" ? params : {}, session))
         );
 
         const authErr = results.find(
@@ -5308,25 +5224,26 @@ export function App() {
           return;
         }
 
-        const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
+        const byAction = Object.fromEntries(
+          actions.map((actName, idx) => [actName, results[idx]?.status === "fulfilled" ? results[idx].value : null])
+        );
 
-        if (val(5)?.user) {
-          localStorage.setItem("admin_user", JSON.stringify(val(5).user));
+        if (byAction.me?.user) {
+          localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
         }
-        if (val(5)?.session_timeout_minutes) {
-          const mins = Math.max(5, Number(val(5).session_timeout_minutes));
-          setSessionTimeoutMinutes(mins);
+        if (byAction.me?.session_timeout_minutes) {
+          setSessionTimeoutMinutes(Math.max(5, Number(byAction.me.session_timeout_minutes)));
         }
 
         setStore((x) => ({
           ...x,
-          overview: val(0) || x.overview,
-          jobs: val(1) ? val(1).jobs || val(1) : x.jobs,
-          scheduleHistory: val(1)?.schedule_history || x.scheduleHistory,
-          analytics: val(2) || x.analytics,
-          voices: val(3) ? val(3).voices || val(3) : x.voices,
-          settings: val(4) ? { ...emptyStore.settings, ...(val(4).settings || val(4)) } : x.settings,
-          user: val(5)?.user || x.user,
+          overview: byAction.overview || x.overview,
+          jobs: byAction.history ? byAction.history.jobs || byAction.history : x.jobs,
+          scheduleHistory: byAction.history?.schedule_history || x.scheduleHistory,
+          analytics: byAction.analytics || x.analytics,
+          voices: byAction.voices ? byAction.voices.voices || byAction.voices : x.voices,
+          settings: byAction.settings ? { ...emptyStore.settings, ...(byAction.settings.settings || byAction.settings) } : x.settings,
+          user: byAction.me?.user || x.user,
         }));
         setReady(true);
       } catch (e) {
@@ -5336,14 +5253,13 @@ export function App() {
         clearTimeout(uiResetTimer);
         if (isManual) {
           const elapsed = Date.now() - startedAt;
-          const remaining = Math.max(0, 650 - elapsed);
-          setTimeout(() => setManualRefreshing(false), remaining);
+          setTimeout(() => setManualRefreshing(false), Math.max(0, 350 - elapsed));
         } else {
           setManualRefreshing(false);
         }
       }
     },
-    [session, logout]
+    [session, logout, page]
   );
 
   const loadOverview = useCallback(async () => {
@@ -5356,12 +5272,11 @@ export function App() {
     }
   }, [session, logout]);
 
+  // Always load on mount or page change so no tab ever stays stuck on a blank skeleton
   useEffect(() => {
     if (!session) return;
-    if (["Overview", "History", "Schedule"].includes(page)) {
-      load({}, false);
-    }
-  }, [page, session, load]);
+    load({}, false);
+  }, [session, page, load]);
 
   useEffect(() => {
     if (!session || !["Overview", "History"].includes(page)) return;
@@ -5441,7 +5356,6 @@ export function App() {
       <Schedule
         settings={store.settings}
         voices={store.voices}
-        workflowCron={store.workflowCron}
         session={session}
         reload={() => load({}, false)}
         notify={notify}
@@ -5462,7 +5376,7 @@ export function App() {
         onConsumeTab={() => setHistoryTabTarget("")}
       />
     ),
-   "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
+    "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
     Customization: (
       <Customization
         settings={store.settings}
@@ -5482,6 +5396,9 @@ export function App() {
         onCheckLive={loadSecretsLive}
         notify={notify}
         user={store.user}
+        settings={store.settings}
+        onSettingsUpdated={() => load({}, false)}
+        refreshTick={refreshTick}
       />
     ),
     "Users & roles": (
@@ -5489,9 +5406,10 @@ export function App() {
         session={session}
         notify={notify}
         onTimeoutUpdated={() => load({}, false)}
+        refreshTick={refreshTick}
       />
     ),
-    "Security audit": <SecurityAuditPage session={session} notify={notify} />,
+    "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} />,
   }[page];
 
   const navItems =
@@ -5518,11 +5436,7 @@ export function App() {
         </div>
         <nav>
           {navItems.map((item) => (
-            <button
-              key={item}
-              className={page === item ? "active" : ""}
-              onClick={() => navigateTo(item)}
-            >
+            <button key={item} className={page === item ? "active" : ""} onClick={() => navigateTo(item)}>
               {item}
             </button>
           ))}
