@@ -2044,12 +2044,21 @@ function ManualUpload({ session, onDone, notify }) {
     <section className="panel form-panel" style={{ maxWidth: "820px" }}>
       <span className="section-label">EXISTING MP4</span>
       <h2>Upload a finished video</h2>
-      <p className="muted">Drop an MP4 below. It uploads directly to Cloudinary, then routes through Telegram approval before YouTube.</p>
+      <p className="muted">Drop an MP4 below or click Browse. It uploads directly to Cloudinary, then routes through Telegram approval.</p>
 
       <form onSubmit={submit} style={{ display: "grid", gap: "14px", marginTop: "14px" }}>
         <div
           className={`upload-dropzone ${dragging ? "dragging" : ""}`}
-          onClick={() => fileInputRef.current?.click()}
+          style={{
+            border: dragging ? "2px dashed #2563eb" : "2px dashed #cbd5e1",
+            borderRadius: "14px",
+            padding: "22px 18px",
+            background: dragging ? "rgba(37,99,235,0.06)" : "var(--surface-subtle, #f8fafd)",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "10px",
+          }}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -2069,15 +2078,20 @@ function ManualUpload({ session, onDone, notify }) {
             onChange={(e) => pickFile(e.target.files?.[0])}
           />
           {form.file ? (
-            <div>
-              <strong style={{ display: "block", fontSize: "0.98rem" }}>🎬 {form.file.name}</strong>
-              <small className="muted">{fileSizeMb} MB · Click or drop another MP4 to replace</small>
-            </div>
+            <>
+              <strong style={{ fontSize: "0.96rem" }}>🎬 {form.file.name} ({fileSizeMb} MB)</strong>
+              <button type="button" className="secondary compact-btn" onClick={() => fileInputRef.current?.click()}>
+                Change MP4 file
+              </button>
+            </>
           ) : (
-            <div>
-              <strong style={{ display: "block", fontSize: "0.98rem" }}>Drop MP4 video here or click to browse</strong>
-              <small className="muted">Supports .mp4 files (vertical 9:16 recommended for Shorts)</small>
-            </div>
+            <>
+              <strong style={{ fontSize: "0.96rem" }}>Drag & drop your MP4 video here</strong>
+              <small className="muted">Vertical 9:16 MP4 recommended for YouTube Shorts</small>
+              <button type="button" className="secondary compact-btn" onClick={() => fileInputRef.current?.click()}>
+                Browse MP4 file
+              </button>
+            </>
           )}
         </div>
 
@@ -2273,14 +2287,31 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             <h3>{job.title}</h3>
             <StatusPill status={job.status} />
             <button
-              type="button"
-              className="info-icon-btn"
-              title="View video metadata & settings"
-              aria-label="View video metadata"
-              onClick={() => setInfoJob(job)}
-            >
-              i
-            </button>
+  type="button"
+  title="View video metadata & settings"
+  aria-label="View video metadata"
+  onClick={() => setInfoJob(job)}
+  style={{
+    display: "inline-grid",
+    placeItems: "center",
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface-subtle, #f8fafd)",
+    color: "var(--muted, #64748b)",
+    padding: 0,
+    flexShrink: 0,
+  }}
+>
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" y1="16" x2="12" y2="12" />
+    <line x1="12" y1="8" x2="12.01" y2="8" />
+  </svg>
+</button>
+
+
           </div>
           <p>{job.topic} · {formatDate(job.created_at)}</p>
           <div className="chips">
@@ -2425,7 +2456,31 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                       <div className="history-title">
                         <h3>{job.title || "Untitled failed job"}</h3>
                         <StatusPill status={job.status} />
-                        <button type="button" className="info-icon-btn" title="View job metadata" onClick={() => setInfoJob(job)}>i</button>
+                        <button
+  type="button"
+  title="View video metadata & settings"
+  aria-label="View video metadata"
+  onClick={() => setInfoJob(job)}
+  style={{
+    display: "inline-grid",
+    placeItems: "center",
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface-subtle, #f8fafd)",
+    color: "var(--muted, #64748b)",
+    padding: 0,
+    flexShrink: 0,
+  }}
+>
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" y1="16" x2="12" y2="12" />
+    <line x1="12" y1="8" x2="12.01" y2="8" />
+  </svg>
+</button>
+
                       </div>
                       <p>
                         <strong style={{ color: badge.color }}>{badge.label}</strong> · {job.topic || "Video generation"} · {formatDate(job.created_at)}
@@ -2569,6 +2624,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 <div><dt>Status</dt><dd>{infoJob.status}</dd></div>
                 <div><dt>Trigger Source</dt><dd>{getJobSource(infoJob)}</dd></div>
                 <div><dt>Created</dt><dd>{formatDate(infoJob.created_at)}</dd></div>
+                <div><dt>AI Director</dt><dd>{infoJob.llm_provider || "—"}</dd></div>
+                <div><dt>AI Model</dt><dd>{infoJob.llm_model || "—"}</dd></div>
+                <div><dt>Video Engine</dt><dd>{infoJob.cinematic_model || infoJob.visual_mode || "—"}</dd></div>
                 <div><dt>Audio Language</dt><dd>{infoJob.narration_language || "—"}</dd></div>
                 <div><dt>Subtitles</dt><dd>{infoJob.subtitle_language || "—"}</dd></div>
                 <div><dt>Voice Profile</dt><dd>{infoJob.voice_label || "—"}</dd></div>
@@ -2732,7 +2790,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
                       points={values.map((p) => `${p.x},${p.y}`).join(" ")}
                       fill="none"
                       stroke={color}
-                      strokeWidth="3.5"
+                      strokeWidth="1.75"
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
@@ -2741,9 +2799,10 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
                     const isHovered = idx === hoverIndex;
                     if (p.value === 0 && !isHovered) return null;
                     return (
-                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "7.5" : "5.5"} fill={color} stroke="#fff" strokeWidth="2.5" />
+                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "5" : "3.2"} fill={color} stroke="#fff" strokeWidth="1.5" />
                     );
                   })}
+
                 </g>
               );
             })}
@@ -5333,11 +5392,14 @@ export function App() {
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
-  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(15);
-  const [remainingSec, setRemainingSec] = useState(15 * 60);
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
   const toastTimer = useRef(null);
-  const deadlineRef = useRef(Date.now() + 15 * 60 * 1000);
+  const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 15));
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
+  const [remainingSec, setRemainingSec] = useState(cachedTimeoutMins * 60);
+  const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
+  const toastTimer = useRef(null);
+  const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
     setPage(nextPage);
