@@ -4820,6 +4820,9 @@ function SecurityAuditPage({ session, notify }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [timeRange, setTimeRange] = useState("24h");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const [filters, setFilters] = useState({
     category: "all",
     user: "all",
@@ -4827,26 +4830,58 @@ function SecurityAuditPage({ session, notify }) {
     result: "all",
   });
 
+  const loadAudit = useCallback(async () => {
+    setLoading(true);
+    try {
+      const payload = {
+        range: timeRange,
+        start_at: timeRange === "custom" && customStart ? new Date(customStart).toISOString() : undefined,
+        end_at: timeRange === "custom" && customEnd ? new Date(customEnd).toISOString() : undefined,
+      };
+      const e = await callApi("security_audit", payload, session);
+      setEvents(e.events || []);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [session, notify, timeRange, customStart, customEnd]);
+
   useEffect(() => {
-    (async () => {
-      setLoading(true);
-      try {
-        const e = await callApi("security_audit", {}, session);
-        setEvents(e.events || []);
-      } catch (err) {
-        notify(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [session, notify]);
+    if (timeRange !== "custom" || customStart) {
+      loadAudit();
+    }
+  }, [loadAudit, timeRange, customStart]);
 
   const categories = [...new Set(events.map((x) => x.category).filter(Boolean))];
   const eventTypes = [...new Set(events.map((x) => x.event_type).filter(Boolean))];
   const eventUsers = [...new Set(events.map((x) => x.username).filter(Boolean))];
 
-  const visible = events.filter(
-    (x) =>
+  const nowMs = Date.now();
+  const rangeMsMap = {
+    "1h": 3600_000,
+    "2h": 2 * 3600_000,
+    "12h": 12 * 3600_000,
+    "24h": 24 * 3600_000,
+    "1d": 24 * 3600_000,
+    "2d": 2 * 86400_000,
+    "7d": 7 * 86400_000,
+    week: 7 * 86400_000,
+    month: 30 * 86400_000,
+  };
+
+  const visible = events.filter((x) => {
+    const ts = new Date(x.created_at).getTime();
+    if (Number.isFinite(ts)) {
+      if (timeRange === "custom") {
+        if (customStart && ts < new Date(customStart).getTime()) return false;
+        if (customEnd && ts > new Date(customEnd).getTime()) return false;
+      } else if (rangeMsMap[timeRange]) {
+        if (ts < nowMs - rangeMsMap[timeRange]) return false;
+      }
+    }
+
+    return (
       (filters.category === "all" || x.category === filters.category) &&
       (filters.user === "all" || x.username === filters.user) &&
       (filters.event === "all" || x.event_type === filters.event) &&
@@ -4854,13 +4889,21 @@ function SecurityAuditPage({ session, notify }) {
       `${x.category || ""} ${x.username || ""} ${x.event_type || ""} ${x.ip_display || ""} ${x.device_summary || ""} ${x.details || ""}`
         .toLowerCase()
         .includes(search.toLowerCase())
-  );
+    );
+  });
 
   const catLabel = {
     security: "Auth & Security",
     studio_job: "Studio Job",
     studio_usage: "AI / API Usage",
     schedule: "Schedule",
+  };
+
+  const formatStatusLabel = (ev) => {
+    if (ev.status_label) return ev.status_label;
+    if (ev.category === "studio_usage") return "Logged";
+    if (ev.category === "studio_job") return String(ev.event_type || "").replace(/^job_/, "").replaceAll("_", " ");
+    return ev.success ? "OK" : "Blocked";
   };
 
   return (
@@ -4871,6 +4914,43 @@ function SecurityAuditPage({ session, notify }) {
             <span>🔍</span>
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" />
           </div>
+
+          <div className="lm-pill-select">
+            <span>Time:</span>
+            <select value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
+              <option value="1h">1h</option>
+              <option value="2h">2h</option>
+              <option value="12h">12h</option>
+              <option value="24h">24h</option>
+              <option value="1d">1d</option>
+              <option value="2d">2d</option>
+              <option value="7d">7d</option>
+              <option value="week">Week</option>
+              <option value="month">Month</option>
+              <option value="all">All time</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+
+          {timeRange === "custom" && (
+            <>
+              <input
+                type="datetime-local"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+                aria-label="Start date and time"
+              />
+              <input
+                type="datetime-local"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+                aria-label="End date and time"
+              />
+            </>
+          )}
+
           <div className="lm-pill-select">
             <span>Log Type:</span>
             <select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
@@ -4882,6 +4962,7 @@ function SecurityAuditPage({ session, notify }) {
               ))}
             </select>
           </div>
+
           <div className="lm-pill-select">
             <span>Actor / Provider:</span>
             <select value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
@@ -4893,6 +4974,7 @@ function SecurityAuditPage({ session, notify }) {
               ))}
             </select>
           </div>
+
           <div className="lm-pill-select">
             <span>Event:</span>
             <select value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
@@ -4904,6 +4986,7 @@ function SecurityAuditPage({ session, notify }) {
               ))}
             </select>
           </div>
+
           <div className="lm-pill-select">
             <span>Status:</span>
             <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
@@ -4941,7 +5024,10 @@ function SecurityAuditPage({ session, notify }) {
                 </td>
                 <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
                 <td>
-                  <StatusPill status={event.success ? "uploaded" : "failed"} />
+                  <StatusPill
+                    status={event.success ? "uploaded" : "failed"}
+                    label={formatStatusLabel(event)}
+                  />
                 </td>
                 <td>
                   {event.ip_display || "—"}
@@ -4958,7 +5044,7 @@ function SecurityAuditPage({ session, notify }) {
             {!loading && !visible.length && (
               <tr>
                 <td colSpan="7" className="empty-state">
-                  No matching audit or Studio log entries.
+                  No matching audit or Studio log entries in this time window.
                 </td>
               </tr>
             )}
