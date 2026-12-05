@@ -121,6 +121,10 @@ const PROVIDER_SECRET_MAP = {
 const MOBILE_AND_ENHANCEMENT_CSS = `
 @keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
+.status.active, .status.uploaded { background: rgba(16, 185, 129, 0.16); color: #047857; border: 1px solid rgba(16, 185, 129, 0.35); }
+.status.suspended, .status.idle { background: rgba(245, 158, 11, 0.18); color: #b45309; border: 1px solid rgba(245, 158, 11, 0.4); }
+.status.deleted, .status.failed { background: rgba(239, 68, 68, 0.16); color: #b91c1c; border: 1px solid rgba(239, 68, 68, 0.38); }
+
 .appearance-submenu {
   margin: 4px 10px 8px 22px;
   padding: 6px;
