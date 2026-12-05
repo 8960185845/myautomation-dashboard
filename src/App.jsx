@@ -1736,10 +1736,10 @@ function Generate({ data, voices, session, onDone, notify }) {
         <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: 0, opacity: isFilm ? 0.42 : 1 }}>
           <div className="segmented">
             <button type="button" className={form.topic_mode === "auto" ? "active" : ""} onClick={() => switchTopicMode("auto")}>
-              ⚡ Automatic trending (Ad-hoc)
+              ⚡ Automatic trending topic
             </button>
             <button type="button" className={form.topic_mode === "manual" ? "active" : ""} onClick={() => switchTopicMode("manual")}>
-              ✍️ Manual / Custom topic
+              ✍️ Custom / picked topic
             </button>
           </div>
         </fieldset>
@@ -2707,9 +2707,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 <strong>YouTube URL:</strong> <a href={infoJob.youtube_url} target="_blank" rel="noreferrer">{infoJob.youtube_url}</a>
               </p>
             )}
-            <div className="button-row form-actions-row">
-              <button type="button" className="primary" onClick={() => setInfoJob(null)}>Close</button>
-            </div>
           </div>
         </div>
       )}
