@@ -284,10 +284,91 @@ async function syncYoutubeChannel() {
         : `All ${items.length} YouTube channel videos are already synced in your dashboard.`,
   };
 }
+async function youtubeAnalytics() {
+  const accessToken = await getYoutubeAccessToken();
+  const chRes = await fetch(
+    "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true",
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!chRes.ok) throw new Error(`YouTube channel stats lookup failed (${chRes.status}).`);
+  const chData = await chRes.json();
+  const ch = chData?.items?.[0];
+  if (!ch) throw new Error("No connected YouTube channel found.");
+
+  const uploadsId = ch?.contentDetails?.relatedPlaylists?.uploads;
+  const videoIds: string[] = [];
+  let pageToken = "";
+  for (let page = 0; page < 3; page++) {
+    const plUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
+      uploadsId
+    )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    const plRes = await fetch(plUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!plRes.ok) break;
+    const plData = await plRes.json();
+    for (const item of plData.items || []) {
+      const vid = item?.snippet?.resourceId?.videoId;
+      if (vid && !videoIds.includes(vid)) videoIds.push(vid);
+    }
+    pageToken = plData.nextPageToken || "";
+    if (!pageToken) break;
+  }
+
+  const { data: studioRows = [] } = await db.from("jobs").select("id,youtube_url");
+  const studioVideoIds = new Set<string>();
+  for (const r of studioRows) {
+    if (!String(r.id || "").startsWith("yt-") && r.youtube_url) {
+      const vid = extractYoutubeVideoId(r.youtube_url);
+      if (vid) studioVideoIds.add(vid);
+    }
+  }
+
+  const videos: any[] = [];
+  for (let i = 0; i < videoIds.length; i += 50) {
+    const batch = videoIds.slice(i, i + 50);
+    const vRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics,contentDetails,status&id=${encodeURIComponent(batch.join(","))}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!vRes.ok) continue;
+    const vData = await vRes.json();
+    for (const v of vData.items || []) {
+      videos.push({
+        video_id: v.id,
+        title: v.snippet?.title || "Untitled",
+        published_at: v.snippet?.publishedAt || "",
+        thumbnail: v.snippet?.thumbnails?.medium?.url || v.snippet?.thumbnails?.default?.url || "",
+        privacy: v.status?.privacyStatus || "private",
+        source: studioVideoIds.has(v.id) ? "studio" : "external",
+        views: Number(v.statistics?.viewCount || 0),
+        likes: Number(v.statistics?.likeCount || 0),
+        comments: Number(v.statistics?.commentCount || 0),
+        url: `https://www.youtube.com/shorts/${v.id}`,
+      });
+    }
+  }
+
+  const allVideoViews = videos.reduce((s, v) => s + v.views, 0);
+  const totalLikes = videos.reduce((s, v) => s + v.likes, 0);
+  const totalComments = videos.reduce((s, v) => s + v.comments, 0);
+
+  return {
+    ok: true,
+    channel: {
+      title: ch.snippet?.title || "YouTube Channel",
+      subscribers: Number(ch.statistics?.subscriberCount || 0),
+      public_channel_views: Number(ch.statistics?.viewCount || 0),
+      all_video_views: allVideoViews,
+      total_likes: totalLikes,
+      total_comments: totalComments,
+      video_count: videos.length || Number(ch.statistics?.videoCount || 0),
+    },
+    videos: videos.sort((a, b) => b.views - a.views),
+  };
+}
 
 async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false) {
   const { data: job } = await db.from("jobs").select("id,title,youtube_url,status").eq("id", jobId).maybeSingle();
-  if (!job) throw new Error("Video record not found.");
+  if (!job) throw new Error("Video record not found in Supabase.");
 
   let youtubeDeleted = false;
   if (deleteFromYoutube && job.youtube_url) {
@@ -309,12 +390,22 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
   const { error } = await db.from("jobs").delete().eq("id", jobId);
   if (error) throw error;
 
+  // Also clear current_job_id in admin_settings if it pointed to this deleted job
+  const { data: st } = await db.from("admin_settings").select("value").eq("key", "studio_status").maybeSingle();
+  if (st?.value && (st.value.current_job_id === jobId || st.value.job_id === jobId)) {
+    await db.from("admin_settings").upsert({
+      key: "studio_status",
+      value: { ...st.value, status: "idle", stage: "Ready for a new video", current_job_id: null, job_id: null, error: "" },
+      updated_at: new Date().toISOString(),
+    });
+  }
+
   return {
     ok: true,
     youtube_deleted: youtubeDeleted,
     message: youtubeDeleted
-      ? `Deleted "${job.title}" from YouTube AND Dashboard History.`
-      : `Deleted "${job.title}" from Dashboard History.`,
+      ? `Deleted "${job.title}" from YouTube AND Supabase database.`
+      : `Deleted "${job.title}" from Supabase database.`,
   };
 }
 
@@ -382,9 +473,11 @@ async function handleCronTick() {
     { key: "last_scheduled_status", value: "dispatched" },
   ]);
 
-  const useManualTopic = sched?.topic_mode === "manual" && String(sched?.manual_topic || "").trim().length > 0;
+  const aiFilm = Boolean(sched?.ai_film_mode);
+  const useManualTopic = (sched?.topic_mode === "manual" || aiFilm) && String(sched?.manual_topic || "").trim().length > 0;
   const res = await dispatch(
     {
+      ai_film_mode: aiFilm,
       topic_mode: useManualTopic ? "manual" : "auto",
       manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
       audio_language: sched.audio_language || s.audio_language || "English",
@@ -395,8 +488,12 @@ async function handleCronTick() {
       llm_provider: sched.llm_provider || s.llm_provider || "groq",
       llm_model: sched.llm_model || "",
       visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
-      ai_savings_percent: sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
+      ai_savings_percent: aiFilm ? 0 : (sched.ai_savings_percent ?? s.ai_savings_percent ?? 0),
       allow_another_today: true,
+      cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
+      story_background: sched.story_background || "",
+      guidance: sched.guidance || "",
+
     },
     "Scheduled daily run"
   );
@@ -413,12 +510,15 @@ async function handleCronTick() {
     days: allowedDays,
     cron: sched.cron || "",
     github_synced: true,
-    note: `Triggered scheduled video (${sched.audio_language || s.audio_language || "English"} audio · ${sched.subtitle_language || s.subtitle_language || "Hindi"} subtitles)`,
+    note: aiFilm
+      ? `Triggered scheduled 100% AI Cinematic Film (${sched.duration || 45}s)`
+      : `Triggered scheduled video (${sched.audio_language || s.audio_language || "English"} audio · ${sched.subtitle_language || s.subtitle_language || "Hindi"} subtitles)`,
   };
   await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([runEntry, ...prevHistory].slice(0, 80)) });
 
   return { ok: true, triggered: true, slot: slotLockKey, result: res };
 }
+
 
 async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}`;
@@ -496,51 +596,152 @@ async function syncGithubSecret(secretName: string, secretValue: string) {
   return { ok: true };
 }
 
+function getSupabaseMgmtConfig(stored: Record<string, string>) {
+  const pat = (stored.SUPABASE_ACCESS_TOKEN || env("SUPABASE_ACCESS_TOKEN")).trim();
+  const urlMatch = env("SUPABASE_URL").match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+  const projectRef = (stored.SUPABASE_PROJECT_REF || env("SUPABASE_PROJECT_REF") || (urlMatch ? urlMatch[1] : "")).trim();
+  return { pat, projectRef, ready: Boolean(pat && projectRef) };
+}
+
+async function listSupabaseEdgeSecretNames(stored: Record<string, string>): Promise<{ names: Set<string>; apiConnected: boolean }> {
+  const { pat, projectRef, ready } = getSupabaseMgmtConfig(stored);
+  if (!ready) return { names: new Set(), apiConnected: false };
+  try {
+    const res = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
+      headers: { Authorization: `Bearer ${pat}` },
+    });
+    if (!res.ok) return { names: new Set(), apiConnected: false };
+    const arr = await res.json();
+    return {
+      names: new Set((Array.isArray(arr) ? arr : []).map((x: any) => String(x.name || ""))),
+      apiConnected: true,
+    };
+  } catch {
+    return { names: new Set(), apiConnected: false };
+  }
+}
+
+async function syncSupabaseEdgeSecret(secretName: string, secretValue: string, stored: Record<string, string>) {
+  const { pat, projectRef, ready } = getSupabaseMgmtConfig(stored);
+  if (!ready) return { ok: false, skipped: true, reason: "Add SUPABASE_ACCESS_TOKEN (sbp_...) to write Edge Function Secrets" };
+  if (secretName.startsWith("SUPABASE_")) return { ok: true, skipped: true, reason: "" };
+
+  const res = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json" },
+    body: JSON.stringify([{ name: secretName, value: secretValue }]),
+  });
+  return { ok: res.ok, skipped: false, reason: res.ok ? "" : `Supabase Edge API ${res.status}` };
+}
+
+async function deleteEverywhereSecret(secretName: string, session: any, req: Request) {
+  requireSuperadmin(session);
+  const key = String(secretName || "").trim().toUpperCase();
+  if (!key) throw new Error("Secret key name is required.");
+
+  const current = await getStoredApiKeys();
+  delete current[key];
+
+  // Also remove from synced-keys tracker
+  const syncedRow = await db.from("state").select("value").eq("key", "github_synced_key_names").maybeSingle();
+  let syncedSet = new Set<string>();
+  try { syncedSet = new Set(JSON.parse(syncedRow.data?.value || "[]")); } catch {}
+  syncedSet.delete(key);
+
+  await db.from("state").upsert([
+    { key: "admin_provider_keys", value: JSON.stringify(current) },
+    { key: "github_synced_key_names", value: JSON.stringify([...syncedSet]) },
+  ]);
+
+  const owner = env("GITHUB_OWNER");
+  const repo = env("GITHUB_REPOSITORY");
+  if (owner && repo && env("GITHUB_TOKEN")) {
+    await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/secrets/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      headers: ghHeaders(),
+    }).catch(() => {});
+  }
+
+  const { pat, projectRef, ready } = getSupabaseMgmtConfig(current);
+  if (ready && !key.startsWith("SUPABASE_")) {
+    await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json" },
+      body: JSON.stringify([key]),
+    }).catch(() => {});
+  }
+
+  await audit(req, session.user, "secret_deleted", true, {}, key);
+  return { ok: true, message: `Deleted ${key} from Studio Vault, GitHub Actions, and Supabase Edge Secrets.` };
+}
+
 async function saveProviderKeys(body: any, session: any, req: Request) {
   requireSuperadmin(session);
   const current = await getStoredApiKeys();
+  const syncedRow = await db.from("state").select("value").eq("key", "github_synced_key_names").maybeSingle();
+  let syncedTracker = new Set<string>();
+  try { syncedTracker = new Set(JSON.parse(syncedRow.data?.value || "[]")); } catch {}
+
   const updatedNames: string[] = [];
   const githubSynced: string[] = [];
-  const githubFailed: string[] = [];
-  const wantGithubSync = Boolean(body.sync_github_secrets || body.update_github_secrets);
+  const supabaseEdgeSynced: string[] = [];
+  const syncErrors: string[] = [];
+  const wantExternalSync = Boolean(body.sync_github_secrets ?? body.update_github_secrets ?? true);
+
+  // Save SUPABASE_ACCESS_TOKEN into `current` first if included so subsequent keys in the same call can use it
+  for (const [rk, rv] of Object.entries(body.keys || {})) {
+    const k = String(rk).trim().toUpperCase();
+    if (k === "SUPABASE_ACCESS_TOKEN" && typeof rv === "string" && rv.trim()) {
+      current[k] = rv.trim();
+    }
+  }
 
   for (const [rawKey, rawVal] of Object.entries(body.keys || {})) {
     const key = String(rawKey).trim().toUpperCase();
-    if (!/^[A-Z][A-Z0-9_]{2,63}$/.test(key) || typeof rawVal !== "string") continue;
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(key) || typeof rawVal !== "string") continue;
     const trimmed = rawVal.trim();
     if (trimmed === "__CLEAR__") {
-      delete current[key];
-      updatedNames.push(`${key} (removed)`);
+      await deleteEverywhereSecret(key, session, req);
+      updatedNames.push(`${key} (deleted)`);
     } else if (trimmed.length > 0) {
       current[key] = trimmed;
       updatedNames.push(key);
-      if (wantGithubSync) {
-        const res = await syncGithubSecret(key, trimmed);
-        if (res.ok) githubSynced.push(key);
-        else githubFailed.push(`${key}: ${res.reason}`);
+      if (wantExternalSync) {
+        const [ghRes, sbRes] = await Promise.all([
+          syncGithubSecret(key, trimmed),
+          syncSupabaseEdgeSecret(key, trimmed, current),
+        ]);
+        if (ghRes.ok) {
+          githubSynced.push(key);
+          syncedTracker.add(key);
+        } else {
+          syncErrors.push(`GitHub: ${ghRes.reason}`);
+        }
+        if (sbRes.ok && !sbRes.skipped) supabaseEdgeSynced.push(key);
       }
     }
   }
 
-  if (!updatedNames.length) throw new Error("Enter at least one API key value to save.");
+  if (!updatedNames.length) throw new Error("Enter at least one secret value to save.");
 
-  await db.from("state").upsert({
-    key: "admin_provider_keys",
-    value: JSON.stringify(current),
-  });
+  await db.from("state").upsert([
+    { key: "admin_provider_keys", value: JSON.stringify(current) },
+    { key: "github_synced_key_names", value: JSON.stringify([...syncedTracker]) },
+  ]);
 
+  const mgmt = getSupabaseMgmtConfig(current);
   await audit(req, session.user, "api_keys_updated", true, body.device || {}, updatedNames.join(", "));
   return {
     ok: true,
     configured: Object.keys(current),
     github_synced: githubSynced,
-    message: githubFailed.length
-      ? `Saved in Studio (${updatedNames.join(", ")}), but GitHub sync failed: ${githubFailed.join("; ")}`
-      : githubSynced.length
-      ? `Saved & synced to GitHub Secrets (${githubSynced.join(", ")}).`
-      : `Saved server-side credentials (${updatedNames.join(", ")}).`,
+    supabase_edge_synced: supabaseEdgeSynced,
+    message: `Saved ${updatedNames.join(", ")} in Studio Vault${
+      supabaseEdgeSynced.length ? " + Supabase Edge Secrets" : !mgmt.ready ? " (Add SUPABASE_ACCESS_TOKEN once to also write Edge Function Secrets)" : ""
+    }${githubSynced.length ? " + GitHub Secrets" : ""}.`,
   };
 }
+
 
 async function fetchLiveHeadlines(cities: string[], country: string, topicHint = ""): Promise<string[]> {
   try {
@@ -583,6 +784,7 @@ async function generateIdea(body: any) {
   const provider = String(body.llm_provider || s.llm_provider || "groq").toLowerCase();
 
   const storyBackground = String(body.story_background || "").trim().slice(0, 1200);
+  const aiFilmMode = Boolean(body.ai_film_mode);
   const editorialSeed = String(body.editorial_seed || "").trim().slice(0, 500);
   const rawCities: string[] = Array.isArray(body.cities)
     ? body.cities.filter(Boolean)
@@ -596,7 +798,12 @@ async function generateIdea(body: any) {
   // When story_background is entered, ignore city & country filters completely
   const cities = storyBackground ? [] : rawCities;
   const country = String(body.country || s.country || "IN").toUpperCase();
-  const duration = normalizeDuration(body.duration || s.duration, 45);
+  const rawBriefText = `${body.manual_topic || ""} ${body.story_background || ""}`;
+  const briefSecMatch = rawBriefText.match(/\b(\d{1,3})\s*(?:s|sec|secs|second|seconds)\b/i);
+  const duration = briefSecMatch
+  ? Math.max(10, Math.min(120, Number(briefSecMatch[1])))
+  : Number(body.duration || s.duration || 45);
+
   const language = String(body.audio_language || s.audio_language || "English");
   const forcedHeadline = String(body.selected_headline || "").trim();
   const manualSeed = forcedHeadline || String(body.manual_topic || "").trim();
@@ -616,47 +823,52 @@ async function generateIdea(body: any) {
 
   const prompt =
     targetKind === "editorial"
-      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe news videos in ${language}.
+      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe videos in ${language}.
 User prompt / desired rule direction: ${editorialSeed || "Sharp, verifiable, high-retention storytelling"}
 Current draft: ${currentGuidance || "None"}
 Return ONLY valid JSON: {"guidance": "..."}`
+  :aiFilmMode
+      ? `You are an elite live-action commercial & cinema director writing a ${duration}-second photorealistic vertical 9:16 AI film prompt in ${language}.
+User concept / raw input:
+"""
+${storyBackground || manualSeed || "Create a breathtaking, photorealistic vertical 9:16 short film with natural sound design"}
+"""
+Write ` + "`guidance`" + ` as a rich, production-ready cinematic shot prompt following this exact calibre and style:
+"${duration}-second vertical 9:16 film. [ vivid physical subject & environment ]. Begin with [ specific lens/macro/angle ], then perform [ smooth camera movement & lighting shift ]. Preserve subject geometry and layout. Calm/expressive voice says, '[ exact crisp line ]'. Natural ambience, subtle sound effect, restrained music below the voice. No extra hands, text, logo changes, or abrupt cuts."
+
+Return ONLY valid JSON:
+{
+  "topic": "Crisp title/concept for this AI film (under 85 chars)",
+  "guidance": "Complete 60-95 word cinematic 9:16 film direction prompt with camera movement, lighting, dialogue line, SFX/ambience, and negative constraints."
+}`
       : storyBackground
-      ? `You are crafting a ${duration}-second vertical video plan in ${language} strictly based on this user-provided background/input (IGNORE all city or country restrictions—cover any place or subject mentioned):
+      ? `You are crafting a ${duration}-second vertical YouTube Short / Reel plan in ${language} strictly matching the genre and mood of this user input (IGNORE city/country limits; if it is a kids rhyme, story, product showcase, or explainer, keep it 100% in that creative genre—DO NOT turn non-news into news!):
 """
 ${storyBackground}
 """
-Optional headline hint: ${manualSeed || "Derive the sharpest searchable headline directly from the background above"}
-Related live headlines (if relevant):
-${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Use the user background directly"}
-
+Optional title hint: ${manualSeed || "Create an enchanting title directly from the input above"}
 Return ONLY valid JSON:
 {
-  "topic": "Sharp, specific searchable headline/topic from the background (under 95 chars)",
-  "guidance": "Actionable 3-part storytelling plan (under 380 chars): immediate hook, key facts from the background to verify, and crisp takeaway."
+  "topic": "Catchy, specific title/concept matching the exact genre of the input (under 90 chars)",
+  "guidance": "Actual creative script/verses or 3-part visual & voice direction (under 420 chars) tailored to this exact genre—vivid text-free imagery + energetic pacing."
 }`
       : forcedHeadline
-      ? `You are crafting a ${duration}-second vertical news video plan in ${language} specifically for this headline:
-"${forcedHeadline}"
-Location context: ${scopeText}
-Do NOT use placeholders like ₹X or Y% — write realistic editorial structure instructions based on what the scriptwriter should extract from verified sources (e.g., exact figures, dates, citizen impact, official response).
+      ? `You are crafting a ${duration}-second vertical video plan in ${language} for: "${forcedHeadline}" (${scopeText}).
 Return ONLY valid JSON:
 {
   "topic": "${forcedHeadline.replace(/"/g, "'")}",
-  "guidance": "Clear 3-part script direction (under 380 chars): strong 3-second opening angle, 2-3 specific facts/impacts to extract from sources, and crisp closing takeaway. Never invent fake numbers."
+  "guidance": "Energetic 2-second hook, 3 visual beats with verified facts, and crisp takeaway (under 380 chars)."
 }`
-      : `You are helping a news creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
-Topic hint (optional): ${manualSeed || "Pick the strongest public-interest news story (not stock-ticker spam) from the live headlines below"}
-Live headlines right now:
-${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current news in " + scopeText}
-
-Rules:
-- Pick ONE real, widely-reported, family-safe news story (avoid generic 'Share Price Today' ticker pages).
-- NEVER write fake placeholders like ₹X or Y% in guidance; instruct the writer to cite verified numbers from the research sources.
+      : `You are helping a Shorts creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
+Topic hint: ${manualSeed || "Pick the most compelling story from the live headlines below"}
+Live headlines:
+${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current stories in " + scopeText}
 Return ONLY valid JSON:
 {
-  "topic": "Short, specific searchable news topic/headline (under 95 chars)",
-  "guidance": "Actionable presentation guidance (under 380 chars): 3-second hook angle, key facts/consequences to highlight, and closing takeaway."
+  "topic": "Short, specific searchable topic/headline (under 95 chars)",
+  "guidance": "Energetic 2-second hook angle, key visual beats to show, and closing takeaway (under 380 chars)."
 }`;
+
 
   const getKey = (envName: string) => storedKeys[envName] || env(envName);
   const candidates = [provider, "groq", "gemini", "openrouter", "openai", "anthropic"].filter(
@@ -1233,17 +1445,20 @@ async function analytics(body: any) {
   let untilMs = nowMs;
 
   if (range === "1h") sinceMs = nowMs - 3600_000;
-  else if (range === "6h") sinceMs = nowMs - 6 * 3600_000;
+  else if (range === "2h") sinceMs = nowMs - 2 * 3600_000;
   else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
   else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
-  else if (range === "7d") sinceMs = nowMs - 7 * 86400000;
-  else if (range === "30d") sinceMs = nowMs - 30 * 86400000;
+  else if (range === "2d") sinceMs = nowMs - 2 * 86400_000;
+  else if (range === "7d") sinceMs = nowMs - 7 * 86400_000;
+  else if (range === "week") sinceMs = nowMs - 7 * 86400_000;
+  else if (range === "month") sinceMs = nowMs - 30 * 86400_000;
   else if (range === "custom" && body.start_at) {
     const parsedStart = new Date(String(body.start_at)).getTime();
     const parsedEnd = body.end_at ? new Date(String(body.end_at)).getTime() : nowMs;
     if (Number.isFinite(parsedStart)) sinceMs = parsedStart;
     if (Number.isFinite(parsedEnd) && parsedEnd > sinceMs) untilMs = parsedEnd;
   }
+
 
   const spanHours = (untilMs - sinceMs) / 3600_000;
   const fineGrain = spanHours <= 48;
@@ -1380,7 +1595,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
 
   inputs = { ...saved, ...inputs };
   const storyBackground = String(inputs.story_background || "").trim().slice(0, 500);
-  const overrideGeo = storyBackground.length > 0;
+  const aiFilmMode = Boolean(inputs.ai_film_mode);
+  const overrideGeo = storyBackground.length > 0 || aiFilmMode;
 
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
   const subtitles = ["English", "Hindi"].includes(inputs.subtitle_language) ? inputs.subtitle_language : "Hindi";
@@ -1403,7 +1619,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const country = String(inputs.country || "IN").slice(0, 2).toUpperCase();
   const cityString = overrideGeo ? "" : cities.join(", ").slice(0, 120);
   const locationGuidance = overrideGeo
-    ? `[OVERRIDE_LOCATION] Background context: ${storyBackground}`
+    ? `[OVERRIDE_LOCATION] ${storyBackground ? `Background context: ${storyBackground}` : ""}`.trim()
     : cities.length > 1
     ? `Cover relevant news/topics across any of these cities: ${cities.join(", ")}.`
     : cities.length === 0
@@ -1411,6 +1627,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     : "";
 
   const guidance = [
+    aiFilmMode ? "[AI_FILM_MODE]" : "",
     overrideGeo ? "" : String(inputs.editorial_rule || "").trim(),
     locationGuidance,
     String(inputs.guidance || "").trim(),
@@ -1425,11 +1642,14 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 45));
   const manualTopicClean = String(inputs.manual_topic || "").trim().slice(0, 160);
   const isManualTopic = (inputs.topic_mode === "manual" && Boolean(manualTopicClean)) || overrideGeo;
-  const effectiveManualTopic = isManualTopic ? (manualTopicClean || storyBackground.slice(0, 120)) : "";
+  const effectiveManualTopic = isManualTopic
+    ? manualTopicClean || storyBackground.slice(0, 120) || (aiFilmMode ? "Cinematic 9:16 Short Film" : "")
+    : "";
   const topicSummary = effectiveManualTopic ? effectiveManualTopic.slice(0, 90) : "Automatic topic";
 
-  const rawSavings = Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
+  const rawSavings = aiFilmMode ? 0 : Number(inputs.ai_savings_percent ?? saved.ai_savings_percent ?? 0);
   const aiSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
+  const cinematicModel = String(inputs.cinematic_model || saved.cinematic_model || "free-flux-cinema");
 
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
@@ -1446,6 +1666,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     llm_provider: llmProvider,
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
     ai_savings_percent: String(aiSavings),
+    ai_film_mode: String(aiFilmMode),
+    cinematic_model: cinematicModel,
   });
 
   const now = new Date().toISOString();
@@ -1462,15 +1684,23 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   await db.from("state").upsert([
     { key: "dispatch_records", value: JSON.stringify(records) },
     { key: "generation_status", value: "queued" },
-    { key: "generation_stage", value: `${sourceType.toUpperCase()}: ${topicSummary} (${chosenDuration}s) — GitHub runner starting` },
+    {
+      key: "generation_stage",
+      value: `${sourceType.toUpperCase()}${aiFilmMode ? " · AI FILM" : ""}: ${topicSummary} (${chosenDuration}s) — GitHub runner starting`,
+    },
     { key: "generation_progress", value: "4" },
     { key: "generation_error", value: "" },
     { key: "generation_started_at", value: now },
     { key: "generation_updated_at", value: now },
     { key: "generation_trigger", value: sourceType },
   ]);
-  return { ok: true, source_type: sourceType, message: `${sourceType.toUpperCase()} (${chosenDuration}s) queued in GitHub Actions.` };
+  return {
+    ok: true,
+    source_type: sourceType,
+    message: `${sourceType.toUpperCase()}${aiFilmMode ? " AI Film" : ""} (${chosenDuration}s) queued in GitHub Actions.`,
+  };
 }
+
 
 async function retryUpload(jobId: string) {
   const { data: job } = await db.from("jobs").select("id,title,status").eq("id", jobId).maybeSingle();
@@ -1537,16 +1767,65 @@ const requireSuperadmin = (session: any) => {
   if (session.user.role !== "superadmin") throw new Error("Superadmin access is required.");
 };
 
+async function getUserStatusMeta(): Promise<Record<string, { deleted?: boolean; deleted_at?: string }>> {
+  const { data } = await db.from("admin_settings").select("value").eq("key", "user_lifecycle_meta").maybeSingle();
+  return data?.value && typeof data.value === "object" ? data.value : {};
+}
+
+async function saveUserStatusMeta(meta: Record<string, any>) {
+  await db.from("admin_settings").upsert({
+    key: "user_lifecycle_meta",
+    value: meta,
+    updated_at: new Date().toISOString(),
+  });
+}
+
 async function listUsers() {
-  const { data = [], error } = await db.from("admin_users").select("id,username,display_name,role,telegram_chat_id,active,created_at").order("created_at");
-  if (error) throw error;
-  const timeouts = await getSessionTimeouts();
-  return {
-    default_session_timeout_minutes: timeouts.default_minutes,
-    users: data.map((u: any) => ({
+  const [usersRes, loginEventsRes, lifecycleMeta, settings] = await Promise.all([
+    db
+      .from("admin_users")
+      .select("id,username,display_name,role,telegram_chat_id,active,session_timeout_minutes,created_at")
+      .order("created_at", { ascending: true }),
+    db
+      .from("admin_security_events")
+      .select("username,ip_address,ip_masked,event_type,created_at")
+      .in("event_type", ["login_completed", "session_takeover", "otp_verified"])
+      .eq("success", true)
+      .order("created_at", { ascending: false })
+      .limit(400),
+    getUserStatusMeta(),
+    getSettings(),
+  ]);
+  if (usersRes.error) throw usersRes.error;
+
+  const lastLoginByUser = new Map<string, { at: string; ip: string }>();
+  for (const ev of loginEventsRes.data || []) {
+    const uname = String(ev.username || "").toLowerCase();
+    if (uname && !lastLoginByUser.has(uname)) {
+      lastLoginByUser.set(uname, {
+        at: ev.created_at,
+        ip: ev.ip_address || ev.ip_masked || "—",
+      });
+    }
+  }
+
+  const enriched = (usersRes.data || []).map((u: any) => {
+    const loginInfo = lastLoginByUser.get(String(u.username || "").toLowerCase());
+    const life = lifecycleMeta[String(u.id)] || {};
+    const isDeleted = Boolean(life.deleted);
+    return {
       ...u,
-      session_timeout_minutes: timeouts.users?.[u.id] ?? timeouts.default_minutes,
-    })),
+      is_deleted: isDeleted,
+      deleted_at: life.deleted_at || null,
+      status_label: isDeleted ? "Deleted" : u.active === false ? "Suspended" : "Active",
+      last_login_at: loginInfo?.at || null,
+      last_login_ip: loginInfo?.ip || "Never",
+    };
+  });
+
+  return {
+    users: enriched,
+    default_session_timeout_minutes: Number(settings.default_session_timeout_minutes || 15),
   };
 }
 
@@ -1571,30 +1850,64 @@ async function createUser(body: any, session: any, req: Request) {
   return { ok: true, user: data };
 }
 
-async function updateUser(body: any, session: any, req: Request) {
+async function updateUser(body: any, session: any, _req?: Request) {
   requireSuperadmin(session);
-  const id = String(body.user_id || "");
-  const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
-  if (!user || user.role === "superadmin") throw new Error("User cannot be modified here.");
-  const nextRole = ["operator", "viewer"].includes(body.role) ? body.role : user.role;
-  const displayName = String(body.display_name || "").trim().slice(0, 80);
-  const chatId = String(body.telegram_chat_id || "").trim() || null;
-  const { error } = await db
-    .from("admin_users")
-    .update({ role: nextRole, ...(displayName ? { display_name: displayName } : {}), telegram_chat_id: chatId })
-    .eq("id", id);
-  if (error) throw error;
-  return { ok: true };
+  const userId = String(body.user_id || "").trim();
+  if (!userId) throw new Error("Missing user_id.");
+
+  const updates: Record<string, any> = {};
+  if (body.display_name !== undefined) updates.display_name = String(body.display_name || "").trim();
+  if (body.role !== undefined) updates.role = body.role === "viewer" ? "viewer" : "operator";
+  if (body.telegram_chat_id !== undefined) {
+    updates.telegram_chat_id = String(body.telegram_chat_id || "").trim() || null;
+  }
+  if (typeof body.active === "boolean") {
+    updates.active = body.active;
+  }
+
+  if (Object.keys(updates).length > 0) {
+    const { error } = await db.from("admin_users").update(updates).eq("id", userId).neq("role", "superadmin");
+    if (error) throw error;
+  }
+
+  if (body.restore) {
+    const meta = await getUserStatusMeta();
+    delete meta[userId];
+    await saveUserStatusMeta(meta);
+    await db.from("admin_users").update({ active: true }).eq("id", userId);
+  }
+
+  if (updates.active === false) {
+    await db.from("admin_sessions").delete().eq("user_id", userId);
+  }
+
+  return { ok: true, message: "User updated." };
 }
 
-async function deleteUser(body: any, session: any, req: Request) {
+async function deleteUser(body: any, session: any, _req?: Request) {
   requireSuperadmin(session);
-  const id = String(body.user_id || "");
-  const { data: user } = await db.from("admin_users").select("id,username,role").eq("id", id).maybeSingle();
-  if (!user || user.id === session.user.id || user.role === "superadmin") throw new Error("Protected superadmin cannot be deleted.");
-  const { error } = await db.from("admin_users").delete().eq("id", id);
+  const userId = String(body.user_id || "").trim();
+  if (!userId) throw new Error("Missing user_id.");
+
+  await db.from("admin_sessions").delete().eq("user_id", userId);
+
+  if (body.permanent) {
+    const { error } = await db.from("admin_users").delete().eq("id", userId).neq("role", "superadmin");
+    if (error) throw error;
+    const meta = await getUserStatusMeta();
+    delete meta[userId];
+    await saveUserStatusMeta(meta);
+    return { ok: true, message: "User permanently deleted." };
+  }
+
+  const { error } = await db.from("admin_users").update({ active: false }).eq("id", userId).neq("role", "superadmin");
   if (error) throw error;
-  return { ok: true };
+
+  const meta = await getUserStatusMeta();
+  meta[userId] = { deleted: true, deleted_at: new Date().toISOString() };
+  await saveUserStatusMeta(meta);
+
+  return { ok: true, message: "User archived and hidden from active list." };
 }
 
 async function resetUserPassword(body: any, session: any, req: Request) {
@@ -1641,15 +1954,126 @@ async function changeOwnPassword(body: any, session: any, req: Request) {
   return { ok: true };
 }
 
-async function securityAudit() {
-  const { data = [], error } = await db
+async function securityAudit(body: any = {}) {
+  const nowMs = Date.now();
+  const range = String(body.range || "all");
+  let sinceMs: number | null = null;
+  let untilMs = nowMs;
+
+  if (range === "1h") sinceMs = nowMs - 3600_000;
+  else if (range === "2h") sinceMs = nowMs - 2 * 3600_000;
+  else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
+  else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
+  else if (range === "2d") sinceMs = nowMs - 2 * 86400_000;
+  else if (range === "7d" || range === "week") sinceMs = nowMs - 7 * 86400_000;
+  else if (range === "month" || range === "30d") sinceMs = nowMs - 30 * 86400_000;
+  else if (range === "custom" && body.start_at) {
+    const parsedStart = new Date(String(body.start_at)).getTime();
+    const parsedEnd = body.end_at ? new Date(String(body.end_at)).getTime() : nowMs;
+    if (Number.isFinite(parsedStart)) sinceMs = parsedStart;
+    if (Number.isFinite(parsedEnd) && (sinceMs === null || parsedEnd >= sinceMs)) untilMs = parsedEnd;
+  }
+
+  const sinceIso = sinceMs !== null ? new Date(sinceMs).toISOString() : null;
+  const untilIso = new Date(untilMs).toISOString();
+
+  let secQ = db
     .from("admin_security_events")
     .select("id,username,event_type,success,ip_address,ip_masked,device_metadata,details,created_at")
     .order("created_at", { ascending: false })
-    .limit(100);
-  if (error) throw error;
-  return { events: data };
+    .limit(180);
+  let jobsQ = db
+    .from("jobs")
+    .select("id,title,topic,status,error,created_at")
+    .order("created_at", { ascending: false })
+    .limit(80);
+  let usageQ = db
+    .from("usage_events")
+    .select("id,provider,metric,amount,details,created_at")
+    .order("created_at", { ascending: false })
+    .limit(120);
+
+  if (sinceIso) {
+    secQ = secQ.gte("created_at", sinceIso).lte("created_at", untilIso);
+    jobsQ = jobsQ.gte("created_at", sinceIso).lte("created_at", untilIso);
+    usageQ = usageQ.gte("created_at", sinceIso).lte("created_at", untilIso);
+  }
+
+  const [secRes, jobsRes, usageRes, schedHistory] = await Promise.all([
+    secQ,
+    jobsQ,
+    usageQ,
+    getScheduleHistory(),
+  ]);
+  if (secRes.error) throw secRes.error;
+
+  const securityItems = (secRes.data || []).map((ev: any) => ({
+    id: `sec-${ev.id}`,
+    category: "security",
+    created_at: ev.created_at,
+    username: ev.username || "system",
+    event_type: ev.event_type || "security_event",
+    success: Boolean(ev.success),
+    status_label: ev.success ? "Active / OK" : "Blocked",
+    ip_display: ev.ip_address || ev.ip_masked || "—",
+    device_summary: [ev.device_metadata?.platform, ev.device_metadata?.browser].filter(Boolean).join(" · ") || "—",
+    details: ev.details || "—",
+  }));
+
+  const jobItems = (jobsRes.data || []).map((j: any) => ({
+    id: `job-${j.id}`,
+    category: "studio_job",
+    created_at: j.created_at,
+    username: "studio",
+    event_type: `job_${String(j.status || "updated")}`,
+    success: !["failed", "upload_failed", "rejected", "expired"].includes(String(j.status || "")),
+    status_label: String(j.status || "updated").replaceAll("_", " "),
+    ip_display: "Studio Pipeline",
+    device_summary: j.topic || "Video Job",
+    details: `${j.title || j.id}${j.error ? ` — ${String(j.error).slice(0, 120)}` : ""}`,
+  }));
+
+  const usageItems = (usageRes.data || []).map((u: any, idx: number) => ({
+    id: `use-${u.id ?? idx}`,
+    category: "studio_usage",
+    created_at: u.created_at,
+    username: u.provider || "provider",
+    event_type: u.metric || "usage",
+    success: true,
+    status_label: "Logged",
+    ip_display: `${Number(u.amount || 0).toLocaleString()}`,
+    device_summary: u.provider || "API",
+    details: u.details || `${u.provider} ${u.metric}`,
+  }));
+
+  const schedItems = (schedHistory || [])
+    .filter((s: any) => {
+      const ts = new Date(s.created_at || 0).getTime();
+      if (sinceMs !== null && ts < sinceMs) return false;
+      if (ts > untilMs) return false;
+      return true;
+    })
+    .slice(0, 40)
+    .map((s: any, idx: number) => ({
+      id: `sch-${s.id || idx}`,
+      category: "schedule",
+      created_at: s.created_at || new Date().toISOString(),
+      username: s.username || "scheduler",
+      event_type: s.kind === "run" ? "scheduled_run" : "schedule_config",
+      success: !["failed", "upload_failed", "rejected", "expired"].includes(String(s.status || "")),
+      status_label: String(s.status || "Active").replaceAll("_", " "),
+      ip_display: s.time ? `${s.time} IST` : "IST",
+      device_summary: s.status || "updated",
+      details: s.job_title || s.note || "Schedule activity",
+    }));
+
+  const combined = [...securityItems, ...jobItems, ...usageItems, ...schedItems]
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 250);
+
+  return { events: combined };
 }
+
 
 async function getScheduleHistory(): Promise<any[]> {
   const { data } = await db.from("state").select("value").eq("key", "schedule_history").maybeSingle();
@@ -1674,6 +2098,7 @@ async function deleteScheduleHistory(body: any, session: any) {
 }
 async function saveSchedule(body: any, session: any) {
   const enabled = Boolean(body.enabled);
+  const aiFilmMode = Boolean(body.ai_film_mode);
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || "")) ? String(body.time) : "09:00";
   const localDays = (Array.isArray(body.days) ? body.days : [0, 1, 2, 3, 4, 5, 6])
     .map(Number)
@@ -1681,8 +2106,6 @@ async function saveSchedule(body: any, session: any) {
   if (enabled && !localDays.length) throw new Error("Choose at least one day.");
 
   const effectiveDays = [...new Set(localDays.length ? localDays : [0, 1, 2, 3, 4, 5, 6])].sort();
-
-  // Keep GitHub workflow YAML cron inert so ONLY Supabase pg_cron fires with full Studio customization
   const cron = "0 0 31 2 *";
 
   let githubSynced = false;
@@ -1723,14 +2146,14 @@ async function saveSchedule(body: any, session: any) {
     ? body.llm_provider
     : existingSettings.llm_provider || "groq";
 
-  const rawSavings = Number(body.ai_savings_percent ?? existingSettings.ai_savings_percent ?? 0);
+  const rawSavings = aiFilmMode ? 0 : Number(body.ai_savings_percent ?? existingSettings.ai_savings_percent ?? 0);
   const nextSavings = Number.isFinite(rawSavings) ? Math.max(0, Math.min(90, Math.round(rawSavings))) : 0;
 
   const nextVisualMode = ["multi_source", "cards_only"].includes(body.visual_mode)
     ? body.visual_mode
     : existingSettings.visual_mode || "multi_source";
 
-  const nextTopicMode = body.topic_mode === "manual" ? "manual" : "auto";
+  const nextTopicMode = body.topic_mode === "manual" || aiFilmMode ? "manual" : "auto";
   const nextManualTopic = nextTopicMode === "manual" ? String(body.manual_topic || "").trim().slice(0, 160) : "";
 
   const nextAudioLanguage = ["English", "Hindi"].includes(body.audio_language)
@@ -1759,6 +2182,7 @@ async function saveSchedule(body: any, session: any) {
 
   const scheduleObj = {
     enabled,
+    ai_film_mode: aiFilmMode,
     time,
     days: effectiveDays,
     timezone: "Asia/Kolkata",
@@ -1777,6 +2201,10 @@ async function saveSchedule(body: any, session: any) {
     ai_savings_percent: nextSavings,
     visual_mode: nextVisualMode,
     updated_at: new Date().toISOString(),
+    cinematic_model: String(body.cinematic_model || existingSettings.cinematic_model || "free-flux-cinema"),
+    story_background: String(body.story_background || "").trim().slice(0, 600),
+    guidance: String(body.guidance || "").trim().slice(0, 650),
+
   };
 
   const settings = {
@@ -1797,7 +2225,6 @@ async function saveSchedule(body: any, session: any) {
 
   await db.from("app_settings").upsert({ id: "default", settings, updated_at: new Date().toISOString() });
 
-  // Mark older config entries as "superseded" so past schedules do not appear active[span_0](start_span)[span_0](end_span)
   const rawPrevHistory = await getScheduleHistory();
   const prevHistory = rawPrevHistory.map((item: any) =>
     item.kind === "run" ? item : { ...item, status: item.status === "disabled" ? "disabled" : "superseded" }
@@ -1810,6 +2237,7 @@ async function saveSchedule(body: any, session: any) {
     created_at: new Date().toISOString(),
     username: session.user?.username || "superadmin",
     enabled,
+    ai_film_mode: aiFilmMode,
     time,
     days: effectiveDays,
     audio_language: nextAudioLanguage,
@@ -1819,7 +2247,7 @@ async function saveSchedule(body: any, session: any) {
     cron,
     github_synced: githubSynced,
     note: enabled
-      ? `Active (${time} IST · ${nextAudioLanguage} audio / ${nextSubtitleLanguage} subs · ${nextDuration}s)`
+      ? `Active (${time} IST · ${aiFilmMode ? "100% AI Film" : `${nextAudioLanguage} audio / ${nextSubtitleLanguage} subs`} · ${nextDuration}s)`
       : "Schedule paused",
   };
   await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify([entry, ...prevHistory].slice(0, 80)) });
@@ -1897,7 +2325,6 @@ Deno.serve(async (req) => {
     const body = await req.json();
     const action = String(body.action || "");
 
-    // Allow Supabase pg_cron internal exact-minute scheduler via x-cron-secret
     if (action === "cron_tick") {
       const expectedCron = env("CRON_SECRET");
       const providedCron = req.headers.get("x-cron-secret") || "";
@@ -1972,24 +2399,32 @@ Deno.serve(async (req) => {
     if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
     if (action === "save_provider_keys") return json(await saveProviderKeys(body, session, req));
+    if (action === "delete_secret") {
+      return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
+    }
     if (action === "security_audit") {
       requireSuperadmin(session);
-      return json(await securityAudit());
+      return json(await securityAudit(body));
     }
     if (action === "save_schedule") {
       requireSuperadmin(session);
       return json(await saveSchedule(body, session));
     }
     if (action === "delete_schedule_history") return json(await deleteScheduleHistory(body, session));
-       if (action === "run_schedule_now") {
+    if (action === "run_schedule_now") {
       requireSuperadmin(session);
       const { data: setting } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
       const s = setting?.settings || {};
       const sched = s.schedule || {};
-      const useManualTopic = sched?.topic_mode === "manual" && String(sched?.manual_topic || "").trim().length > 0;
+      const aiFilm = Boolean(sched?.ai_film_mode);
+      const useManualTopic = (sched?.topic_mode === "manual" || aiFilm) && String(sched?.manual_topic || "").trim().length > 0;
       return json(
         await dispatch(
           {
+            ai_film_mode: aiFilm,
+            cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
+            story_background: sched.story_background || "",
+            guidance: sched.guidance || "",
             topic_mode: useManualTopic ? "manual" : "auto",
             manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
             audio_language: sched.audio_language || s.audio_language || "English",
@@ -2000,7 +2435,7 @@ Deno.serve(async (req) => {
             llm_provider: sched.llm_provider || s.llm_provider || "groq",
             llm_model: sched.llm_model || "",
             visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
-            ai_savings_percent: sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
+            ai_savings_percent: aiFilm ? 0 : (sched.ai_savings_percent ?? s.ai_savings_percent ?? 0),
             allow_another_today: true,
           },
           "Scheduled daily run"
@@ -2034,7 +2469,6 @@ Deno.serve(async (req) => {
         dispatchRecords = JSON.parse(dispatchRecRow?.data?.value || "[]");
       } catch {}
 
-      // Collect known IST schedule HH:MM slots (active + historical) so older scheduled videos (e.g. 07:15 -> 07:21 IST) get labeled accurately
       const knownSchedMinutes = new Set<number>();
       const activeTime = settingRow?.data?.settings?.schedule?.time;
       for (const tStr of [activeTime, ...scheduleHistory.map((h: any) => h.time)].filter(Boolean)) {
@@ -2103,37 +2537,86 @@ Deno.serve(async (req) => {
 
       return json({ jobs: enrichedJobs, schedule_history: enrichedScheduleHistory });
     }
+
     if (action === "sync_all_secrets") {
       requireSuperadmin(session);
-      const storedKeys = await getStoredApiKeys();
-      const synced: string[] = [];
-      const failed: string[] = [];
+      const [gh, storedKeys, syncedRow] = await Promise.all([
+        probeGithubAndYoutube(),
+        getStoredApiKeys(),
+        db.from("state").select("value").eq("key", "github_synced_key_names").maybeSingle(),
+      ]);
+      let previouslySynced = new Set<string>();
+      try {
+        previouslySynced = new Set(JSON.parse(syncedRow.data?.value || "[]"));
+      } catch {}
+
+      const pruned: string[] = [];
+      const pushedGithub: string[] = [];
+      const pushedSupabaseEdge: string[] = [];
+
+      for (const k of Object.keys(storedKeys)) {
+        if (gh.secretsReadable && previouslySynced.has(k) && !gh.secretNames.has(k)) {
+          delete storedKeys[k];
+          previouslySynced.delete(k);
+          pruned.push(k);
+          const { pat, projectRef, ready } = getSupabaseMgmtConfig(storedKeys);
+          if (ready && !k.startsWith("SUPABASE_")) {
+            await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json" },
+              body: JSON.stringify([k]),
+            }).catch(() => {});
+          }
+        }
+      }
+
       for (const [k, v] of Object.entries(storedKeys)) {
         if (!v || typeof v !== "string") continue;
-        const res = await syncGithubSecret(k, v);
-        if (res.ok) synced.push(k);
-        else failed.push(`${k} (${res.reason})`);
+        const [ghRes, sbRes] = await Promise.all([
+          syncGithubSecret(k, v),
+          syncSupabaseEdgeSecret(k, v, storedKeys),
+        ]);
+        if (ghRes.ok) {
+          pushedGithub.push(k);
+          previouslySynced.add(k);
+        }
+        if (sbRes.ok && !sbRes.skipped) pushedSupabaseEdge.push(k);
       }
+
+      await db.from("state").upsert([
+        { key: "admin_provider_keys", value: JSON.stringify(storedKeys) },
+        { key: "github_synced_key_names", value: JSON.stringify([...previouslySynced]) },
+      ]);
+
+      const mgmt = getSupabaseMgmtConfig(storedKeys);
+      const parts = [];
+      if (pruned.length) parts.push(`Removed ${pruned.join(", ")} (deleted in GitHub)`);
+      if (pushedGithub.length) parts.push(`Synced ${pushedGithub.length} key(s) to GitHub`);
+      if (pushedSupabaseEdge.length) parts.push(`${pushedSupabaseEdge.length} to Supabase Edge Secrets`);
+      if (!mgmt.ready) parts.push(`Add SUPABASE_ACCESS_TOKEN (sbp_...) once to also sync Supabase Edge Function Secrets`);
+
       return json({
         ok: true,
-        synced,
-        failed,
-        message: synced.length
-          ? `Synced ${synced.length} Supabase Studio secret(s) to GitHub Actions${failed.length ? `; ${failed.length} failed` : ""}.`
-          : "No Studio-saved keys needed pushing—all GitHub & Supabase secrets refreshed.",
+        pruned,
+        synced: pushedGithub,
+        supabase_edge_synced: pushedSupabaseEdge,
+        message: parts.join(" · ") || "All secrets verified and in sync.",
       });
     }
+
     if (action === "analytics") return json(await analytics(body));
+    if (action === "youtube_analytics") return json(await youtubeAnalytics());
 
     if (action === "voices") {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
       return json({
         voices: [
-          { id: "en-in", name: "English India", language: "English", provider: "Free Linux voice" },
-          { id: "en-gb", name: "English UK", language: "English", provider: "Free Linux voice" },
-          { id: "en-us", name: "English US", language: "English", provider: "Free Linux voice" },
-          { id: "en", name: "English International", language: "English", provider: "Free Linux voice" },
-          { id: "hi", name: "Hindi India", language: "Hindi", provider: "Free Linux voice" },
+          { id: "en-in", name: "English India · Neerja (Expressive)", language: "English", provider: "Free Natural voice" },
+          { id: "en-in-m", name: "English India · Prabhat (Warm)", language: "English", provider: "Free Natural voice" },
+          { id: "en-gb", name: "English UK · Ryan", language: "English", provider: "Free Natural voice" },
+          { id: "en-us", name: "English US · Andrew", language: "English", provider: "Free Natural voice" },
+          { id: "hi", name: "Hindi India · Swara (Expressive)", language: "Hindi", provider: "Free Natural voice" },
+          { id: "hi-in", name: "Hindi India · Madhur (Warm)", language: "Hindi", provider: "Free Natural voice" },
           ...data.map((v: any) => ({ ...v, provider: "ElevenLabs" })),
         ],
       });
@@ -2203,7 +2686,7 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-if (action === "secrets_status") {
+    if (action === "secrets_status") {
       let webhook = false;
       let telegramBotOk = false;
       try {
@@ -2237,24 +2720,16 @@ if (action === "secrets_status") {
         approval_webhook: webhook,
       };
 
-      // Discover all Supabase Edge runtime env secret names (never values)
       const SYSTEM_NOISE = /^(PATH|HOME|USER|HOSTNAME|PORT|PWD|SHLVL|TMPDIR|LANG|LC_|DENO_|AWS_|XDG_|SSL_|LD_|_)/i;
-      const KNOWN_EDGE_VARS = [
-        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SB_SECRET_KEY", "SUPABASE_ANON_KEY",
-        "DATABASE_URL", "OTP_HASH_SECRET", "SESSION_SIGNING_SECRET", "TELEGRAM_WEBHOOK_SECRET",
-        "CRON_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GITHUB_TOKEN",
-        "GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_BRANCH", "CLOUDINARY_URL",
-        "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "ALLOWED_ORIGIN",
-      ];
       const edgeEnvKeys = new Set<string>();
       try {
         for (const [k, v] of Object.entries(Deno.env.toObject())) {
           if (v && !SYSTEM_NOISE.test(k)) edgeEnvKeys.add(k);
         }
       } catch {}
-      for (const k of KNOWN_EDGE_VARS) {
-        if (env(k)) edgeEnvKeys.add(k);
-      }
+
+      const liveEdge = await listSupabaseEdgeSecretNames(storedKeys);
+      for (const k of liveEdge.names) edgeEnvKeys.add(k);
 
       const ghUpdatedMap = new Map<string, string>(
         (gh.secretsList || []).map((s: any) => [s.name, s.updated_at])
@@ -2266,6 +2741,8 @@ if (action === "secrets_status") {
         OPENROUTER_API_KEY: { title: "OpenRouter AI", category: "ai_provider" },
         OPENAI_API_KEY: { title: "OpenAI", category: "ai_provider" },
         ANTHROPIC_API_KEY: { title: "Claude / Anthropic", category: "ai_provider" },
+        FAL_KEY: { title: "Fal.ai Cinematic Video Key (Wan / Kling)", category: "ai_provider" },
+        HF_TOKEN: { title: "HuggingFace Free Flux Image Token (Optional)", category: "ai_provider" },
         TAVILY_API_KEY: { title: "Tavily News Search", category: "essential_api" },
         ELEVENLABS_API_KEY: { title: "ElevenLabs Voice TTS", category: "essential_api" },
         CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
@@ -2273,6 +2750,7 @@ if (action === "secrets_status") {
         YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets JSON", category: "essential_api" },
         TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
         TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
+        SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Access Token (sbp_... for Edge Secrets Sync)", category: "supabase" },
         SUPABASE_URL: { title: "Supabase Project URL", category: "supabase" },
         SUPABASE_SERVICE_ROLE_KEY: { title: "Supabase Service Role Key", category: "supabase" },
         DATABASE_URL: { title: "Postgres Database URL", category: "supabase" },
@@ -2286,7 +2764,7 @@ if (action === "secrets_status") {
 
       const classifyKey = (k: string): string => {
         if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
-        if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM/i.test(k)) return "ai_provider";
+        if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN/i.test(k)) return "ai_provider";
         if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|TELEGRAM/i.test(k)) return "essential_api";
         if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
         return "github";
@@ -2303,21 +2781,16 @@ if (action === "secrets_status") {
         .sort((a, b) => a.localeCompare(b))
         .map((keyName) => {
           const inStudio = Boolean(storedKeys[keyName]);
-          const inSupabaseEnv = edgeEnvKeys.has(keyName);
+          const inSupabaseEdge = liveEdge.apiConnected ? liveEdge.names.has(keyName) : edgeEnvKeys.has(keyName);
           const inGithub = gh.secretNames.has(keyName);
-          const inSupabaseAny = inStudio || inSupabaseEnv;
-          const ok = inSupabaseAny || inGithub;
+          const ok = inStudio || inSupabaseEdge || inGithub;
           const category = classifyKey(keyName);
-          const locationLabel =
-            inSupabaseAny && inGithub
-              ? "Synced: Supabase + GitHub"
-              : inGithub
-              ? "GitHub Actions Secret"
-              : inStudio
-              ? "Supabase Studio Vault"
-              : inSupabaseEnv
-              ? "Supabase Edge Secret"
-              : "Not configured";
+
+          const places = [
+            inStudio ? "Studio Vault" : "",
+            inSupabaseEdge ? "Supabase Edge" : "",
+            inGithub ? "GitHub" : "",
+          ].filter(Boolean);
 
           return {
             keyName,
@@ -2325,23 +2798,20 @@ if (action === "secrets_status") {
             category,
             ok,
             inStudio,
-            inSupabaseEnv,
+            inSupabaseEnv: inSupabaseEdge,
             inGithub,
-            locationLabel,
+            locationLabel: places.length ? places.join(" + ") : "Not configured",
             updatedAt: ghUpdatedMap.get(keyName) || "",
           };
         });
 
-      const locations: Record<string, string> = {
-        youtube: youtubeStudioOk ? "Studio + GitHub (Sync & Delete enabled)" : "GitHub Actions",
-        groq: storedKeys.GROQ_API_KEY && gh.secretNames.has("GROQ_API_KEY") ? "Saved in Studio & GitHub" : "GitHub Actions",
-        gemini: storedKeys.GEMINI_API_KEY && gh.secretNames.has("GEMINI_API_KEY") ? "Saved in Studio & GitHub" : "GitHub Actions",
-      };
-
       return json({
         secrets,
-        locations,
-        details: { __catalog: catalog },
+        locations: {},
+        details: {
+          __catalog: catalog,
+          __edge_sync_connected: liveEdge.apiConnected,
+        },
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
       });
@@ -2367,3 +2837,4 @@ if (action === "secrets_status") {
     return json({ error: safeError(error) }, 500);
   }
 });
+
