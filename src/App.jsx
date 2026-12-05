@@ -1666,6 +1666,7 @@ function Generate({ data, voices, session, onDone, notify }) {
   const defaults = data || emptyStore.settings;
   const initialProvider = defaults.llm_provider || "groq";
   const [form, setForm] = useState({
+    ai_film_mode: false,
     topic_mode: "auto",
     manual_topic: "",
     story_background: "",
@@ -1686,6 +1687,7 @@ function Generate({ data, voices, session, onDone, notify }) {
 
   const [ideaBusy, setIdeaBusy] = useState(false);
   const [ideaPreview, setIdeaPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!data) return;
@@ -1705,9 +1707,18 @@ function Generate({ data, voices, session, onDone, notify }) {
     }));
   }, [data]);
 
-  const [busy, setBusy] = useState(false);
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
-  const hasBackgroundOverride = Boolean(form.story_background.trim());
+  const isFilm = Boolean(form.ai_film_mode);
+  const hasBackgroundOverride = isFilm || Boolean(form.story_background.trim());
+
+  const switchTopicMode = (mode) => {
+    if (mode === "auto") {
+      setIdeaPreview(null);
+      setForm((prev) => ({ ...prev, topic_mode: "auto", manual_topic: "" }));
+    } else {
+      setForm((prev) => ({ ...prev, topic_mode: "manual" }));
+    }
+  };
 
   const handleGenerateIdea = async (selectedHeadline = "") => {
     const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
@@ -1718,17 +1729,17 @@ function Generate({ data, voices, session, onDone, notify }) {
         ...prev,
         topic_mode: "manual",
         manual_topic: forced.slice(0, 160),
-        guidance: "Generating tailored script angles for this story…",
+        guidance: "Writing tailored direction…",
       }));
     }
 
     try {
       const isRepeatClick = !forced && !hasBackgroundOverride && ideaPreview && form.manual_topic === ideaPreview.topic;
-
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
+          ai_film_mode: isFilm,
           selected_headline: forced,
           story_background: form.story_background.trim(),
           manual_topic: forced || (isRepeatClick ? "" : form.topic_mode === "manual" ? form.manual_topic : ""),
@@ -1744,24 +1755,18 @@ function Generate({ data, voices, session, onDone, notify }) {
       );
 
       const finalTopic = forced || res.topic || "";
-      setIdeaPreview((prev) => ({
+      setIdeaPreview({
         ...res,
         topic: finalTopic,
-        headlines: res.headlines?.length ? res.headlines : prev?.headlines || [],
-      }));
+        headlines: isFilm ? [] : res.headlines || [],
+      });
       setForm((prev) => ({
         ...prev,
         topic_mode: finalTopic ? "manual" : prev.topic_mode,
         manual_topic: finalTopic || prev.manual_topic,
         guidance: res.guidance || "",
       }));
-      notify(
-        forced
-          ? "Switched story & rewrote guidance!"
-          : hasBackgroundOverride
-          ? `AI idea built from your custom background (${res.provider || form.llm_provider})!`
-          : `AI idea ready (${res.provider || form.llm_provider})!`
-      );
+      notify(isFilm ? `🎬 AI Film Director prompt ready (${res.provider})!` : `AI idea ready (${res.provider || form.llm_provider})!`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -1775,8 +1780,11 @@ function Generate({ data, voices, session, onDone, notify }) {
     try {
       const payload = {
         ...form,
+        topic_mode: isFilm ? "manual" : form.topic_mode,
+        manual_topic: form.topic_mode === "auto" && !hasBackgroundOverride ? "" : form.manual_topic,
         cities: hasBackgroundOverride ? [] : form.cities,
         city: hasBackgroundOverride ? "" : form.cities.join(", "),
+        ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
       };
       const result = await callApi("generate", { inputs: payload }, session);
       notify(result.message || "Generation queued in GitHub Actions.");
@@ -1794,260 +1802,220 @@ function Generate({ data, voices, session, onDone, notify }) {
   return (
     <form className="generate-layout" onSubmit={submit}>
       <article className="panel form-panel">
-        <span className="section-label">CONTENT & AI IDEA STUDIO</span>
-        <h2>Create a sourced video</h2>
-        <p className="muted">
-          Choose Automatic trends (`⚡ Ad-hoc`), enter a Manual topic (`✍️ Manual`), or paste any raw background below to build a story outside your default cities.
-        </p>
-        <div className="segmented">
-          <button
-            type="button"
-            className={form.topic_mode === "auto" ? "active" : ""}
-            onClick={() => set("topic_mode", "auto")}
-          >
-            Automatic topic (Ad-hoc)
-          </button>
-          <button
-            type="button"
-            className={form.topic_mode === "manual" ? "active" : ""}
-            onClick={() => set("topic_mode", "manual")}
-          >
-            Manual / AI-picked topic
-          </button>
-        </div>
+        <span className="section-label">CONTENT & AI STUDIO</span>
+        <h2>{isFilm ? "Create a 100% AI Cinematic Film" : "Create an engaging Short"}</h2>
 
-        {form.topic_mode === "manual" && (
-          <label>
-            Topic or headline (video will be built directly on this story)
+        <label
+          className="check"
+          style={{
+            padding: "12px 14px",
+            borderRadius: "12px",
+            border: isFilm ? "2px solid #7c3aed" : "1px solid rgba(148,163,184,0.35)",
+            background: isFilm ? "rgba(124, 58, 237, 0.09)" : "rgba(148,163,184,0.06)",
+            marginBottom: "14px",
+            cursor: "pointer",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={isFilm}
+            onChange={(e) => set("ai_film_mode", e.target.checked)}
+          />
+          <div>
+            <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
+              🎬 100% AI Cinematic Film Mode (Real-motion Reels / Movie Short — No slides or cards)
+            </strong>
+            <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+              Generates lifelike 9:16 cinema footage with camera movement, natural voice & ambient sound from your concept below. Standard news/slide settings are greyed out.
+            </small>
+          </div>
+        </label>
+
+        <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: 0, opacity: isFilm ? 0.42 : 1 }}>
+          <div className="segmented">
+            <button
+              type="button"
+              className={form.topic_mode === "auto" ? "active" : ""}
+              onClick={() => switchTopicMode("auto")}
+            >
+              ⚡ Automatic trending (Ad-hoc)
+            </button>
+            <button
+              type="button"
+              className={form.topic_mode === "manual" ? "active" : ""}
+              onClick={() => switchTopicMode("manual")}
+            >
+              ✍️ Manual / Custom topic
+            </button>
+          </div>
+        </fieldset>
+
+        {(form.topic_mode === "manual" || isFilm) && (
+          <label style={{ marginTop: "10px" }}>
+            {isFilm ? "Film title / core subject" : "Topic or title"}
             <input
               required={!hasBackgroundOverride}
               value={form.manual_topic}
               onChange={(e) => set("manual_topic", e.target.value)}
-              placeholder="Example: Supreme Court 5-judge bench hearing on CEC appointment law"
+              placeholder={isFilm ? "Example: Minimalist Matte-White Speaker at Dawn" : "Example: Twinkle Star Kids Rhyme or Pune Metro Update"}
               maxLength="160"
             />
           </label>
         )}
 
-        <label>
-          Custom story background / raw notes{" "}
-          <span className="optional">(optional — overrides city & country filters completely)</span>
+        <label style={{ marginTop: "10px" }}>
+          {isFilm ? "Film concept / scene & mood brief (AI expands this into a full shot prompt)" : "Custom background / creative brief (kids rhyme, story, global topic — overrides cities)"}
           <textarea
+            required={isFilm && !form.manual_topic.trim() && !form.guidance.trim()}
             value={form.story_background}
             onChange={(e) => set("story_background", e.target.value)}
-            placeholder="Paste facts, out-of-city/global news context, or omitted details here. When filled, AI Idea & Video Research ignore city/country limits and build directly from this…"
+            placeholder={
+              isFilm
+                ? "Describe subject, mood, lighting, action, or spoken line (e.g. Compact matte-white speaker on stone desk at dawn, slow macro pullback, warm glow)…"
+                : "Enter a kids rhyme, story, product concept, or out-of-city facts. Non-news stays 100% creative (never turned into news) and ignores city filters…"
+            }
             maxLength="1200"
             rows={3}
           />
-          {hasBackgroundOverride && (
-            <small style={{ color: "var(--accent, #2563eb)", fontWeight: 600 }}>
-              ✓ Background override active — city & country restrictions are bypassed for this story.
-            </small>
-          )}
         </label>
 
-        {!hasBackgroundOverride && (
+        <fieldset
+          disabled={hasBackgroundOverride}
+          style={{ border: "none", padding: 0, margin: "8px 0 0", opacity: hasBackgroundOverride ? 0.4 : 1 }}
+        >
           <label>
-            Target cities <span className="optional">(optional — blank covers {form.country || "IN"} nationwide)</span>
+            Target cities <span className="optional">{hasBackgroundOverride ? "(disabled while custom background / AI Film is active)" : `(blank covers ${form.country || "IN"} nationwide)`}</span>
             <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
           </label>
-        )}
+        </fieldset>
 
         <div className="idea-field-block">
           <div className="idea-header-row">
             <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>
-              Presentation guidance <span className="optional">(manual or AI-generated)</span>
+              {isFilm ? "Cinematic Director Prompt (camera, lighting, dialogue & SFX)" : "Script & visual direction"}
             </span>
-            <button
-              type="button"
-              className="ai-idea-btn"
-              disabled={ideaBusy}
-              onClick={() => handleGenerateIdea("")}
-            >
-              {ideaBusy ? "✨ Generating idea & angle…" : hasBackgroundOverride ? "✨ Generate Idea from Background" : "✨ Generate AI Idea"}
+            <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={() => handleGenerateIdea("")}>
+              {ideaBusy ? "✨ Writing…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
             </button>
           </div>
           <textarea
             value={form.guidance}
             onChange={(e) => set("guidance", e.target.value)}
-            placeholder="Type your angle manually, or click '✨ Generate AI Idea'…"
-            maxLength="650"
+            placeholder={
+              isFilm
+                ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt (lens, motion, lighting, spoken line, room ambience, negative constraints)…"
+                : "Click '✨ Generate AI Idea' or write your creative direction…"
+            }
+            maxLength="750"
             rows={4}
           />
         </div>
-
-        {ideaPreview && (
-          <div className="ai-idea-box">
-            <div>
-              <strong>Selected Story ({ideaPreview.provider}):</strong>
-              <div style={{ marginTop: "2px" }}>{form.manual_topic || ideaPreview.topic || "Auto"}</div>
-            </div>
-            <small className="muted">
-              Pinned to Manual / AI-picked mode so GitHub builds your video directly from this story.{" "}
-              {form.topic_mode === "manual" && (
-                <button
-                  type="button"
-                  className="text-action"
-                  style={{ padding: 0, display: "inline" }}
-                  onClick={() => set("topic_mode", "auto")}
-                >
-                  Switch back to Automatic (Ad-hoc) mode
-                </button>
-              )}
-            </small>
-            {ideaPreview.headlines?.length > 1 && (
-              <div>
-                <small className="muted" style={{ display: "block", marginBottom: "6px" }}>
-                  Click any other live headline below to regenerate both topic & guidance for it:
-                </small>
-                <div className="headline-pills">
-                  {ideaPreview.headlines.slice(0, 5).map((h) => (
-                    <button
-                      type="button"
-                      key={h}
-                      disabled={ideaBusy}
-                      className="headline-pill"
-                      onClick={() => handleGenerateIdea(h)}
-                    >
-                      ✨ {h}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </article>
 
       <aside className="panel form-panel">
         <span className="section-label">OUTPUT</span>
-        <h2>Video settings</h2>
-        <details open>
-          <summary>Language, AI & voice library</summary>
-          <div className="details-body two-col">
-            <label>
-              Audio
-              <select
-                value={form.audio_language}
-                onChange={(e) => {
-                  set("audio_language", e.target.value);
-                  set("voice_id", "");
-                }}
-              >
-                <option>English</option>
-                <option>Hindi</option>
-              </select>
-            </label>
-            <label>
-              Subtitles
-              <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
-                <option>Hindi</option>
-                <option>English</option>
-              </select>
-            </label>
-            <label>
-              AI writing provider
-              <select
-                value={form.llm_provider}
-                onChange={(e) => {
-                  const nextProv = e.target.value;
-                  setForm((prev) => ({
-                    ...prev,
-                    llm_provider: nextProv,
-                    llm_model: getModelForProvider(nextProv, defaults),
-                  }));
-                }}
-              >
-                {Object.entries(PROVIDER_CONFIG).map(([k, cfg]) => (
-                  <option value={k} key={k}>
-                    {cfg.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {activeProviderCfg.label} model
-              <select value={form.llm_model} onChange={(e) => set("llm_model", e.target.value)}>
-                {activeProviderCfg.models.map((m) => (
-                  <option value={m.value} key={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-                {!activeProviderCfg.models.some((m) => m.value === form.llm_model) && form.llm_model && (
-                  <option value={form.llm_model}>{form.llm_model}</option>
-                )}
-              </select>
-            </label>
+        <h2>{isFilm ? "AI Film output" : "Video settings"}</h2>
+
+        <div className="details-body two-col">
+          <label>
+            Audio / Dialogue language
+            <select
+              value={form.audio_language}
+              onChange={(e) => {
+                set("audio_language", e.target.value);
+                set("voice_id", "");
+              }}
+            >
+              <option>English</option>
+              <option>Hindi</option>
+            </select>
+          </label>
+
+          <label style={{ opacity: isFilm ? 0.42 : 1 }}>
+            Subtitles {isFilm ? "(Disabled in Film)" : ""}
+            <select disabled={isFilm} value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
+              <option>Hindi</option>
+              <option>English</option>
+            </select>
+          </label>
+
+          <label>
+            AI Director / Writer
+            <select
+              value={form.llm_provider}
+              onChange={(e) => {
+                const nextProv = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  llm_provider: nextProv,
+                  llm_model: getModelForProvider(nextProv, defaults),
+                }));
+              }}
+            >
+              {Object.entries(PROVIDER_CONFIG).map(([k, cfg]) => (
+                <option value={k} key={k}>{cfg.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            {activeProviderCfg.label} model
+            <select value={form.llm_model} onChange={(e) => set("llm_model", e.target.value)}>
+              {activeProviderCfg.models.map((m) => (
+                <option value={m.value} key={m.value}>{m.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Duration
+            <select value={form.duration} onChange={(e) => set("duration", Number(e.target.value))}>
+              {DURATION_OPTIONS.map((d) => (
+                <option value={d.value} key={d.value}>{d.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            After approval
+            <select value={form.privacy} onChange={(e) => set("privacy", e.target.value)}>
+              <option value="private">Private</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+        </div>
+
+        <fieldset
+          disabled={isFilm}
+          style={{ border: "none", padding: 0, margin: "12px 0", opacity: isFilm ? 0.38 : 1 }}
+        >
+          <div className="two-col">
             <label className="span-two">
-              Voice
+              Voice {isFilm ? "(Native AI Film Audio active)" : ""}
               <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
-                <option value="">Automatic matching free voice</option>
+                <option value="">Expressive Shorts voice (Auto)</option>
                 {compatible.map((v) => (
-                  <option value={v.id} key={v.id}>
-                    {v.name} · {v.provider}
-                  </option>
+                  <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
                 ))}
               </select>
             </label>
             <label className="span-two">
-              AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
+              Credit savings: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
               <input
                 type="range"
                 min="0"
                 max="90"
                 step="10"
-                value={form.ai_savings_percent || 0}
+                value={isFilm ? 0 : form.ai_savings_percent || 0}
                 onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
               />
-              <small className="muted">
-                0% = full AI · 30% = sliced articles · 60% = free RSS + local translator · 90% = Python extractive slicer.
-              </small>
             </label>
           </div>
-        </details>
+        </fieldset>
 
-        <details open>
-          <summary>Renderer, length and privacy</summary>
-          <div className="details-body two-col">
-            <label>
-              Video library / style
-              <select value={form.visual_mode} onChange={(e) => set("visual_mode", e.target.value)}>
-                <option value="multi_source">FFmpeg + Pillow · source photos with card fallback</option>
-                <option value="cards_only">FFmpeg + Pillow · designed information cards</option>
-              </select>
-            </label>
-            <label>
-              Duration (your choice)
-              <select value={form.duration} onChange={(e) => set("duration", Number(e.target.value))}>
-                {DURATION_OPTIONS.map((d) => (
-                  <option value={d.value} key={d.value}>
-                    {d.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              After approval
-              <select value={form.privacy} onChange={(e) => set("privacy", e.target.value)}>
-                <option value="private">Private</option>
-                <option value="unlisted">Unlisted</option>
-                <option value="public">Public</option>
-              </select>
-            </label>
-            <div className="field-align-bottom">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={form.allow_another_today}
-                  onChange={(e) => set("allow_another_today", e.target.checked)}
-                />
-                <span>Allow another non-duplicate today</span>
-              </label>
-            </div>
-          </div>
-        </details>
         <button className="primary wide" disabled={busy}>
-          {busy ? "Queuing…" : `Generate ${form.duration}s video`}
+          {busy ? "Queuing…" : isFilm ? `🎬 Generate ${form.duration}s AI Cinematic Film` : `Generate ${form.duration}s Short`}
         </button>
       </aside>
     </form>
@@ -2766,12 +2734,34 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
   );
 }
 
-function Analytics({ data, reload }) {
+function Analytics({ data, reload, session, notify }) {
+  const [subTab, setSubTab] = useState("system");
   const [range, setRange] = useState("24h");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [provider, setProvider] = useState("all");
   const [metric, setMetric] = useState("all");
+  const [ytData, setYtData] = useState(null);
+  const [ytLoading, setYtLoading] = useState(false);
+
+  const loadYoutubeStats = useCallback(async () => {
+    if (!session) return;
+    setYtLoading(true);
+    try {
+      const res = await callApi("youtube_analytics", {}, session);
+      setYtData(res);
+    } catch (e) {
+      notify?.(e.message, "error");
+    } finally {
+      setYtLoading(false);
+    }
+  }, [session, notify]);
+
+  useEffect(() => {
+    if (subTab === "youtube" && !ytData && !ytLoading) {
+      loadYoutubeStats();
+    }
+  }, [subTab, ytData, ytLoading, loadYoutubeStats]);
 
   const applyFilters = () => {
     const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
@@ -2787,173 +2777,209 @@ function Analytics({ data, reload }) {
 
   return (
     <>
-      <section className="panel filter-bar">
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end" }}>
-          <label>
-            Time window
-            <select value={range} onChange={(e) => setRange(e.target.value)}>
-              <option value="1h">Last 1 hour (per-second)</option>
-              <option value="6h">Last 6 hours (per-second)</option>
-              <option value="12h">Last 12 hours (per-minute)</option>
-              <option value="24h">1 day / 24 hours (per-minute)</option>
-              <option value="7d">7 days</option>
-              <option value="30d">30 days</option>
-              <option value="90d">90 days</option>
-              <option value="365d">1 year</option>
-              <option value="custom">Custom date & time</option>
-            </select>
-          </label>
-          {range === "custom" && (
-            <>
-              <label>
-                From
-                <input type="datetime-local" value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
-              </label>
-              <label>
-                To
-                <input type="datetime-local" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
-              </label>
-            </>
-          )}
-          <label>
-            Provider
-            <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-              <option value="all">All providers</option>
-              {(data.providers || []).map((x) => (
-                <option key={x} value={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Metric
-            <select value={metric} onChange={(e) => setMetric(e.target.value)}>
-              <option value="all">All metrics</option>
-              {(data.metrics || []).map((x) => (
-                <option key={x} value={x}>
-                  {x.replaceAll("_", " ")}
-                </option>
-              ))}
-            </select>
-          </label>
+      <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+        <div className="lm-tabs" style={{ marginBottom: 0 }}>
+          <button type="button" className={subTab === "system" ? "active" : ""} onClick={() => setSubTab("system")}>
+            AI & Token Analytics
+          </button>
+          <button type="button" className={subTab === "youtube" ? "active" : ""} onClick={() => setSubTab("youtube")}>
+            ▶ YouTube Views & Engagement
+          </button>
         </div>
-        <button className="primary" onClick={applyFilters}>
-          Apply filters
-        </button>
-      </section>
-
-      <section className="metrics-grid compact-metrics">
-        {(data.summary || []).slice(0, 4).map((s) => (
-          <Metric
-            key={s.provider + s.metric}
-            label={`${s.provider} · ${s.metric.replaceAll("_", " ")}`}
-            value={Number(s.total).toLocaleString()}
-          />
-        ))}
-      </section>
-
-      <section className="analytics-grid">
-        <article className="panel">
-          <LineChart points={data.usage_daily || []} label="Provider usage over time (hover for exact time)" />
-        </article>
-        <article className="panel">
-          <LineChart points={data.job_daily || []} label="Video outcomes over time" />
-        </article>
-        <article className="panel">
-          <LineChart
-            points={data.failure_daily || []}
-            label="Failures over time by reason"
-            empty="No failures in this period."
-          />
-        </article>
-        <article className="panel">
-          <div className="chart-heading">
-            <span>Failure reasons</span>
-            <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
-          </div>
-          {(data.failures || []).map((row) => (
-            <div key={row.reason} style={{ margin: "14px 0" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
-                <span>{row.reason}</span>
-                <strong>{row.total}</strong>
-              </div>
-              <progress
-                style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
-                max={Math.max(...data.failures.map((r) => r.total), 1)}
-                value={row.total}
-              />
-            </div>
-          ))}
-          {!data.failures?.length && <p className="muted">No failures in this period.</p>}
-        </article>
-      </section>
-
-      {data.events_log?.length > 0 && (
-        <section className="panel" style={{ marginTop: "20px" }}>
-          <span className="section-label">EXACT TOKEN & API TRANSACTIONS</span>
-          <h2>Timestamped usage log ({data.events_log.length})</h2>
-          <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
-            <table className="lm-table">
-              <thead>
-                <tr>
-                  <th>Exact Timestamp</th>
-                  <th>Provider</th>
-                  <th>Metric</th>
-                  <th>Amount</th>
-                  <th>Model / Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.events_log.slice(0, 80).map((ev, idx) => (
-                  <tr key={`${ev.created_at}-${idx}`}>
-                    <td>
-                      {new Intl.DateTimeFormat("en-IN", {
-                        timeZone: readPrefs().timezone || "Asia/Kolkata",
-                        dateStyle: "medium",
-                        timeStyle: "medium",
-                      }).format(new Date(ev.created_at))}
-                    </td>
-                    <td><strong>{ev.provider}</strong></td>
-                    <td>{String(ev.metric || "").replaceAll("_", " ")}</td>
-                    <td><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
-                    <td className="muted">{ev.details || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      <section className="panel" style={{ marginTop: "20px" }}>
-        <span className="section-label">DIAGNOSTICS</span>
-        <h2>Recent failures</h2>
-        {data.recent_failures?.length ? (
-          <div className="table-scroll">
-            <table className="lm-table">
-              <thead>
-                <tr>
-                  <th>Video</th>
-                  <th>Stage</th>
-                  <th>Time</th>
-                  <th>Reason</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recent_failures.map((row) => (
-                  <tr key={row.id}>
-                    <td><strong>{row.title}</strong></td>
-                    <td><StatusPill status={row.status} /></td>
-                    <td>{formatDate(row.created_at)}</td>
-                    <td>{row.error || "Approval expired"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="muted">No failures need investigation.</p>
+        {subTab === "youtube" && (
+          <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={loadYoutubeStats}>
+            {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
+          </button>
         )}
-      </section>
+      </div>
+
+      {subTab === "youtube" ? (
+        <>
+          {ytData?.channel && (
+            <section className="metrics-grid">
+              <Metric label="Channel" value={ytData.channel.title} />
+              <Metric label="Subscribers" value={ytData.channel.subscribers.toLocaleString()} />
+              <Metric label="Total Channel Views" value={ytData.channel.total_views.toLocaleString()} />
+              <Metric label="Published Videos" value={ytData.channel.video_count.toLocaleString()} />
+            </section>
+          )}
+          <section className="panel" style={{ marginTop: "16px" }}>
+            <span className="section-label">LIVE YOUTUBE DATA API V3 METRICS</span>
+            <h2>Video views, likes & comments</h2>
+            {ytLoading && !ytData ? (
+              <p className="muted">Loading live YouTube channel statistics…</p>
+            ) : ytData?.videos?.length ? (
+              <div className="table-scroll">
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Video</th>
+                      <th>Published</th>
+                      <th>Privacy</th>
+                      <th>Views</th>
+                      <th>Likes</th>
+                      <th>Comments</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ytData.videos.map((v) => (
+                      <tr key={v.video_id}>
+                        <td>
+                          <a href={v.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>
+                            {v.title}
+                          </a>
+                        </td>
+                        <td>{formatDate(v.published_at)}</td>
+                        <td><StatusPill status={v.privacy === "public" ? "uploaded" : "idle"} label={v.privacy} /></td>
+                        <td><strong>{v.views.toLocaleString()}</strong></td>
+                        <td>{v.likes.toLocaleString()}</td>
+                        <td>{v.comments.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">
+                Ensure YOUTUBE_TOKEN_JSON and YOUTUBE_CLIENT_SECRETS_JSON are saved in Secrets to view live YouTube views and likes.
+              </p>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <section className="panel filter-bar">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end" }}>
+              <label>
+                Time window
+                <select value={range} onChange={(e) => setRange(e.target.value)}>
+                  <option value="1h">Last 1 hour (per-second)</option>
+                  <option value="6h">Last 6 hours (per-second)</option>
+                  <option value="12h">Last 12 hours (per-minute)</option>
+                  <option value="24h">1 day / 24 hours (per-minute)</option>
+                  <option value="7d">7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="90d">90 days</option>
+                  <option value="365d">1 year</option>
+                  <option value="custom">Custom date & time</option>
+                </select>
+              </label>
+              {range === "custom" && (
+                <>
+                  <label>
+                    From
+                    <input type="datetime-local" value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
+                  </label>
+                  <label>
+                    To
+                    <input type="datetime-local" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
+                  </label>
+                </>
+              )}
+              <label>
+                Provider
+                <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  <option value="all">All providers</option>
+                  {(data.providers || []).map((x) => (
+                    <option key={x} value={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Metric
+                <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+                  <option value="all">All metrics</option>
+                  {(data.metrics || []).map((x) => (
+                    <option key={x} value={x}>{x.replaceAll("_", " ")}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <button className="primary" onClick={applyFilters}>
+              Apply filters
+            </button>
+          </section>
+
+          <section className="metrics-grid compact-metrics">
+            {(data.summary || []).slice(0, 4).map((s) => (
+              <Metric
+                key={s.provider + s.metric}
+                label={`${s.provider} · ${s.metric.replaceAll("_", " ")}`}
+                value={Number(s.total).toLocaleString()}
+              />
+            ))}
+          </section>
+
+          <section className="analytics-grid">
+            <article className="panel">
+              <LineChart points={data.usage_daily || []} label="Provider usage over time (hover for exact time)" />
+            </article>
+            <article className="panel">
+              <LineChart points={data.job_daily || []} label="Video outcomes over time" />
+            </article>
+            <article className="panel">
+              <LineChart points={data.failure_daily || []} label="Failures over time by reason" empty="No failures in this period." />
+            </article>
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Failure reasons</span>
+                <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
+              </div>
+              {(data.failures || []).map((row) => (
+                <div key={row.reason} style={{ margin: "14px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
+                    <span>{row.reason}</span>
+                    <strong>{row.total}</strong>
+                  </div>
+                  <progress
+                    style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
+                    max={Math.max(...data.failures.map((r) => r.total), 1)}
+                    value={row.total}
+                  />
+                </div>
+              ))}
+              {!data.failures?.length && <p className="muted">No failures in this period.</p>}
+            </article>
+          </section>
+
+          {data.events_log?.length > 0 && (
+            <section className="panel" style={{ marginTop: "20px" }}>
+              <span className="section-label">EXACT TOKEN & API TRANSACTIONS</span>
+              <h2>Timestamped usage log ({data.events_log.length})</h2>
+              <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Exact Timestamp</th>
+                      <th>Provider</th>
+                      <th>Metric</th>
+                      <th>Amount</th>
+                      <th>Model / Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.events_log.slice(0, 80).map((ev, idx) => (
+                      <tr key={`${ev.created_at}-${idx}`}>
+                        <td>
+                          {new Intl.DateTimeFormat("en-IN", {
+                            timeZone: readPrefs().timezone || "Asia/Kolkata",
+                            dateStyle: "medium",
+                            timeStyle: "medium",
+                          }).format(new Date(ev.created_at))}
+                        </td>
+                        <td><strong>{ev.provider}</strong></td>
+                        <td>{String(ev.metric || "").replaceAll("_", " ")}</td>
+                        <td><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
+                        <td className="muted">{ev.details || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
+      )}
     </>
   );
 }
@@ -3415,6 +3441,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
   const initialProv = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
   const [form, setForm] = useState(settings?.schedule || fallback);
   const [runPrefs, setRunPrefs] = useState({
+    ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
     audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
     subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
     voice_id: settings?.schedule?.voice_id ?? "",
@@ -3434,6 +3461,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
     const prov = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
     setForm(settings?.schedule || fallback);
     setRunPrefs({
+      ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
       audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
       subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
       voice_id: settings?.schedule?.voice_id ?? "",
@@ -3453,6 +3481,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const isFilm = Boolean(runPrefs.ai_film_mode);
   const upcoming = getUpcomingRunsIST(form, 5);
   const activeProvCfg = PROVIDER_CONFIG[runPrefs.llm_provider] || PROVIDER_CONFIG.groq;
   const compatibleVoices = (voices || []).filter(
@@ -3469,7 +3498,13 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await callApi("save_schedule", { ...form, ...runPrefs }, session);
+      const payload = {
+        ...form,
+        ...runPrefs,
+        topic_mode: isFilm ? "manual" : runPrefs.topic_mode,
+        ai_savings_percent: isFilm ? 0 : runPrefs.ai_savings_percent,
+      };
+      const res = await callApi("save_schedule", payload, session);
       notify(res.message, "success");
       reload();
     } catch (error) {
@@ -3507,7 +3542,7 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
           />
         </div>
         <p className="muted">
-          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute using all language, voice, duration, and AI settings below.
+          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute.
         </p>
 
         <form onSubmit={save}>
@@ -3544,9 +3579,41 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
             ))}
           </div>
 
+          <label
+            className="check"
+            style={{
+              marginTop: "14px",
+              padding: "12px 14px",
+              borderRadius: "12px",
+              border: isFilm ? "2px solid #7c3aed" : "1px solid rgba(148,163,184,0.35)",
+              background: isFilm ? "rgba(124, 58, 237, 0.09)" : "rgba(148,163,184,0.06)",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={isFilm}
+              onChange={(e) =>
+                setRunPrefs((p) => ({
+                  ...p,
+                  ai_film_mode: e.target.checked,
+                  topic_mode: e.target.checked ? "manual" : p.topic_mode,
+                }))
+              }
+            />
+            <div>
+              <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
+                🎬 100% AI Cinematic Film Mode (No slides or cards)
+              </strong>
+              <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+                Creates full-screen 9:16 AI cinema shorts on schedule; standard slide/subtitle/savings options below are greyed out.
+              </small>
+            </div>
+          </label>
+
           <div className="two-col" style={{ marginTop: "14px" }}>
             <label>
-              Scheduled audio language
+              Scheduled audio / dialogue
               <select
                 value={runPrefs.audio_language}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, audio_language: e.target.value, voice_id: "" }))}
@@ -3556,29 +3623,15 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
               </select>
             </label>
 
-            <label>
-              Scheduled subtitles
+            <label style={{ opacity: isFilm ? 0.4 : 1 }}>
+              Scheduled subtitles {isFilm ? "(Disabled in Film)" : ""}
               <select
+                disabled={isFilm}
                 value={runPrefs.subtitle_language}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}
               >
                 <option value="Hindi">Hindi</option>
                 <option value="English">English</option>
-              </select>
-            </label>
-
-            <label className="span-two">
-              Scheduled voice
-              <select
-                value={runPrefs.voice_id}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}
-              >
-                <option value="">Automatic matching free voice</option>
-                {compatibleVoices.map((v) => (
-                  <option value={v.id} key={v.id}>
-                    {v.name} · {v.provider}
-                  </option>
-                ))}
               </select>
             </label>
 
@@ -3646,56 +3699,79 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
               </select>
             </label>
 
-            <label>
-              Scheduled topic mode
-              <select
-                value={runPrefs.topic_mode}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, topic_mode: e.target.value }))}
-              >
-                <option value="auto">Automatic trending news</option>
-                <option value="manual">Fixed topic / theme</option>
-              </select>
-            </label>
-
-            <label>
-              Scheduled background / visuals
-              <select
-                value={runPrefs.visual_mode}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}
-              >
-                <option value="multi_source">Source photos + card fallback</option>
-                <option value="cards_only">Designed information cards</option>
-              </select>
-            </label>
-
-            {runPrefs.topic_mode === "manual" && (
+            {(runPrefs.topic_mode === "manual" || isFilm) && (
               <label className="span-two">
-                Fixed scheduled topic
+                {isFilm ? "Scheduled AI Film theme / concept" : "Fixed scheduled topic"}
                 <input
-                  required
+                  required={runPrefs.topic_mode === "manual" && !isFilm}
                   maxLength="160"
                   value={runPrefs.manual_topic}
                   onChange={(e) => setRunPrefs((p) => ({ ...p, manual_topic: e.target.value }))}
-                  placeholder="Example: Daily Pune & Mumbai infrastructure update"
+                  placeholder={
+                    isFilm
+                      ? "Example: Cinematic minimalist tech product showcase at sunrise"
+                      : "Example: Daily Pune & Mumbai infrastructure update"
+                  }
                 />
               </label>
             )}
-
-            <label className="span-two">
-              Scheduled AI & Tavily credit savings: <strong>{runPrefs.ai_savings_percent || 0}%</strong>
-              <input
-                type="range"
-                min="0"
-                max="90"
-                step="10"
-                value={runPrefs.ai_savings_percent || 0}
-                onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
-              />
-              <small className="muted">
-                0% = full AI · 30% = sliced articles · 60% = free RSS + local translator · 90% = extractive slicer.
-              </small>
-            </label>
           </div>
+
+          <fieldset
+            disabled={isFilm}
+            style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}
+          >
+            <div className="two-col">
+              <label className="span-two">
+                Scheduled voice {isFilm ? "(Native AI Film Audio active)" : ""}
+                <select
+                  value={runPrefs.voice_id}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}
+                >
+                  <option value="">Automatic matching free voice</option>
+                  {compatibleVoices.map((v) => (
+                    <option value={v.id} key={v.id}>
+                      {v.name} · {v.provider}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Scheduled topic mode
+                <select
+                  value={runPrefs.topic_mode}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, topic_mode: e.target.value }))}
+                >
+                  <option value="auto">Automatic trending news</option>
+                  <option value="manual">Fixed topic / theme</option>
+                </select>
+              </label>
+
+              <label>
+                Scheduled background / visuals
+                <select
+                  value={runPrefs.visual_mode}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}
+                >
+                  <option value="multi_source">Source photos + AI image match</option>
+                  <option value="cards_only">Visual artwork only</option>
+                </select>
+              </label>
+
+              <label className="span-two">
+                Scheduled AI & Tavily credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
+                <input
+                  type="range"
+                  min="0"
+                  max="90"
+                  step="10"
+                  value={isFilm ? 0 : runPrefs.ai_savings_percent || 0}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
+                />
+              </label>
+            </div>
+          </fieldset>
 
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>
@@ -3722,8 +3798,8 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
               <dd style={{ color: "var(--green)" }}>Supabase pg_cron (Studio Settings)</dd>
             </div>
             <div>
-              <dt>Audio & Subtitles</dt>
-              <dd>{runPrefs.audio_language} audio · {runPrefs.subtitle_language} subtitles</dd>
+              <dt>Render Engine</dt>
+              <dd>{isFilm ? "🎬 100% AI Cinematic Film" : `${runPrefs.audio_language} audio · ${runPrefs.subtitle_language} subtitles`}</dd>
             </div>
             <div>
               <dt>Duration & Privacy</dt>
@@ -3731,18 +3807,11 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
             </div>
             <div>
               <dt>Scheduled AI & Model</dt>
-              <dd>{activeProvCfg.label} · {runPrefs.llm_model} ({runPrefs.ai_savings_percent}% savings)</dd>
-            </div>
-            <div>
-              <dt>Topic & Visuals</dt>
-              <dd>
-                {runPrefs.topic_mode === "manual" && runPrefs.manual_topic ? `Fixed: ${runPrefs.manual_topic}` : "Auto trends"} ·{" "}
-                {runPrefs.visual_mode === "cards_only" ? "Cards only" : "Source photos"}
-              </dd>
+              <dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd>
             </div>
             <div>
               <dt>Location Coverage</dt>
-              <dd>{formatCitySummary(parseCities(settings), settings?.country)}</dd>
+              <dd>{isFilm ? "Global / Custom Film Concept" : formatCitySummary(parseCities(settings), settings?.country)}</dd>
             </div>
           </dl>
         </div>
@@ -4807,6 +4876,7 @@ export function App() {
         reload={() => load({}, false)}
       />
     ),
+    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} />,
     Generate: (
       <Generate
         data={store.settings}
@@ -4844,8 +4914,7 @@ export function App() {
         onConsumeTab={() => setHistoryTabTarget("")}
       />
     ),
-    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} />,
-    "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
+   "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
     Customization: (
       <Customization
         settings={store.settings}
