@@ -2127,6 +2127,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   });
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [working, setWorking] = useState("");
   const [syncingYt, setSyncingYt] = useState(false);
 
@@ -2149,9 +2150,13 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
   const adhocJobs = jobs.filter((j) => !failedStatuses.has(j.status));
 
+  const getJobSource = (j) =>
+    j.trigger_source || (String(j.id || "").startsWith("yt-") ? "youtube_sync" : "manual");
+
   const visible = adhocJobs.filter(
     (j) =>
       (status === "all" || j.status === status) &&
+      (sourceFilter === "all" || getJobSource(j) === sourceFilter) &&
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
@@ -2202,7 +2207,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   };
 
   const deleteScheduleLog = async (id, clearAll = false) => {
-    if (clearAll && !confirm("Clear all schedule configuration logs?")) return;
+    if (clearAll && !confirm("Clear all schedule configuration & run logs?")) return;
     setWorking(clearAll ? "clear_sched" : id);
     try {
       const res = await callApi("delete_schedule_history", clearAll ? { clear_all: true } : { id }, session);
@@ -2274,28 +2279,34 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   (status === "all" || j.status === status) &&
                   `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
               )
-              .map((job) => (
-                <article className="history-row" key={job.id}>
-                  <div className="history-main">
-                    <div className="history-title">
-                      <h3>{job.title || "Untitled failed job"}</h3>
-                      <StatusPill status={job.status} />
+              .map((job) => {
+                const src = getJobSource(job);
+                return (
+                  <article className="history-row" key={job.id}>
+                    <div className="history-main">
+                      <div className="history-title">
+                        <h3>{job.title || "Untitled failed job"}</h3>
+                        <StatusPill status={job.status} />
+                      </div>
+                      <p>
+                        <strong>{src === "scheduled" ? "⏰ Scheduled" : "✨ Manual"}</strong> · {job.topic || "Video generation"} ·{" "}
+                        {formatDate(job.created_at)}
+                      </p>
+                      {job.error && <p className="notice error">{job.error}</p>}
                     </div>
-                    <p>{job.topic || "Video generation"} · {formatDate(job.created_at)}</p>
-                    {job.error && <p className="notice error">{job.error}</p>}
-                  </div>
-                  <div className="row-actions">
-                    {job.status === "upload_failed" && (
-                      <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
-                        Retry upload
+                    <div className="row-actions">
+                      {job.status === "upload_failed" && (
+                        <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
+                          Retry upload
+                        </button>
+                      )}
+                      <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                        Delete
                       </button>
-                    )}
-                    <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-                      Delete
-                    </button>
-                  </div>
-                </article>
-              ))}
+                    </div>
+                  </article>
+                );
+              })}
             {!failedList.length && (
               <div className="empty-state">
                 <h3>No failed jobs</h3>
@@ -2308,6 +2319,12 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         <>
           <div className="toolbar">
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search synced & generated videos…" />
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+              <option value="all">All sources</option>
+              <option value="scheduled">⏰ Scheduled runs</option>
+              <option value="manual">✨ Manual / AI-picked</option>
+              <option value="youtube_sync">▶ YouTube Sync</option>
+            </select>
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="all">All statuses</option>
               <option value="awaiting_approval">Awaiting approval</option>
@@ -2317,66 +2334,78 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             </select>
           </div>
           <div className="history-list">
-            {visible.map((job) => (
-              <article className="history-row" key={job.id}>
-                <div className="history-main">
-                  <div className="history-title">
-                    <h3>{job.title}</h3>
-                    <StatusPill status={job.status} />
+            {visible.map((job) => {
+              const src = getJobSource(job);
+              return (
+                <article className="history-row" key={job.id}>
+                  <div className="history-main">
+                    <div className="history-title">
+                      <h3>{job.title}</h3>
+                      <StatusPill status={job.status} />
+                    </div>
+                    <p>{job.topic} · {formatDate(job.created_at)}</p>
+                    <div className="chips">
+                      <span
+                        style={{
+                          background: src === "scheduled" ? "rgba(37, 99, 235, 0.14)" : src === "youtube_sync" ? "rgba(220, 38, 38, 0.12)" : "rgba(15, 159, 110, 0.13)",
+                          color: src === "scheduled" ? "#1d4ed8" : src === "youtube_sync" ? "#b91c1c" : "#0f766e",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {src === "scheduled" ? "⏰ Scheduled" : src === "youtube_sync" ? "▶ YouTube Sync" : "✨ Manual"}
+                      </span>
+                      <span>{job.narration_language || "Audio"}</span>
+                      <span>Subtitles: {job.subtitle_language || "—"}</span>
+                      <span>{job.privacy_status || "private"}</span>
+                      {job.visual_mode && <span>{job.visual_mode}</span>}
+                    </div>
+                    {job.description && (
+                      <details className="dropdown-details">
+                        <summary>Description and sources</summary>
+                        <div className="details-body">
+                          <p>{job.description}</p>
+                        </div>
+                      </details>
+                    )}
                   </div>
-                  <p>{job.topic} · {formatDate(job.created_at)}</p>
-                  <div className="chips">
-                    <span>{job.narration_language || "Audio"}</span>
-                    <span>Subtitles: {job.subtitle_language || "—"}</span>
-                    <span>{job.privacy_status || "private"}</span>
-                    {job.visual_mode && <span>{job.visual_mode}</span>}
+                  <div className="row-actions">
+                    {job.video_path && (
+                      <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
+                        Preview
+                      </a>
+                    )}
+                    {job.youtube_url && job.youtube_url !== "#" && (
+                      <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
+                        YouTube
+                      </a>
+                    )}
+                    {["approved", "upload_failed"].includes(job.status) && (
+                      <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
+                        Upload
+                      </button>
+                    )}
+                    {["awaiting_approval", "approved"].includes(job.status) && (
+                      <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
+                        Resend Telegram
+                      </button>
+                    )}
+                    {job.youtube_url && job.youtube_url !== "#" && (
+                      <button
+                        className="danger compact-btn"
+                        disabled={Boolean(working)}
+                        onClick={() => act("delete_job", job, true)}
+                        title="Deletes video from YouTube channel AND removes record from dashboard"
+                      >
+                        Delete + YouTube
+                      </button>
+                    )}
+                    <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                      Remove log
+                    </button>
                   </div>
-                  {job.description && (
-                    <details className="dropdown-details">
-                      <summary>Description and sources</summary>
-                      <div className="details-body">
-                        <p>{job.description}</p>
-                      </div>
-                    </details>
-                  )}
-                </div>
-                <div className="row-actions">
-                  {job.video_path && (
-                    <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
-                      Preview
-                    </a>
-                  )}
-                  {job.youtube_url && job.youtube_url !== "#" && (
-                    <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
-                      YouTube
-                    </a>
-                  )}
-                  {["approved", "upload_failed"].includes(job.status) && (
-                    <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
-                      Upload
-                    </button>
-                  )}
-                  {["awaiting_approval", "approved"].includes(job.status) && (
-                    <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
-                      Resend Telegram
-                    </button>
-                  )}
-                  {job.youtube_url && job.youtube_url !== "#" && (
-                    <button
-                      className="danger compact-btn"
-                      disabled={Boolean(working)}
-                      onClick={() => act("delete_job", job, true)}
-                      title="Deletes video from YouTube channel AND removes record from dashboard"
-                    >
-                      Delete + YouTube
-                    </button>
-                  )}
-                  <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-                    Remove log
-                  </button>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
             {!visible.length && (
               <div className="empty-state">
                 <h3>No videos found</h3>
@@ -2399,18 +2428,21 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 {settings?.schedule?.enabled && nextScheduleSlots[0]
                   ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} · `
                   : ""}
-                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} · Default:{" "}
-                {settings?.duration || 45}s · Coverage: {formatCitySummary(parseCities(settings), settings?.country)}
+                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} ·{" "}
+                {settings?.schedule?.audio_language || settings?.audio_language || "English"} audio /{" "}
+                {settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi"} subs ·{" "}
+                {settings?.schedule?.duration || settings?.duration || 45}s · Coverage:{" "}
+                {formatCitySummary(parseCities(settings), settings?.country)}
               </p>
             </div>
             <StatusPill
               status={settings?.schedule?.enabled ? "uploaded" : "idle"}
-              label={settings?.schedule?.enabled ? "Scheduled" : "Paused"}
+              label={settings?.schedule?.enabled ? "Active" : "Paused"}
             />
           </div>
 
           <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px" }}>
-            <h3 className="sub-heading" style={{ margin: 0 }}>Schedule configuration change log</h3>
+            <h3 className="sub-heading" style={{ margin: 0 }}>Scheduled runs & configuration log</h3>
             {user?.role === "superadmin" && scheduleHistory.length > 0 && (
               <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog("", true)}>
                 Clear all logs
@@ -2423,40 +2455,69 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               <table className="lm-table">
                 <thead>
                   <tr>
-                    <th>Saved at</th>
-                    <th>Changed by</th>
-                    <th>Mode</th>
-                    <th>Time (IST)</th>
+                    <th>Time</th>
+                    <th>Type / By</th>
+                    <th>Status</th>
+                    <th>Slot (IST)</th>
                     <th>Days</th>
-                    <th>Sync status</th>
+                    <th>Outcome / Details</th>
                     {user?.role === "superadmin" && <th>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {scheduleHistory.map((item, idx) => (
-                    <tr key={item.id || idx}>
-                      <td>{formatDate(item.created_at)}</td>
-                      <td>@{item.username || "superadmin"}</td>
-                      <td><StatusPill status={item.enabled ? "uploaded" : "idle"} label={item.enabled ? "Enabled" : "Disabled"} /></td>
-                      <td>{item.time || "09:00"}</td>
-                      <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
-                      <td><span style={{ color: "var(--green)", fontWeight: 600 }}>{item.note || "Synced"}</span></td>
-                      {user?.role === "superadmin" && (
+                  {scheduleHistory.map((item, idx) => {
+                    const isRun = item.kind === "run";
+                    const st = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
+                    const pillKind = isRun
+                      ? ["failed", "upload_failed", "rejected", "expired"].includes(st)
+                        ? "failed"
+                        : ["uploaded", "awaiting_approval", "approved"].includes(st)
+                        ? "uploaded"
+                        : "running"
+                      : st === "active"
+                      ? "uploaded"
+                      : "idle";
+                    const pillLabel = isRun
+                      ? `Run · ${String(st).replaceAll("_", " ")}`
+                      : st === "active"
+                      ? "Active Schedule"
+                      : st === "disabled"
+                      ? "Disabled"
+                      : "Superseded (Replaced)";
+
+                    return (
+                      <tr key={item.id || idx} style={{ opacity: !isRun && st === "superseded" ? 0.68 : 1 }}>
+                        <td>{formatDate(item.created_at)}</td>
+                        <td>{isRun ? "⏰ Auto Scheduler" : `@${item.username || "superadmin"}`}</td>
+                        <td><StatusPill status={pillKind} label={pillLabel} /></td>
+                        <td>{item.time || "09:00"}</td>
+                        <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
                         <td>
-                          {item.id && (
-                            <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog(item.id, false)}>
-                              Delete
-                            </button>
+                          {isRun && item.job_title ? (
+                            <strong>Generated: {item.job_title}</strong>
+                          ) : (
+                            <span style={{ color: st === "superseded" ? "var(--muted)" : "var(--green)", fontWeight: 600 }}>
+                              {st === "superseded" ? `Replaced by newer schedule (${item.note || "Old config"})` : item.note || "Synced"}
+                            </span>
                           )}
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        {user?.role === "superadmin" && (
+                          <td>
+                            {item.id && (
+                              <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog(item.id, false)}>
+                                Delete
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
-            <p className="muted">No schedule updates recorded yet.</p>
+            <p className="muted">No schedule updates or runs recorded yet.</p>
           )}
         </div>
       )}
@@ -2473,10 +2534,14 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
   const series = [...new Set(points.map((p) => p.series || "Total"))].slice(0, 6);
   const days = [...new Set(points.map((p) => p.day))].sort();
   const totals = new Map();
+  const exactMap = new Map();
 
   points.forEach((p) => {
     const k = `${p.day}|${p.series || "Total"}`;
     totals.set(k, (totals.get(k) || 0) + Number(p.total));
+    if (p.exact_at && !exactMap.has(p.day)) {
+      exactMap.set(p.day, p.exact_at);
+    }
   });
 
   const globalMax = Math.max(...totals.values(), 1);
@@ -2520,6 +2585,15 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
   };
 
   const activeDay = hoverIndex !== null && days[hoverIndex] ? days[hoverIndex] : null;
+  const activeExactIso = activeDay ? exactMap.get(activeDay) : null;
+  const activeTimestampLabel = activeExactIso
+    ? new Intl.DateTimeFormat("en-IN", {
+        timeZone: readPrefs().timezone || "Asia/Kolkata",
+        dateStyle: "medium",
+        timeStyle: "medium",
+      }).format(new Date(activeExactIso))
+    : activeDay;
+
   const activeX =
     hoverIndex !== null && days.length
       ? days.length === 1
@@ -2612,7 +2686,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
           </svg>
           {activeDay && (
             <div className="chart-tooltip" style={{ left: `${Math.min(Math.max((activeX / 600) * 100, 18), 82)}%` }}>
-              <div className="tooltip-date">{activeDay}</div>
+              <div className="tooltip-date">{activeTimestampLabel}</div>
               {activeRows.map((row) => (
                 <div className="tooltip-row" key={row.name}>
                   <span>
@@ -2629,6 +2703,198 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
         <div className="chart-empty">{empty}</div>
       )}
     </div>
+  );
+}
+
+function Analytics({ data, reload }) {
+  const [range, setRange] = useState("24h");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [provider, setProvider] = useState("all");
+  const [metric, setMetric] = useState("all");
+
+  const applyFilters = () => {
+    const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+    reload({
+      range,
+      days: daysMap[range] || 1,
+      start_at: range === "custom" && customStart ? new Date(customStart).toISOString() : undefined,
+      end_at: range === "custom" && customEnd ? new Date(customEnd).toISOString() : undefined,
+      provider,
+      metric,
+    });
+  };
+
+  return (
+    <>
+      <section className="panel filter-bar">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end" }}>
+          <label>
+            Time window
+            <select value={range} onChange={(e) => setRange(e.target.value)}>
+              <option value="1h">Last 1 hour (per-second)</option>
+              <option value="6h">Last 6 hours (per-second)</option>
+              <option value="12h">Last 12 hours (per-minute)</option>
+              <option value="24h">1 day / 24 hours (per-minute)</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+              <option value="90d">90 days</option>
+              <option value="365d">1 year</option>
+              <option value="custom">Custom date & time</option>
+            </select>
+          </label>
+          {range === "custom" && (
+            <>
+              <label>
+                From
+                <input type="datetime-local" value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
+              </label>
+              <label>
+                To
+                <input type="datetime-local" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label>
+            Provider
+            <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+              <option value="all">All providers</option>
+              {(data.providers || []).map((x) => (
+                <option key={x} value={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Metric
+            <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+              <option value="all">All metrics</option>
+              {(data.metrics || []).map((x) => (
+                <option key={x} value={x}>
+                  {x.replaceAll("_", " ")}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <button className="primary" onClick={applyFilters}>
+          Apply filters
+        </button>
+      </section>
+
+      <section className="metrics-grid compact-metrics">
+        {(data.summary || []).slice(0, 4).map((s) => (
+          <Metric
+            key={s.provider + s.metric}
+            label={`${s.provider} · ${s.metric.replaceAll("_", " ")}`}
+            value={Number(s.total).toLocaleString()}
+          />
+        ))}
+      </section>
+
+      <section className="analytics-grid">
+        <article className="panel">
+          <LineChart points={data.usage_daily || []} label="Provider usage over time (hover for exact time)" />
+        </article>
+        <article className="panel">
+          <LineChart points={data.job_daily || []} label="Video outcomes over time" />
+        </article>
+        <article className="panel">
+          <LineChart
+            points={data.failure_daily || []}
+            label="Failures over time by reason"
+            empty="No failures in this period."
+          />
+        </article>
+        <article className="panel">
+          <div className="chart-heading">
+            <span>Failure reasons</span>
+            <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
+          </div>
+          {(data.failures || []).map((row) => (
+            <div key={row.reason} style={{ margin: "14px 0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
+                <span>{row.reason}</span>
+                <strong>{row.total}</strong>
+              </div>
+              <progress
+                style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
+                max={Math.max(...data.failures.map((r) => r.total), 1)}
+                value={row.total}
+              />
+            </div>
+          ))}
+          {!data.failures?.length && <p className="muted">No failures in this period.</p>}
+        </article>
+      </section>
+
+      {data.events_log?.length > 0 && (
+        <section className="panel" style={{ marginTop: "20px" }}>
+          <span className="section-label">EXACT TOKEN & API TRANSACTIONS</span>
+          <h2>Timestamped usage log ({data.events_log.length})</h2>
+          <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
+            <table className="lm-table">
+              <thead>
+                <tr>
+                  <th>Exact Timestamp</th>
+                  <th>Provider</th>
+                  <th>Metric</th>
+                  <th>Amount</th>
+                  <th>Model / Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.events_log.slice(0, 80).map((ev, idx) => (
+                  <tr key={`${ev.created_at}-${idx}`}>
+                    <td>
+                      {new Intl.DateTimeFormat("en-IN", {
+                        timeZone: readPrefs().timezone || "Asia/Kolkata",
+                        dateStyle: "medium",
+                        timeStyle: "medium",
+                      }).format(new Date(ev.created_at))}
+                    </td>
+                    <td><strong>{ev.provider}</strong></td>
+                    <td>{String(ev.metric || "").replaceAll("_", " ")}</td>
+                    <td><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
+                    <td className="muted">{ev.details || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <section className="panel" style={{ marginTop: "20px" }}>
+        <span className="section-label">DIAGNOSTICS</span>
+        <h2>Recent failures</h2>
+        {data.recent_failures?.length ? (
+          <div className="table-scroll">
+            <table className="lm-table">
+              <thead>
+                <tr>
+                  <th>Video</th>
+                  <th>Stage</th>
+                  <th>Time</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recent_failures.map((row) => (
+                  <tr key={row.id}>
+                    <td><strong>{row.title}</strong></td>
+                    <td><StatusPill status={row.status} /></td>
+                    <td>{formatDate(row.created_at)}</td>
+                    <td>{row.error || "Approval expired"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="muted">No failures need investigation.</p>
+        )}
+      </section>
+    </>
   );
 }
 
@@ -3150,16 +3416,17 @@ function Customization({ settings, session, reload, notify, navigate }) {
             />
           </label>
 
-          {selectedProvider === "gemini" && (
+            {selectedProvider === "gemini" && (
             <label className="span-two">
               Gemini fallback model ID
               <input
-                value={form.gemini_fallback_model || "gemini-3.8-flash"}
+                value={form.gemini_fallback_model || "gemini-3.5-flash-lite"}
                 onChange={(e) => change("gemini_fallback_model", e.target.value)}
-                placeholder="gemini-3.8-flash"
+                placeholder="gemini-3.5-flash-lite"
               />
             </label>
           )}
+
 
           <label className="span-two">
             Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
@@ -3194,11 +3461,18 @@ function Customization({ settings, session, reload, notify, navigate }) {
   );
 }
 
-function Schedule({ settings, workflowCron, session, reload, notify, navigate }) {
+function Schedule({ settings, voices = [], workflowCron, session, reload, notify, navigate }) {
   const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
   const initialProv = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
   const [form, setForm] = useState(settings?.schedule || fallback);
   const [runPrefs, setRunPrefs] = useState({
+    audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
+    subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
+    voice_id: settings?.schedule?.voice_id ?? "",
+    duration: [20, 30, 45, 60].includes(Number(settings?.schedule?.duration || settings?.duration))
+      ? Number(settings?.schedule?.duration || settings?.duration)
+      : 45,
+    privacy: settings?.schedule?.privacy || settings?.privacy || "private",
     llm_provider: initialProv,
     llm_model: settings?.schedule?.llm_model || getModelForProvider(initialProv, settings),
     ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
@@ -3211,6 +3485,13 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
     const prov = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
     setForm(settings?.schedule || fallback);
     setRunPrefs({
+      audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
+      subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
+      voice_id: settings?.schedule?.voice_id ?? "",
+      duration: [20, 30, 45, 60].includes(Number(settings?.schedule?.duration || settings?.duration))
+        ? Number(settings?.schedule?.duration || settings?.duration)
+        : 45,
+      privacy: settings?.schedule?.privacy || settings?.privacy || "private",
       llm_provider: prov,
       llm_model: settings?.schedule?.llm_model || getModelForProvider(prov, settings),
       ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
@@ -3225,6 +3506,9 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
 
   const upcoming = getUpcomingRunsIST(form, 5);
   const activeProvCfg = PROVIDER_CONFIG[runPrefs.llm_provider] || PROVIDER_CONFIG.groq;
+  const compatibleVoices = (voices || []).filter(
+    (v) => v.language === runPrefs.audio_language || v.language === "Multilingual"
+  );
 
   const toggle = (day) =>
     setForm((x) => ({
@@ -3274,7 +3558,7 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
           />
         </div>
         <p className="muted">
-          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute—no browser login needed.
+          All schedule times use <strong>India Standard Time (IST · GMT+05:30)</strong>. Your Supabase exact-minute scheduler dispatches GitHub Actions right at your chosen IST minute using all language, voice, duration, and AI settings below.
         </p>
 
         <form onSubmit={save}>
@@ -3312,6 +3596,69 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
           </div>
 
           <div className="two-col" style={{ marginTop: "14px" }}>
+            <label>
+              Scheduled audio language
+              <select
+                value={runPrefs.audio_language}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, audio_language: e.target.value, voice_id: "" }))}
+              >
+                <option value="English">English</option>
+                <option value="Hindi">Hindi</option>
+              </select>
+            </label>
+
+            <label>
+              Scheduled subtitles
+              <select
+                value={runPrefs.subtitle_language}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}
+              >
+                <option value="Hindi">Hindi</option>
+                <option value="English">English</option>
+              </select>
+            </label>
+
+            <label className="span-two">
+              Scheduled voice
+              <select
+                value={runPrefs.voice_id}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}
+              >
+                <option value="">Automatic matching free voice</option>
+                {compatibleVoices.map((v) => (
+                  <option value={v.id} key={v.id}>
+                    {v.name} · {v.provider}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Scheduled duration
+              <select
+                value={runPrefs.duration}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, duration: Number(e.target.value) }))}
+              >
+                {DURATION_OPTIONS.map((d) => (
+                  <option value={d.value} key={d.value}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              After approval (YouTube privacy)
+              <select
+                value={runPrefs.privacy}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, privacy: e.target.value }))}
+              >
+                <option value="private">Private</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+              </select>
+            </label>
+
             <label>
               Scheduled AI provider
               <select
@@ -3423,11 +3770,15 @@ function Schedule({ settings, workflowCron, session, reload, notify, navigate })
           <dl>
             <div>
               <dt>Exact-Minute Trigger</dt>
-              <dd style={{ color: "var(--green)" }}>Supabase pg_cron + GitHub Sync</dd>
+              <dd style={{ color: "var(--green)" }}>Supabase pg_cron (Studio Settings)</dd>
             </div>
             <div>
-              <dt>Backup GitHub Cron (UTC)</dt>
-              <dd><code>{workflowCron || settings?.schedule?.cron || "—"}</code></dd>
+              <dt>Audio & Subtitles</dt>
+              <dd>{runPrefs.audio_language} audio · {runPrefs.subtitle_language} subtitles</dd>
+            </div>
+            <div>
+              <dt>Duration & Privacy</dt>
+              <dd>{runPrefs.duration}s · {runPrefs.privacy}</dd>
             </div>
             <div>
               <dt>Scheduled AI & Model</dt>
@@ -4404,6 +4755,7 @@ export function App() {
     Schedule: (
       <Schedule
         settings={store.settings}
+        voices={store.voices}
         workflowCron={store.workflowCron}
         session={session}
         reload={() => load({}, false)}
