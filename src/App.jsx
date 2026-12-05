@@ -1668,6 +1668,7 @@ function Generate({ data, voices, session, onDone, notify }) {
   const [form, setForm] = useState({
     topic_mode: "auto",
     manual_topic: "",
+    story_background: "",
     guidance: "",
     audio_language: defaults.audio_language || "English",
     subtitle_language: defaults.subtitle_language || "Hindi",
@@ -1706,6 +1707,7 @@ function Generate({ data, voices, session, onDone, notify }) {
 
   const [busy, setBusy] = useState(false);
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
+  const hasBackgroundOverride = Boolean(form.story_background.trim());
 
   const handleGenerateIdea = async (selectedHeadline = "") => {
     const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
@@ -1721,16 +1723,17 @@ function Generate({ data, voices, session, onDone, notify }) {
     }
 
     try {
-      const isRepeatClick = !forced && ideaPreview && form.manual_topic === ideaPreview.topic;
+      const isRepeatClick = !forced && !hasBackgroundOverride && ideaPreview && form.manual_topic === ideaPreview.topic;
 
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           selected_headline: forced,
+          story_background: form.story_background.trim(),
           manual_topic: forced || (isRepeatClick ? "" : form.topic_mode === "manual" ? form.manual_topic : ""),
           current_guidance: forced || isRepeatClick ? "" : form.guidance,
-          cities: form.cities,
+          cities: hasBackgroundOverride ? [] : form.cities,
           country: form.country,
           duration: form.duration,
           audio_language: form.audio_language,
@@ -1752,7 +1755,13 @@ function Generate({ data, voices, session, onDone, notify }) {
         manual_topic: finalTopic || prev.manual_topic,
         guidance: res.guidance || "",
       }));
-      notify(forced ? "Switched story & rewrote guidance!" : `AI idea ready (${res.provider || form.llm_provider})!`);
+      notify(
+        forced
+          ? "Switched story & rewrote guidance!"
+          : hasBackgroundOverride
+          ? `AI idea built from your custom background (${res.provider || form.llm_provider})!`
+          : `AI idea ready (${res.provider || form.llm_provider})!`
+      );
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -1766,7 +1775,8 @@ function Generate({ data, voices, session, onDone, notify }) {
     try {
       const payload = {
         ...form,
-        city: form.cities.join(", "),
+        cities: hasBackgroundOverride ? [] : form.cities,
+        city: hasBackgroundOverride ? "" : form.cities.join(", "),
       };
       const result = await callApi("generate", { inputs: payload }, session);
       notify(result.message || "Generation queued in GitHub Actions.");
@@ -1787,7 +1797,7 @@ function Generate({ data, voices, session, onDone, notify }) {
         <span className="section-label">CONTENT & AI IDEA STUDIO</span>
         <h2>Create a sourced video</h2>
         <p className="muted">
-          Choose Automatic trends, type your own topic, or click <strong>✨ Generate AI Idea</strong> to fetch a live verifiable story and presentation brief.
+          Choose Automatic trends (`⚡ Ad-hoc`), enter a Manual topic (`✍️ Manual`), or paste any raw background below to build a story outside your default cities.
         </p>
         <div className="segmented">
           <button
@@ -1795,7 +1805,7 @@ function Generate({ data, voices, session, onDone, notify }) {
             className={form.topic_mode === "auto" ? "active" : ""}
             onClick={() => set("topic_mode", "auto")}
           >
-            Automatic topic
+            Automatic topic (Ad-hoc)
           </button>
           <button
             type="button"
@@ -1810,19 +1820,38 @@ function Generate({ data, voices, session, onDone, notify }) {
           <label>
             Topic or headline (video will be built directly on this story)
             <input
-              required
+              required={!hasBackgroundOverride}
               value={form.manual_topic}
               onChange={(e) => set("manual_topic", e.target.value)}
-              placeholder="Example: Pune Metro’s newest route and commuter impact"
+              placeholder="Example: Supreme Court 5-judge bench hearing on CEC appointment law"
               maxLength="160"
             />
           </label>
         )}
 
         <label>
-          Target cities <span className="optional">(optional — blank covers {form.country || "IN"} nationwide)</span>
-          <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
+          Custom story background / raw notes{" "}
+          <span className="optional">(optional — overrides city & country filters completely)</span>
+          <textarea
+            value={form.story_background}
+            onChange={(e) => set("story_background", e.target.value)}
+            placeholder="Paste facts, out-of-city/global news context, or omitted details here. When filled, AI Idea & Video Research ignore city/country limits and build directly from this…"
+            maxLength="1200"
+            rows={3}
+          />
+          {hasBackgroundOverride && (
+            <small style={{ color: "var(--accent, #2563eb)", fontWeight: 600 }}>
+              ✓ Background override active — city & country restrictions are bypassed for this story.
+            </small>
+          )}
         </label>
+
+        {!hasBackgroundOverride && (
+          <label>
+            Target cities <span className="optional">(optional — blank covers {form.country || "IN"} nationwide)</span>
+            <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
+          </label>
+        )}
 
         <div className="idea-field-block">
           <div className="idea-header-row">
@@ -1835,13 +1864,13 @@ function Generate({ data, voices, session, onDone, notify }) {
               disabled={ideaBusy}
               onClick={() => handleGenerateIdea("")}
             >
-              {ideaBusy ? "✨ Generating idea & angle…" : "✨ Generate AI Idea"}
+              {ideaBusy ? "✨ Generating idea & angle…" : hasBackgroundOverride ? "✨ Generate Idea from Background" : "✨ Generate AI Idea"}
             </button>
           </div>
           <textarea
             value={form.guidance}
             onChange={(e) => set("guidance", e.target.value)}
-            placeholder="Type your angle manually, or click '✨ Generate AI Idea' to auto-generate a verified story + script angle…"
+            placeholder="Type your angle manually, or click '✨ Generate AI Idea'…"
             maxLength="650"
             rows={4}
           />
@@ -1862,7 +1891,7 @@ function Generate({ data, voices, session, onDone, notify }) {
                   style={{ padding: 0, display: "inline" }}
                   onClick={() => set("topic_mode", "auto")}
                 >
-                  Switch back to Automatic mode
+                  Switch back to Automatic (Ad-hoc) mode
                 </button>
               )}
             </small>
@@ -2120,10 +2149,11 @@ function ManualUpload({ session, onDone, notify }) {
 }
 
 function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify, initialTab, onConsumeTab }) {
+  const validTabs = ["adhoc", "youtube", "failed", "schedule"];
   const [tab, setTab] = useState(() => {
-    if (initialTab && ["adhoc", "failed", "schedule"].includes(initialTab)) return initialTab;
+    if (initialTab && validTabs.includes(initialTab)) return initialTab;
     const saved = localStorage.getItem("admin_history_tab");
-    return saved && ["adhoc", "failed", "schedule"].includes(saved) ? saved : "adhoc";
+    return saved && validTabs.includes(saved) ? saved : "adhoc";
   });
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -2132,7 +2162,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const [syncingYt, setSyncingYt] = useState(false);
 
   useEffect(() => {
-    if (initialTab && ["adhoc", "failed", "schedule"].includes(initialTab)) {
+    if (initialTab && validTabs.includes(initialTab)) {
       setTab(initialTab);
       setStatus("all");
       localStorage.setItem("admin_history_tab", initialTab);
@@ -2146,18 +2176,40 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     localStorage.setItem("admin_history_tab", nextTab);
   };
 
+  const getJobSource = (j) => {
+    if (String(j.id || "").startsWith("yt-") || j.topic === "Synced from YouTube" || j.trigger_source === "youtube_sync") {
+      return "youtube_sync";
+    }
+    if (String(j.id || "").startsWith("manual-") || j.visual_mode === "Manual upload") {
+      return "manual";
+    }
+    return j.trigger_source || "adhoc";
+  };
+
+  const sourceBadge = (src) => {
+    if (src === "scheduled") return { label: "⏰ Scheduled", bg: "rgba(37, 99, 235, 0.14)", color: "#1d4ed8" };
+    if (src === "manual") return { label: "✍️ Manual", bg: "rgba(124, 58, 237, 0.14)", color: "#6d28d9" };
+    if (src === "youtube_sync") return { label: "▶ YouTube Sync", bg: "rgba(220, 38, 38, 0.12)", color: "#b91c1c" };
+    return { label: "⚡ Ad-hoc", bg: "rgba(15, 159, 110, 0.14)", color: "#0f766e" };
+  };
+
   const failedStatuses = new Set(["failed", "upload_failed", "rejected", "expired"]);
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
-  const adhocJobs = jobs.filter((j) => !failedStatuses.has(j.status));
+  const nonFailed = jobs.filter((j) => !failedStatuses.has(j.status));
 
-  const getJobSource = (j) =>
-    j.trigger_source || (String(j.id || "").startsWith("yt-") ? "youtube_sync" : "manual");
+  // Separate Studio-created videos from external YouTube-synced videos
+  const studioJobs = nonFailed.filter((j) => getJobSource(j) !== "youtube_sync");
+  const youtubeExternalJobs = nonFailed.filter((j) => getJobSource(j) === "youtube_sync");
 
-  const visible = adhocJobs.filter(
+  const visibleStudio = studioJobs.filter(
     (j) =>
       (status === "all" || j.status === status) &&
       (sourceFilter === "all" || getJobSource(j) === sourceFilter) &&
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const visibleYoutube = youtubeExternalJobs.filter((j) =>
+    `${j.title || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
   const syncYoutube = async () => {
@@ -2222,12 +2274,81 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   const nextScheduleSlots = getUpcomingRunsIST(settings?.schedule, 2);
 
+  const renderVideoCard = (job) => {
+    const src = getJobSource(job);
+    const badge = sourceBadge(src);
+    return (
+      <article className="history-row" key={job.id}>
+        <div className="history-main">
+          <div className="history-title">
+            <h3>{job.title}</h3>
+            <StatusPill status={job.status} />
+          </div>
+          <p>{job.topic} · {formatDate(job.created_at)}</p>
+          <div className="chips">
+            <span style={{ background: badge.bg, color: badge.color, fontWeight: 700 }}>{badge.label}</span>
+            {src !== "youtube_sync" && <span>{job.narration_language || "Audio"}</span>}
+            {src !== "youtube_sync" && <span>Subtitles: {job.subtitle_language || "—"}</span>}
+            <span>{job.privacy_status || "private"}</span>
+            {job.visual_mode && <span>{job.visual_mode}</span>}
+          </div>
+          {job.description && (
+            <details className="dropdown-details">
+              <summary>Description and sources</summary>
+              <div className="details-body">
+                <p>{job.description}</p>
+              </div>
+            </details>
+          )}
+        </div>
+        <div className="row-actions">
+          {job.video_path && src !== "youtube_sync" && (
+            <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
+              Preview
+            </a>
+          )}
+          {job.youtube_url && job.youtube_url !== "#" && (
+            <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
+              YouTube
+            </a>
+          )}
+          {["approved", "upload_failed"].includes(job.status) && (
+            <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
+              Upload
+            </button>
+          )}
+          {["awaiting_approval", "approved"].includes(job.status) && (
+            <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
+              Resend Telegram
+            </button>
+          )}
+          {job.youtube_url && job.youtube_url !== "#" && (
+            <button
+              className="danger compact-btn"
+              disabled={Boolean(working)}
+              onClick={() => act("delete_job", job, true)}
+              title="Deletes video from YouTube channel AND removes record from dashboard"
+            >
+              Delete + YouTube
+            </button>
+          )}
+          <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+            Remove log
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <section className="panel history-panel">
       <div className="panel-heading" style={{ alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "10px" }}>
         <div className="lm-tabs" style={{ marginBottom: 0 }}>
           <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
-            Videos ({adhocJobs.length})
+            Studio videos ({studioJobs.length})
+          </button>
+          <button type="button" className={tab === "youtube" ? "active" : ""} onClick={() => selectTab("youtube")}>
+            YouTube channel ({youtubeExternalJobs.length})
           </button>
           <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
             Failed jobs ({failedList.length})
@@ -2238,25 +2359,63 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         </div>
 
         <div className="button-row">
-          {tab === "adhoc" && user?.role !== "viewer" && (
+          {tab === "youtube" && user?.role !== "viewer" && (
             <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
               {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
             </button>
           )}
           {tab === "failed" && failedList.length > 0 && user?.role !== "viewer" && (
-            <button
-              type="button"
-              className="danger compact-btn"
-              disabled={Boolean(working)}
-              onClick={clearAllFailed}
-            >
+            <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={clearAllFailed}>
               {working === "clear_all_failed" ? "Clearing…" : `Clear all failed (${failedList.length})`}
             </button>
           )}
         </div>
       </div>
 
-      {tab === "failed" ? (
+      {tab === "adhoc" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Studio-generated videos…" />
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+              <option value="all">All Studio modes</option>
+              <option value="adhoc">⚡ Ad-hoc (Auto topic)</option>
+              <option value="manual">✍️ Manual (Picked / Uploaded)</option>
+              <option value="scheduled">⏰ Scheduled</option>
+            </select>
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="awaiting_approval">Awaiting approval</option>
+              <option value="approved">Approved</option>
+              <option value="uploading">Uploading</option>
+              <option value="uploaded">Uploaded / Live on YouTube</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {visibleStudio.map(renderVideoCard)}
+            {!visibleStudio.length && (
+              <div className="empty-state">
+                <h3>No Studio videos match</h3>
+                <p>Videos created via Ad-hoc, Manual, or Scheduled runs appear here separately from external YouTube uploads.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "youtube" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search external YouTube channel videos (not created in Studio)…" />
+          </div>
+          <div className="history-list">
+            {visibleYoutube.map(renderVideoCard)}
+            {!visibleYoutube.length && (
+              <div className="empty-state">
+                <h3>No external YouTube videos</h3>
+                <p>Click "↻ Sync YouTube Channel" above to import videos published on your YouTube channel outside Studio.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "failed" ? (
         <>
           <div className="toolbar">
             <input
@@ -2280,7 +2439,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
               )
               .map((job) => {
-                const src = getJobSource(job);
+                const badge = sourceBadge(getJobSource(job));
                 return (
                   <article className="history-row" key={job.id}>
                     <div className="history-main">
@@ -2289,7 +2448,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                         <StatusPill status={job.status} />
                       </div>
                       <p>
-                        <strong>{src === "scheduled" ? "⏰ Scheduled" : "✨ Manual"}</strong> · {job.topic || "Video generation"} ·{" "}
+                        <strong style={{ color: badge.color }}>{badge.label}</strong> · {job.topic || "Video generation"} ·{" "}
                         {formatDate(job.created_at)}
                       </p>
                       {job.error && <p className="notice error">{job.error}</p>}
@@ -2311,105 +2470,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               <div className="empty-state">
                 <h3>No failed jobs</h3>
                 <p>Failed, rejected, or expired runs will appear here.</p>
-              </div>
-            )}
-          </div>
-        </>
-      ) : tab === "adhoc" ? (
-        <>
-          <div className="toolbar">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search synced & generated videos…" />
-            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
-              <option value="all">All sources</option>
-              <option value="scheduled">⏰ Scheduled runs</option>
-              <option value="manual">✨ Manual / AI-picked</option>
-              <option value="youtube_sync">▶ YouTube Sync</option>
-            </select>
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">All statuses</option>
-              <option value="awaiting_approval">Awaiting approval</option>
-              <option value="approved">Approved</option>
-              <option value="uploading">Uploading</option>
-              <option value="uploaded">Uploaded / Live on YouTube</option>
-            </select>
-          </div>
-          <div className="history-list">
-            {visible.map((job) => {
-              const src = getJobSource(job);
-              return (
-                <article className="history-row" key={job.id}>
-                  <div className="history-main">
-                    <div className="history-title">
-                      <h3>{job.title}</h3>
-                      <StatusPill status={job.status} />
-                    </div>
-                    <p>{job.topic} · {formatDate(job.created_at)}</p>
-                    <div className="chips">
-                      <span
-                        style={{
-                          background: src === "scheduled" ? "rgba(37, 99, 235, 0.14)" : src === "youtube_sync" ? "rgba(220, 38, 38, 0.12)" : "rgba(15, 159, 110, 0.13)",
-                          color: src === "scheduled" ? "#1d4ed8" : src === "youtube_sync" ? "#b91c1c" : "#0f766e",
-                          fontWeight: 700,
-                        }}
-                      >
-                        {src === "scheduled" ? "⏰ Scheduled" : src === "youtube_sync" ? "▶ YouTube Sync" : "✨ Manual"}
-                      </span>
-                      <span>{job.narration_language || "Audio"}</span>
-                      <span>Subtitles: {job.subtitle_language || "—"}</span>
-                      <span>{job.privacy_status || "private"}</span>
-                      {job.visual_mode && <span>{job.visual_mode}</span>}
-                    </div>
-                    {job.description && (
-                      <details className="dropdown-details">
-                        <summary>Description and sources</summary>
-                        <div className="details-body">
-                          <p>{job.description}</p>
-                        </div>
-                      </details>
-                    )}
-                  </div>
-                  <div className="row-actions">
-                    {job.video_path && (
-                      <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">
-                        Preview
-                      </a>
-                    )}
-                    {job.youtube_url && job.youtube_url !== "#" && (
-                      <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">
-                        YouTube
-                      </a>
-                    )}
-                    {["approved", "upload_failed"].includes(job.status) && (
-                      <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>
-                        Upload
-                      </button>
-                    )}
-                    {["awaiting_approval", "approved"].includes(job.status) && (
-                      <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>
-                        Resend Telegram
-                      </button>
-                    )}
-                    {job.youtube_url && job.youtube_url !== "#" && (
-                      <button
-                        className="danger compact-btn"
-                        disabled={Boolean(working)}
-                        onClick={() => act("delete_job", job, true)}
-                        title="Deletes video from YouTube channel AND removes record from dashboard"
-                      >
-                        Delete + YouTube
-                      </button>
-                    )}
-                    <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-                      Remove log
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-            {!visible.length && (
-              <div className="empty-state">
-                <h3>No videos found</h3>
-                <p>Create a video or click "↻ Sync YouTube Channel" above to import all your existing YouTube uploads.</p>
               </div>
             )}
           </div>
@@ -3076,6 +3136,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
     ...(settings || {}),
     cities: parseCities(settings),
   }));
+  const [editorialSeed, setEditorialSeed] = useState("");
   const [ideaBusy, setIdeaBusy] = useState(false);
 
   useEffect(() => {
@@ -3110,6 +3171,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
         "generate_idea",
         {
           target: "editorial",
+          editorial_seed: editorialSeed.trim(),
           current_guidance: form.editorial_rule || "",
           cities: form.cities,
           country: form.country,
@@ -3122,7 +3184,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
       );
       if (res.guidance) {
         change("editorial_rule", res.guidance);
-        notify("Editorial rule refined with AI! Click Save customization to keep it.");
+        notify("Editorial rule generated from your prompt! Click Save customization to keep it.");
       }
     } catch (err) {
       notify(err.message, "error");
@@ -3172,12 +3234,21 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </label>
           </div>
           <div className="span-two idea-field-block">
-            <div className="idea-header-row">
-              <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
-              <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
-                {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
-              </button>
-            </div>
+            <label style={{ marginBottom: "4px" }}>
+              Rule prompt / style direction <span className="optional">(type what you want AI to base the rule on)</span>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
+                <input
+                  style={{ flex: "1 1 280px" }}
+                  value={editorialSeed}
+                  onChange={(e) => setEditorialSeed(e.target.value)}
+                  placeholder="Example: Fast investigative tone, highlight citizen wallet impact, zero filler…"
+                />
+                <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
+                  {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
+                </button>
+              </div>
+            </label>
+            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
             <textarea
               value={form.editorial_rule ?? "Informative, family-safe, source-backed and useful."}
               onChange={(e) => change("editorial_rule", e.target.value)}
@@ -3295,7 +3366,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
             />
           </label>
 
-            {selectedProvider === "gemini" && (
+          {selectedProvider === "gemini" && (
             <label className="span-two">
               Gemini fallback model ID
               <input
@@ -3305,7 +3376,6 @@ function Customization({ settings, session, reload, notify, navigate }) {
               />
             </label>
           )}
-
 
           <label className="span-two">
             Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
@@ -3697,18 +3767,22 @@ function Schedule({ settings, voices = [], workflowCron, session, reload, notify
 
 function Secrets({ status, locations = {}, details = {}, checkedAt, session, onCheckLive, notify, user }) {
   const [checking, setChecking] = useState(false);
+  const [syncingBoth, setSyncingBoth] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
   const [syncToGitHub, setSyncToGitHub] = useState(true);
   const [activeEditor, setActiveEditor] = useState(null);
   const [secretValue, setSecretValue] = useState("");
   const [customName, setCustomName] = useState("");
+  const [catFilter, setCatFilter] = useState("all");
+  const [locFilter, setLocFilter] = useState("all");
+  const [search, setSearch] = useState("");
 
   const runLiveCheck = useCallback(
     async (showToast = false) => {
       setChecking(true);
       try {
         await onCheckLive?.();
-        if (showToast) notify("All server connections verified.");
+        if (showToast) notify("All Supabase & GitHub secret inventories refreshed.");
       } catch (e) {
         if (showToast) notify(e.message, "error");
       } finally {
@@ -3719,25 +3793,36 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
   );
 
   useEffect(() => {
+    const hasCatalog = Array.isArray(details?.__catalog) && details.__catalog.length > 0;
     const ageMs = checkedAt ? Date.now() - new Date(checkedAt).getTime() : Infinity;
-    if (ageMs > 3600_000) runLiveCheck(false);
+    if (!hasCatalog || ageMs > 3600_000) runLiveCheck(false);
     const timer = setInterval(() => runLiveCheck(false), 3600_000);
     return () => clearInterval(timer);
-  }, [checkedAt, runLiveCheck]);
+  }, [checkedAt, details?.__catalog, runLiveCheck]);
 
-  const openCardEditor = (cardKey, isConfigured) => {
+  const handleSyncBothWays = async () => {
+    setSyncingBoth(true);
+    try {
+      const res = await callApi("sync_all_secrets", {}, session);
+      await runLiveCheck(false);
+      notify(res.message || "Synced Studio keys to GitHub & refreshed all GitHub + Supabase secrets!");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingBoth(false);
+    }
+  };
+
+  const openItemEditor = (item) => {
     if (user?.role !== "superadmin") return;
-    const mapped = PROVIDER_SECRET_MAP[cardKey];
-    const envVar = mapped?.envVar || `${cardKey.toUpperCase()}_API_KEY`;
-    const title = mapped?.title || cardKey.replaceAll("_", " ");
     setActiveEditor({
-      keyName: envVar,
-      title,
-      placeholder: mapped?.placeholder || "Enter secret value…",
-      isConfigured: Boolean(isConfigured),
-      isCustom: !mapped,
+      keyName: item.keyName,
+      title: item.title,
+      placeholder: "Paste new secret / API key value…",
+      isConfigured: Boolean(item.ok),
+      isCustom: false,
     });
-    setCustomName(!mapped ? envVar : "");
+    setCustomName(item.keyName);
     setSecretValue("");
   };
 
@@ -3745,8 +3830,8 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     if (user?.role !== "superadmin") return;
     setActiveEditor({
       keyName: "",
-      title: "Add new API secret",
-      placeholder: "Paste API key or JSON secret value…",
+      title: "Add new Secret / API Key",
+      placeholder: "Paste API key or secret value…",
       isConfigured: false,
       isCustom: true,
     });
@@ -3801,70 +3886,177 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
     }
   };
 
-  const formatSecretTitle = (name) => PROVIDER_SECRET_MAP[name]?.title || name.replaceAll("_", " ");
+  const CATEGORY_LABELS = {
+    essential_api: "Essential API",
+    ai_provider: "AI Provider",
+    supabase: "Supabase Secret",
+    github: "GitHub / Repo Secret",
+  };
+
+  const catalog = Array.isArray(details?.__catalog)
+    ? details.__catalog
+    : Object.entries(status || {}).map(([name, ok]) => ({
+        keyName: PROVIDER_SECRET_MAP[name]?.envVar || `${name.toUpperCase()}_API_KEY`,
+        title: PROVIDER_SECRET_MAP[name]?.title || name.replaceAll("_", " "),
+        category: PROVIDER_SECRET_MAP[name]
+          ? ["groq", "gemini", "openrouter", "openai", "anthropic"].includes(name)
+            ? "ai_provider"
+            : "essential_api"
+          : "supabase",
+        ok: Boolean(ok),
+        inStudio: Boolean(ok),
+        inSupabaseEnv: false,
+        inGithub: Boolean(ok),
+        locationLabel: locations[name] || "Server-side",
+      }));
+
+  const filteredCatalog = catalog.filter((item) => {
+    const matchCat =
+      catFilter === "all"
+        ? true
+        : catFilter === "github_all"
+        ? item.inGithub || item.category === "github"
+        : item.category === catFilter;
+
+    const inSupa = item.inStudio || item.inSupabaseEnv;
+    const matchLoc =
+      locFilter === "all"
+        ? true
+        : locFilter === "both"
+        ? inSupa && item.inGithub
+        : locFilter === "github_only"
+        ? item.inGithub && !inSupa
+        : locFilter === "supabase_only"
+        ? inSupa && !item.inGithub
+        : !item.ok;
+
+    const matchQuery = `${item.title} ${item.keyName} ${item.locationLabel}`.toLowerCase().includes(search.toLowerCase());
+    return matchCat && matchLoc && matchQuery;
+  });
+
+  const countByCat = (c) =>
+    c === "all"
+      ? catalog.length
+      : c === "github_all"
+      ? catalog.filter((x) => x.inGithub || x.category === "github").length
+      : catalog.filter((x) => x.category === c).length;
 
   return (
     <>
       <section className="panel secret-summary">
-        <div className="panel-heading">
+        <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
           <div>
-            <span className="section-label">CONNECTION HEALTH & SECRETS</span>
-            <h2>Credentials & provider status</h2>
+            <span className="section-label">TWO-WAY INVENTORY · SUPABASE & GITHUB SECRETS</span>
+            <h2>Credentials, APIs & repository secrets</h2>
             <p className="muted" style={{ margin: "4px 0 0" }}>
-              Click any card to add or replace its API key, or use <strong>+ Add API</strong>.
+              Displays every secret present in <strong>Supabase</strong> and <strong>GitHub Actions</strong> (names & sync locations only—values stay encrypted).
             </p>
           </div>
           <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
             {user?.role === "superadmin" && (
-              <button type="button" className="secondary compact-btn" onClick={openAddCustomApi}>
-                + Add API
-              </button>
+              <>
+                <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
+                  {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub"}
+                </button>
+                <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
+                  + Add Secret / API
+                </button>
+              </>
             )}
             <button type="button" className="secondary compact-btn" disabled={checking} onClick={() => runLiveCheck(true)}>
-              {checking ? "Verifying…" : "Verify connections"}
+              {checking ? "Refreshing…" : "Verify connections"}
             </button>
           </div>
         </div>
 
+        <div className="lm-tabs" style={{ margin: "14px 0 12px" }}>
+          {[
+            ["all", "All"],
+            ["essential_api", "Essential APIs"],
+            ["ai_provider", "AI Providers"],
+            ["supabase", "Supabase Secrets"],
+            ["github_all", "GitHub Secrets"],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={catFilter === key ? "active" : ""}
+              onClick={() => setCatFilter(key)}
+            >
+              {label} ({countByCat(key)})
+            </button>
+          ))}
+        </div>
+
+        <div className="toolbar" style={{ marginBottom: "14px" }}>
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search secret name or env key (e.g. GEMINI_API_KEY, TAVILY, SUPABASE)…"
+          />
+          <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
+            <option value="all">All locations</option>
+            <option value="both">Synced in Both (Supabase + GitHub)</option>
+            <option value="supabase_only">Supabase Only</option>
+            <option value="github_only">GitHub Actions Only</option>
+            <option value="missing">Not Configured / Missing</option>
+          </select>
+        </div>
+
         <div className="secret-grid">
-          {Object.entries(status || {}).map(([name, ok]) => {
-            const info = details[name] || {};
+          {filteredCatalog.map((item) => {
             const editable = user?.role === "superadmin";
             return (
               <div
-                key={name}
+                key={item.keyName}
                 role={editable ? "button" : undefined}
                 tabIndex={editable ? 0 : undefined}
-                className={`secret-card ${ok ? "is-ok" : "is-missing"}`}
+                className={`secret-card ${item.ok ? "is-ok" : "is-missing"}`}
                 style={{ cursor: editable ? "pointer" : "default" }}
-                onClick={() => editable && openCardEditor(name, ok)}
+                onClick={() => editable && openItemEditor(item)}
                 onKeyDown={(e) => {
                   if (editable && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
-                    openCardEditor(name, ok);
+                    openItemEditor(item);
                   }
                 }}
               >
-                <span className={`health-dot ${ok ? "ok" : "missing"}`} />
-                <div style={{ flex: 1 }}>
+                <span className={`health-dot ${item.ok ? "ok" : "missing"}`} />
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <strong>{formatSecretTitle(name)}</strong>
+                    <strong style={{ wordBreak: "break-word" }}>{item.title}</strong>
                     {editable && (
-                      <small style={{ fontWeight: 600, color: "var(--accent, #2563eb)" }}>
-                        {ok ? "Replace" : "Add"}
+                      <small style={{ fontWeight: 600, color: "var(--accent, #2563eb)", flexShrink: 0 }}>
+                        {item.ok ? "Update" : "Add"}
                       </small>
                     )}
                   </div>
-                  <p>
-                    {ok ? "Verified" : info.label || "Not configured"} · {locations[name] || "Server-side"}
-                  </p>
-                  {!ok && info.note && <small className="secret-hint">{info.note}</small>}
+                  <div style={{ fontSize: "0.75rem", fontFamily: "monospace", opacity: 0.78, marginTop: "2px" }}>
+                    {item.keyName}
+                  </div>
+                  <div className="chips" style={{ marginTop: "6px" }}>
+                    <span>{CATEGORY_LABELS[item.category] || "Secret"}</span>
+                    {(item.inStudio || item.inSupabaseEnv) && (
+                      <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e" }}>Supabase</span>
+                    )}
+                    {item.inGithub && (
+                      <span style={{ background: "rgba(37,99,235,0.14)", color: "#1d4ed8" }}>GitHub</span>
+                    )}
+                    {!item.ok && <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c" }}>Missing</span>}
+                  </div>
                 </div>
               </div>
             );
           })}
         </div>
+
+        {!filteredCatalog.length && (
+          <div className="empty-state">
+            <h3>No matching secrets</h3>
+            <p>Change category or location filter above to view all configured secrets.</p>
+          </div>
+        )}
 
         {status && status.approval_webhook === false && (
           <button className="primary connect-button" onClick={configure}>
@@ -3879,8 +4071,8 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
             <div className="modal-head">
               <h3>
                 {activeEditor.isCustom
-                  ? "Add API Secret"
-                  : `${activeEditor.isConfigured ? "Replace" : "Add"} ${activeEditor.title}`}
+                  ? "Add Secret / API Key"
+                  : `${activeEditor.isConfigured ? "Update" : "Add"} ${activeEditor.title}`}
               </h3>
               <button type="button" className="toast-close" onClick={() => setActiveEditor(null)}>
                 ×
@@ -3901,12 +4093,12 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                 </label>
               ) : (
                 <p className="muted">
-                  Secret variable: <strong>{activeEditor.keyName}</strong>
+                  Secret key: <code>{activeEditor.keyName}</code>
                 </p>
               )}
 
               <label>
-                {activeEditor.isConfigured ? "New secret value (replaces existing)" : "Secret / API key value"}
+                {activeEditor.isConfigured ? "New value (encrypted & never shown after saving)" : "Secret / API key value"}
                 <input
                   type="password"
                   autoFocus={!activeEditor.isCustom}
@@ -3924,16 +4116,12 @@ function Secrets({ status, locations = {}, details = {}, checkedAt, session, onC
                   checked={syncToGitHub}
                   onChange={(e) => setSyncToGitHub(e.target.checked)}
                 />
-                <span>Also update in GitHub Repository Secrets (read & write)</span>
+                <span>Sync to both Supabase Studio & GitHub Repository Secrets</span>
               </label>
 
               <div className="button-row form-actions-row">
                 <button className="primary" disabled={savingSecret}>
-                  {savingSecret
-                    ? "Saving…"
-                    : activeEditor.isConfigured
-                    ? "Replace & sync secret"
-                    : "Add & sync secret"}
+                  {savingSecret ? "Saving & syncing…" : "Save & sync secret"}
                 </button>
                 <button type="button" className="secondary" onClick={() => setActiveEditor(null)}>
                   Cancel
