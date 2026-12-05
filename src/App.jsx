@@ -1360,8 +1360,38 @@ function PasswordModal({ open, onClose, session, notify }) {
 }
 
 function StatusPill({ status, label }) {
-  const text = label || String(status || "unknown").replaceAll("_", " ");
-  return <span className={`status ${status}`}>{text}</span>;
+  const key = String(status || "unknown").toLowerCase();
+  const text = label || key.replaceAll("_", " ");
+
+  const isGreen = ["active", "uploaded", "approved", "completed"].includes(key);
+  const isRed = ["deleted", "failed", "upload_failed", "rejected", "expired", "error", "blocked"].includes(key);
+
+  const badgeStyle = isGreen
+    ? {
+        backgroundColor: "rgba(16, 185, 129, 0.18)",
+        color: "#047857",
+        border: "1px solid rgba(16, 185, 129, 0.42)",
+        fontWeight: 700,
+      }
+    : isRed
+    ? {
+        backgroundColor: "rgba(239, 68, 68, 0.18)",
+        color: "#b91c1c",
+        border: "1px solid rgba(239, 68, 68, 0.45)",
+        fontWeight: 700,
+      }
+    : {
+        backgroundColor: "rgba(245, 158, 11, 0.22)",
+        color: "#b45309",
+        border: "1px solid rgba(245, 158, 11, 0.48)",
+        fontWeight: 700,
+      };
+
+  return (
+    <span className={`status ${key}`} style={badgeStyle}>
+      {text}
+    </span>
+  );
 }
 
 function Metric({ label, value, hint }) {
