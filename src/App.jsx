@@ -1441,6 +1441,20 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
             </p>
           )}
           {data.error && !isFailedState && <p className="notice error">{data.error}</p>}
+ <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px", marginBottom: "6px", fontSize: "0.82rem" }}>
+  <span style={{ fontWeight: 600 }}>
+    {isRunningNow
+      ? `Active generation: ${data.current_job?.title || data.stage || "Current video"}`
+      : data.pending > 0 || data.status === "awaiting_approval"
+      ? `Previous video awaiting approval: ${data.current_job?.title || data.latest_job?.title || "Latest video"}`
+      : latestUploaded
+      ? `Last completed video: ${data.latest_job?.title || data.current_job?.title || "Latest video"}`
+      : "No active generation"}
+  </span>
+  <span className="muted">
+    {sched?.enabled && nextRuns[0] ? `Next schedule: ${formatDate(nextRuns[0])}` : ""}
+  </span>
+</div>
 
           <ol className="stage-track">
             {steps.map((label, index) => (
