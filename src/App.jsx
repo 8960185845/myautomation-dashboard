@@ -1444,7 +1444,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px", marginBottom: "6px", fontSize: "0.82rem" }}>
   <span style={{ fontWeight: 600 }}>
     {isRunningNow
-      ? `Active generation: ${data.current_job?.title || data.stage || "Current video"}`
+      ? `Active generation: ${data.stage || "Preparing new video..."}`
       : data.pending > 0 || data.status === "awaiting_approval"
       ? `Previous video awaiting approval: ${data.current_job?.title || data.latest_job?.title || "Latest video"}`
       : latestUploaded
@@ -1455,6 +1455,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
     {sched?.enabled && nextRuns[0] ? `Next schedule: ${formatDate(nextRuns[0])}` : ""}
   </span>
 </div>
+
 
           <ol className="stage-track">
             {steps.map((label, index) => (
@@ -1471,7 +1472,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
                 {sched?.enabled ? `Scheduled · ${sched.time} IST` : "Set up schedule"}
               </button>
             )}
-            {data.current_job && (
+            {!isRunningNow && data.current_job && (
               <button className="secondary" onClick={() => navigate("History", "adhoc")}>View in History</button>
             )}
             {canCancelQueue && (
@@ -2353,6 +2354,20 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   const nextScheduleSlots = getUpcomingRunsIST(settings?.schedule, 2);
 
+  const cancelLiveRun = async () => {
+    if (!confirm("Stop active GitHub runner(s) and clear the current queue?")) return;
+    setWorking("cancel_live");
+    try {
+      const res = await callApi("cancel_queue", {}, session);
+      notify(res.message || "Queue cleared.");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
   const renderVideoCard = (job) => {
     const src = getJobSource(job);
     const badge = sourceBadge(src);
@@ -2405,27 +2420,43 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           )}
         </div>
         <div className="row-actions">
-          {job.video_path && src !== "youtube_sync" && (
-            <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">Preview</a>
-          )}
-          {job.youtube_url && job.youtube_url !== "#" && (
-            <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">YouTube</a>
-          )}
-          {["approved", "upload_failed"].includes(job.status) && (
-            <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
-          )}
-          {["awaiting_approval", "approved"].includes(job.status) && (
-            <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>Resend Telegram</button>
-          )}
-          {job.youtube_url && job.youtube_url !== "#" && (
-            <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, true)}>
-              Delete + YouTube
+          {!job.is_live_progress ? (
+            <>
+              {job.video_path && src !== "youtube_sync" && (
+                <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">Preview</a>
+              )}
+              {job.youtube_url && job.youtube_url !== "#" && (
+                <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">YouTube</a>
+              )}
+              {["approved", "upload_failed"].includes(job.status) && (
+                <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
+              )}
+              {["awaiting_approval", "approved"].includes(job.status) && (
+                <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>Resend Telegram</button>
+              )}
+              {job.youtube_url && job.youtube_url !== "#" && (
+                <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, true)}>
+                  Delete + YouTube
+                </button>
+              )}
+              <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                Delete from Studio
+              </button>
+            </>
+          ) : user?.role !== "viewer" ? (
+            <button
+              type="button"
+              className="danger compact-btn"
+              disabled={working === "cancel_live"}
+              onClick={cancelLiveRun}
+            >
+              {working === "cancel_live" ? "Stopping…" : "Stop run"}
             </button>
+          ) : (
+            <span className="muted" style={{ fontSize: "0.82rem", fontWeight: 600 }}>⏳ Rendering…</span>
           )}
-          <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
-            Delete from Studio
-          </button>
         </div>
+
       </article>
     );
   };
