@@ -3586,51 +3586,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
   return (
     <form onSubmit={save}>
       <details className="panel collapsible" open>
-        <summary>Content, country & multi-city coverage</summary>
-        <div className="details-body two-col">
-          <label>
-            Country
-            <select value={form.country || "IN"} onChange={(e) => change("country", e.target.value)}>
-              <option value="IN">India (IN)</option>
-              <option value="US">United States (US)</option>
-              <option value="GB">United Kingdom (GB)</option>
-              <option value="AE">UAE (AE)</option>
-              <option value="SG">Singapore (SG)</option>
-            </select>
-          </label>
-          <div className="span-two">
-            <label>
-              Cities <span className="optional">(add multiple cities or leave empty for entire nation)</span>
-              <CityMultiInput cities={form.cities || []} country={form.country || "IN"} onChange={(next) => change("cities", next)} />
-            </label>
-          </div>
-          <div className="span-two idea-field-block">
-            <label style={{ marginBottom: "4px" }}>
-              Rule prompt / style direction <span className="optional">(type what you want AI to base the rule on)</span>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
-                <input
-                  style={{ flex: "1 1 280px" }}
-                  value={editorialSeed}
-                  onChange={(e) => setEditorialSeed(e.target.value)}
-                  placeholder="Example: Fast investigative tone, highlight citizen wallet impact, zero filler…"
-                />
-                <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
-                  {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
-                </button>
-              </div>
-            </label>
-            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
-            <textarea
-              value={form.editorial_rule ?? "Informative, family-safe, source-backed and useful."}
-              onChange={(e) => change("editorial_rule", e.target.value)}
-              rows={3}
-            />
-          </div>
-        </div>
-      </details>
-
-      <details className="panel collapsible" open>
-        <summary>Default video output (used by Scheduled runs & initial Generate form)</summary>
+        <summary>1. Default video output (used by Scheduled runs, Generate form & AI Rule)</summary>
         <div className="details-body two-col">
           <label>
             Audio
@@ -3664,6 +3620,51 @@ function Customization({ settings, session, reload, notify, navigate }) {
           </label>
         </div>
       </details>
+
+      <details className="panel collapsible" open>
+        <summary>2. Content, country, multi-city coverage & editorial rule</summary>
+        <div className="details-body two-col">
+          <label>
+            Country
+            <select value={form.country || "IN"} onChange={(e) => change("country", e.target.value)}>
+              <option value="IN">India (IN)</option>
+              <option value="US">United States (US)</option>
+              <option value="GB">United Kingdom (GB)</option>
+              <option value="AE">UAE (AE)</option>
+              <option value="SG">Singapore (SG)</option>
+            </select>
+          </label>
+          <div className="span-two">
+            <label>
+              Cities <span className="optional">(add multiple cities or leave empty for entire nation)</span>
+              <CityMultiInput cities={form.cities || []} country={form.country || "IN"} onChange={(next) => change("cities", next)} />
+            </label>
+          </div>
+          <div className="span-two idea-field-block">
+            <label style={{ marginBottom: "4px" }}>
+              Rule prompt / style direction <span className="optional">(uses {form.audio_language} · {form.duration}s · {form.country || "IN"} above)</span>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
+                <input
+                  style={{ flex: "1 1 280px" }}
+                  value={editorialSeed}
+                  onChange={(e) => setEditorialSeed(e.target.value)}
+                  placeholder="Example: Fast investigative tone, highlight citizen wallet impact, zero filler…"
+                />
+                <button type="button" className="ai-idea-btn" disabled={ideaBusy} onClick={generateEditorialRule}>
+                  {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
+                </button>
+              </div>
+            </label>
+            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
+            <textarea
+              value={form.editorial_rule ?? "Informative, family-safe, source-backed and useful."}
+              onChange={(e) => change("editorial_rule", e.target.value)}
+              rows={3}
+            />
+          </div>
+        </div>
+      </details>
+
 
       <details className="panel collapsible" open>
         <summary>AI model & narration provider</summary>
