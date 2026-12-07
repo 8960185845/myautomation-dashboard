@@ -2475,6 +2475,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
+  const [ytSourceFilter, setYtSourceFilter] = useState("all");
+  const [igStatusFilter, setIgStatusFilter] = useState("all");
+  const [igSourceFilter, setIgSourceFilter] = useState("all");
   const [working, setWorking] = useState("");
   const [syncingYt, setSyncingYt] = useState(false);
   const [syncingIg, setSyncingIg] = useState(false);
@@ -2601,13 +2604,29 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
-  const visibleYoutube = youtubeChannelJobs.filter((j) =>
-    `${j.title || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
-  );
+  const visibleYoutube = youtubeChannelJobs.filter((j) => {
+    const isExt = getJobSource(j) === "youtube_sync";
+    const matchSrc =
+      ytSourceFilter === "all" ||
+      (ytSourceFilter === "studio" && !isExt) ||
+      (ytSourceFilter === "external" && isExt);
+    const matchQ = `${j.title || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase());
+    return matchSrc && matchQ;
+  });
 
-  const visibleInstagram = instagramJobs.filter((j) =>
-    `${j.title || ""} ${j.instagram_caption || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
-  );
+  const visibleInstagram = instagramJobs.filter((j) => {
+    const isSync = getJobSource(j) === "instagram_sync";
+    const effStatus = j.instagram_status || (j.instagram_media_id ? "published" : "pending");
+    const matchStatus = igStatusFilter === "all" || effStatus === igStatusFilter;
+    const matchSrc =
+      igSourceFilter === "all" ||
+      (igSourceFilter === "studio" && !isSync) ||
+      (igSourceFilter === "sync" && isSync);
+    const matchQ = `${j.title || ""} ${j.instagram_caption || ""} ${j.description || ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase());
+    return matchStatus && matchSrc && matchQ;
+  });
 
   const testInstagramToken = async () => {
     setWorking("test_ig_token");
@@ -2649,7 +2668,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         },
         session
       );
-      notify(res.message || "Instagram settings updated.");
+      notify(res.message || "Instagram settings updated.", res.warning ? "error" : "success");
       setIgEditJob(null);
       await reload();
     } catch (err) {
@@ -2660,18 +2679,27 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   };
 
   const deleteFromInstagram = async (job, removeFromStudio = false) => {
+    const isPublished = Boolean(job.instagram_media_id);
     const msg = removeFromStudio
-      ? `Permanently delete "${job.title}" from BOTH Instagram AND Dashboard History?`
-      : `Delete "${job.title}" from your Instagram account? (Studio/YouTube record will remain.)`;
+      ? isPublished
+        ? `Permanently delete "${job.title}" from BOTH Instagram AND Dashboard History?`
+        : `Remove "${job.title}" from Dashboard History?`
+      : isPublished
+      ? `Delete "${job.title}" from your Instagram account? (Studio/YouTube record will remain.)`
+      : `Remove "${job.title}" from the Instagram tab? (Your Studio/YouTube record will remain safe.)`;
     if (!confirm(msg)) return;
     setWorking(`ig_del_${job.id}`);
     try {
       const res = await callApi(
         "delete_instagram_media",
-        { job_id: job.id, remove_from_studio: removeFromStudio },
+        {
+          job_id: job.id,
+          remove_from_studio: removeFromStudio,
+          clear_from_ig_tab: !isPublished,
+        },
         session
       );
-      notify(res.message || "Deleted from Instagram.");
+      notify(res.message || "Updated Instagram list.");
       await reload();
     } catch (err) {
       notify(err.message, "error");
@@ -2973,6 +3001,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         <>
           <div className="toolbar">
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search all YouTube channel videos (Studio + external)…" />
+            <select value={ytSourceFilter} onChange={(e) => setYtSourceFilter(e.target.value)}>
+              <option value="all">All YouTube videos</option>
+              <option value="studio">✨ Created in Studio</option>
+              <option value="external">▶ Synced from YouTube</option>
+            </select>
           </div>
           <div className="history-list">
             {visibleYoutube.map(renderVideoCard)}
@@ -2988,6 +3021,18 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         <>
           <div className="toolbar">
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Instagram Reels & posts…" />
+            <select value={igSourceFilter} onChange={(e) => setIgSourceFilter(e.target.value)}>
+              <option value="all">All Instagram sources</option>
+              <option value="studio">✨ Created in Studio</option>
+              <option value="sync">📸 Synced from Instagram</option>
+            </select>
+            <select value={igStatusFilter} onChange={(e) => setIgStatusFilter(e.target.value)}>
+              <option value="all">All IG statuses</option>
+              <option value="published">Published</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Failed</option>
+              <option value="deleted">Deleted</option>
+            </select>
           </div>
           <div className="history-list">
             {visibleInstagram.map((job) => {
@@ -3259,6 +3304,34 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           )}
         </div>
       )}
+
+      <div
+        style={{
+          marginTop: "16px",
+          paddingTop: "12px",
+          borderTop: "1px solid var(--line, #e2e8f0)",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "8px",
+          fontSize: "0.8rem",
+          color: "var(--muted, #64748b)",
+        }}
+      >
+        <span>
+          {tab === "adhoc"
+            ? `Showing ${visibleStudio.length} of ${studioJobs.length} Studio videos`
+            : tab === "youtube"
+            ? `Showing ${visibleYoutube.length} of ${youtubeChannelJobs.length} YouTube channel videos`
+            : tab === "instagram"
+            ? `Showing ${visibleInstagram.length} of ${instagramJobs.length} Instagram Reels & posts`
+            : tab === "failed"
+            ? `Showing ${failedList.length} failed job log(s)`
+            : `Showing ${scheduleHistory.length} schedule event(s)`}
+        </span>
+        <span>@arshadMediaStudio · History</span>
+      </div>
 
       {infoJob && (
         <div className="modal-backdrop" onClick={() => setInfoJob(null)}>
@@ -6876,6 +6949,23 @@ export function App() {
             content
           )}
         </div>
+        <footer
+          style={{
+            marginTop: "24px",
+            padding: "14px 4px 8px",
+            borderTop: "1px solid var(--line, #e2e8f0)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "0.8rem",
+            color: "var(--muted, #64748b)",
+          }}
+        >
+          <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
+          <span>YouTube Shorts &amp; Instagram Reels Automation · {page}</span>
+        </footer>
       </main>
       {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
     </div>
