@@ -234,7 +234,10 @@ async function sendWhatsappOtp(
   const getCfg = (k: string, def = "") => String(stored[k] || env(k) || def).trim();
 
   const rawTarget = String(phoneRaw || "").trim() || getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE");
-  const cleanPhone = rawTarget.replace(/[^\d]/g, "").replace(/^00+/, "");
+  let cleanPhone = rawTarget.replace(/[^\d]/g, "").replace(/^00+/, "");
+  if (/^[6-9]\d{9}$/.test(cleanPhone)) {
+    cleanPhone = `91${cleanPhone}`;
+  }
   if (cleanPhone.length < 8) {
     return {
       ok: false,
@@ -2969,16 +2972,202 @@ async function retryUpload(jobId: string) {
   return { ok: true, message: `YouTube upload workflow started for "${job.title}".` };
 }
 
-async function configureTelegramWebhook() {
+async function configureTelegramWebhook(overrideToken = "") {
+  const stored = await getStoredApiKeys();
+  const botToken = (overrideToken || stored.TELEGRAM_BOT_TOKEN || env("TELEGRAM_BOT_TOKEN")).trim();
+  if (!botToken) throw new Error("Save TELEGRAM_BOT_TOKEN first before registering the webhook.");
+
   const source =
-    (await getVaultOrEnv("TELEGRAM_WEBHOOK_SECRET")) ||
-    (await getVaultOrEnv("SESSION_SIGNING_SECRET"));
+    (stored.TELEGRAM_WEBHOOK_SECRET || env("TELEGRAM_WEBHOOK_SECRET")).trim() ||
+    (stored.SESSION_SIGNING_SECRET || env("SESSION_SIGNING_SECRET")).trim();
   if (!source) throw new Error("Configure TELEGRAM_WEBHOOK_SECRET or SESSION_SIGNING_SECRET in Secrets.");
   const secret = await digest(source);
-  const customUrl = await getVaultOrEnv("TELEGRAM_WEBHOOK_URL");
-  const url = customUrl || `${env("SUPABASE_URL")}/functions/v1/telegram-webhook`;
-  await telegram("setWebhook", { url, secret_token: secret, allowed_updates: ["callback_query"], drop_pending_updates: false });
-  return { ok: true, url, message: `Telegram webhook registered to ${url}` };
+  const customUrl = (stored.TELEGRAM_WEBHOOK_URL || env("TELEGRAM_WEBHOOK_URL")).trim();
+  const url = customUrl || `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`;
+
+  const setRes = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url,
+      secret_token: secret,
+      allowed_updates: ["callback_query", "message"],
+      drop_pending_updates: false,
+    }),
+  });
+  const setJson = await setRes.json().catch(() => ({}));
+  if (!setRes.ok || !setJson?.ok) {
+    throw new Error(setJson?.description || `Telegram setWebhook failed (${setRes.status}).`);
+  }
+  const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`).then((r) => r.json()).catch(() => ({}));
+  const botUser = meRes?.result?.username ? `@${meRes.result.username}` : "Telegram bot";
+  return {
+    ok: true,
+    url,
+    bot_username: meRes?.result?.username || "",
+    message: `Webhook active on ${botUser} → ${url}`,
+  };
+}
+
+async function detectTelegramChatId(draftToken = "") {
+  const stored = await getStoredApiKeys();
+  const botToken = (draftToken || stored.TELEGRAM_BOT_TOKEN || env("TELEGRAM_BOT_TOKEN")).trim();
+  if (!botToken) throw new Error("Paste or save TELEGRAM_BOT_TOKEN first, send /start to your bot, then click Detect.");
+
+  // 1) Check if our webhook already captured a recent /start message from this bot
+  const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`).then((r) => r.json()).catch(() => ({}));
+  if (!meRes?.ok) throw new Error(meRes?.description || "Invalid TELEGRAM_BOT_TOKEN.");
+  const botId = String(meRes?.result?.id || "");
+  const botUsername = String(meRes?.result?.username || "");
+
+  const { data: cachedStart } = await db.from("state").select("value").eq("key", "last_telegram_start_chat").maybeSingle();
+  if (cachedStart?.value) {
+    try {
+      const parsed = JSON.parse(cachedStart.value);
+      if (parsed?.chat_id && (!parsed.bot_id || parsed.bot_id === botId)) {
+        return {
+          ok: true,
+          chat_id: String(parsed.chat_id),
+          bot_username: botUsername,
+          sender: parsed.sender || "",
+          message: `Detected Chat ID ${parsed.chat_id} (${parsed.sender || "recent /start"}) on @${botUsername}!`,
+        };
+      }
+    } catch {}
+  }
+
+  // 2) If webhook is not blocking getUpdates, inspect recent updates directly
+  const infoRes = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`).then((r) => r.json()).catch(() => ({}));
+  const activeWhUrl = String(infoRes?.result?.url || "");
+  if (!activeWhUrl) {
+    const updRes = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=15`).then((r) => r.json()).catch(() => ({}));
+    const list = Array.isArray(updRes?.result) ? [...updRes.result].reverse() : [];
+    for (const u of list) {
+      const chat = u?.message?.chat || u?.my_chat_member?.chat || u?.callback_query?.message?.chat;
+      if (chat?.id) {
+        const label = [chat.first_name, chat.username ? `@${chat.username}` : ""].filter(Boolean).join(" ");
+        return {
+          ok: true,
+          chat_id: String(chat.id),
+          bot_username: botUsername,
+          sender: label,
+          message: `Detected Chat ID ${chat.id} (${label || chat.type}) on @${botUsername}!`,
+        };
+      }
+    }
+  }
+
+  throw new Error(
+    `No recent /start message found yet on @${botUsername || "your bot"}. Open @${botUsername || "your bot"} in Telegram, send /start, and click Auto-Detect again (the bot will also reply with your Chat ID).`
+  );
+}
+
+async function handleTelegramWebhook(req: Request): Promise<Response> {
+  const stored = await getStoredApiKeys();
+  const getCfg = (k: string, def = "") => String(stored[k] || env(k) || def).trim();
+  const source = getCfg("TELEGRAM_WEBHOOK_SECRET") || getCfg("SESSION_SIGNING_SECRET");
+  if (source) {
+    const expectedSecret = await digest(source);
+    const headerSecret = req.headers.get("x-telegram-bot-api-secret-token") || "";
+    if (!headerSecret || !secureEqual(headerSecret, expectedSecret)) {
+      return new Response("Unauthorized webhook secret", { status: 401 });
+    }
+  }
+
+  const update = await req.json().catch(() => ({}));
+  const botToken = getCfg("TELEGRAM_BOT_TOKEN");
+  if (!botToken) return json({ ok: true });
+
+  const tgCall = async (method: string, payload: Record<string, unknown>) => {
+    await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  };
+
+  // Handle /start or /id messages to make new Telegram Bot setup effortless
+  const msg = update?.message;
+  if (msg?.chat?.id && typeof msg?.text === "string") {
+    const txt = msg.text.trim();
+    if (/^\/(start|id|chatid)\b/i.test(txt)) {
+      const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`).then((r) => r.json()).catch(() => ({}));
+      const senderLabel = [msg.from?.first_name, msg.from?.username ? `@${msg.from.username}` : ""].filter(Boolean).join(" ");
+      await db.from("state").upsert({
+        key: "last_telegram_start_chat",
+        value: JSON.stringify({
+          chat_id: String(msg.chat.id),
+          bot_id: String(meRes?.result?.id || ""),
+          sender: senderLabel,
+          at: new Date().toISOString(),
+        }),
+      });
+      await tgCall("sendMessage", {
+        chat_id: msg.chat.id,
+        text: `✅ Arshad Media Studio (@arshadMediaStudio) bot connected!\n\n🆔 Your Telegram Chat ID: ${msg.chat.id}\n\nPaste this Chat ID into Studio → Secrets → WhatsApp & Telegram Setup (or click Auto-Detect Chat ID).`,
+      });
+    }
+    return json({ ok: true });
+  }
+
+  // Handle Approve / Reject inline buttons using live Studio Vault credentials
+  const cb = update?.callback_query;
+  if (cb?.id && typeof cb?.data === "string") {
+    const adminChat = getCfg("TELEGRAM_CHAT_ID");
+    const actorId = String(cb.from?.id || "");
+    const msgChatId = String(cb.message?.chat?.id || "");
+    if (!adminChat || (actorId !== adminChat && msgChatId !== adminChat)) {
+      await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: "Not authorized for Studio approvals." });
+      return json({ ok: true });
+    }
+
+    const [act, jobId] = cb.data.split(":");
+    if (!jobId || !["approve", "reject"].includes(act)) {
+      await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: "Unknown action." });
+      return json({ ok: true });
+    }
+
+    const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
+    if (!job || job.status !== "awaiting_approval") {
+      await tgCall("answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: job ? `Already ${job.status}.` : "Video record not found.",
+      });
+      return json({ ok: true });
+    }
+
+    if (act === "reject") {
+      await db.from("jobs").update({ status: "rejected" }).eq("id", jobId);
+      await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: "Rejected. Nothing will be published." });
+      await tgCall("sendMessage", { chat_id: adminChat, text: `❌ Rejected: ${job.title}` });
+      return json({ ok: true });
+    }
+
+    const wantYt = job.publish_to_youtube !== false;
+    const wantIg = Boolean(job.publish_to_instagram);
+    const platform = wantYt && wantIg ? "all" : wantIg ? "instagram" : "youtube";
+    const targetLabel = [wantYt ? "YouTube" : "", wantIg ? "Instagram Reels" : ""].filter(Boolean).join(" + ") || "YouTube";
+
+    await db.from("jobs").update({ status: "approved", error: null }).eq("id", jobId);
+    try {
+      await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId, platform });
+      await db.from("state").upsert([
+        { key: "generation_status", value: "approved" },
+        { key: "generation_stage", value: `Approved on Telegram; publishing to ${targetLabel}` },
+        { key: "generation_updated_at", value: new Date().toISOString() },
+        { key: "current_job_id", value: jobId },
+      ]);
+      await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: `Approved! Publishing to ${targetLabel}…` });
+      await tgCall("sendMessage", { chat_id: adminChat, text: `🚀 Approved! Starting publish to ${targetLabel} for:\n${job.title}` });
+    } catch (err) {
+      const em = safeError(err);
+      await db.from("jobs").update({ status: "upload_failed", error: em }).eq("id", jobId);
+      await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: "Upload dispatch failed." });
+      await tgCall("sendMessage", { chat_id: adminChat, text: `⚠️ Failed to start upload workflow for ${job.title}: ${em}` });
+    }
+  }
+
+  return json({ ok: true });
 }
 
 async function resend(jobId: string) {
@@ -3832,6 +4021,9 @@ Deno.serve(async (req) => {
   if (reqUrl.searchParams.get("webhook") === "whatsapp") {
     return await handleWhatsappWebhook(req, reqUrl);
   }
+  if (reqUrl.searchParams.get("webhook") === "telegram") {
+    return await handleTelegramWebhook(req);
+  }
 
   if (req.method !== "POST") return json({ error: "Not allowed." }, 403);
 
@@ -4390,15 +4582,83 @@ Deno.serve(async (req) => {
 
     if (action === "secrets_status") {
       requireSuperadmin(session);
+      const [gh, storedKeys, savedSettings, winRow] = await Promise.all([
+        probeGithubAndYoutube(),
+        getStoredApiKeys(),
+        getSettings(),
+        db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle(),
+      ]);
+
       let webhook = false;
       let telegramBotOk = false;
+      let telegramBotUsername = "";
+      let telegramBotName = "";
+      let telegramActualWebhookUrl = "";
+      let telegramPendingUpdates = 0;
+      let telegramWebhookError = "";
+      const customTgWebhook = String(storedKeys.TELEGRAM_WEBHOOK_URL || env("TELEGRAM_WEBHOOK_URL") || "").trim();
+
       try {
         const [me, info] = await Promise.all([telegram("getMe", {}), telegram("getWebhookInfo", {})]);
         telegramBotOk = Boolean(me?.ok);
-        webhook = Boolean(info?.result?.url?.includes("telegram-webhook"));
-      } catch {}
+        telegramBotUsername = String(me?.result?.username || "");
+        telegramBotName = String(me?.result?.first_name || "");
+        telegramActualWebhookUrl = String(info?.result?.url || "");
+        telegramPendingUpdates = Number(info?.result?.pending_update_count || 0);
+        telegramWebhookError = String(info?.result?.last_error_message || "");
+        webhook = Boolean(
+          telegramActualWebhookUrl &&
+            (telegramActualWebhookUrl.includes("telegram-webhook") ||
+              telegramActualWebhookUrl.includes("webhook=telegram") ||
+              (customTgWebhook && telegramActualWebhookUrl === customTgWebhook))
+        );
+      } catch (e) {
+        telegramWebhookError = safeError(e);
+      }
 
-      const [gh, storedKeys, savedSettings] = await Promise.all([probeGithubAndYoutube(), getStoredApiKeys(), getSettings()]);
+      // Live Meta WhatsApp Cloud API Probe (runs concurrently on every Refresh!)
+      const waToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN") || "").trim();
+      const waPhoneId = String(storedKeys.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
+      let waVer = String(storedKeys.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim();
+      if (!waVer.startsWith("v")) waVer = "v22.0";
+      const waDefaultPhone = String(storedKeys.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "").trim();
+
+      let whatsappLiveOk = false;
+      let whatsappDisplayPhone = "";
+      let whatsappVerifiedName = "";
+      let whatsappQuality = "";
+      let whatsappLiveError = "";
+
+      if (waToken && waPhoneId) {
+        if (waPhoneId.startsWith("+") || waPhoneId.length < 11) {
+          whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID looks like a phone number instead of Meta's 15-digit Phone Number ID.";
+        } else {
+          try {
+            const waRes = await fetch(
+              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+              { headers: { Authorization: `Bearer ${waToken}` } }
+            );
+            const waData = await waRes.json().catch(() => ({}));
+            if (waRes.ok && waData?.id) {
+              whatsappLiveOk = true;
+              whatsappDisplayPhone = String(waData.display_phone_number || "");
+              whatsappVerifiedName = String(waData.verified_name || "");
+              whatsappQuality = String(waData.quality_rating || "");
+            } else {
+              whatsappLiveError = String(waData?.error?.message || `Meta HTTP ${waRes.status}`);
+            }
+          } catch (we) {
+            whatsappLiveError = safeError(we);
+          }
+        }
+      }
+
+      let active24hCount = 0;
+      try {
+        const wm = JSON.parse(winRow?.data?.value || "{}");
+        const cutoff24 = Date.now() - 24 * 3600_000;
+        active24hCount = Object.values(wm).filter((iso: any) => new Date(String(iso)).getTime() > cutoff24).length;
+      } catch {}
       const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
       const c = cloudinaryConfig();
@@ -4574,11 +4834,31 @@ Deno.serve(async (req) => {
             storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
             env("WHATSAPP_WEBHOOK_VERIFY_TOKEN") ||
             "arshad_media_studio_wa_verify",
+          __whatsapp_live_ok: whatsappLiveOk,
+          __whatsapp_display_phone: whatsappDisplayPhone,
+          __whatsapp_verified_name: whatsappVerifiedName,
+          __whatsapp_quality: whatsappQuality,
+          __whatsapp_live_error: whatsappLiveError,
+          __whatsapp_token_configured: Boolean(waToken),
+          __whatsapp_phone_id_hint: waPhoneId ? `${waPhoneId.slice(0, 4)}…${waPhoneId.slice(-4)}` : "",
+          __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone.replace(/[^\d]/g, "")}` : "",
+          __whatsapp_active_24h_count: active24hCount,
           __telegram_webhook_url:
-            storedKeys.TELEGRAM_WEBHOOK_URL ||
-            env("TELEGRAM_WEBHOOK_URL") ||
-            `${env("SUPABASE_URL")}/functions/v1/telegram-webhook`,
+            telegramActualWebhookUrl ||
+            customTgWebhook ||
+            `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
+          __telegram_target_webhook_url:
+            customTgWebhook || `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
           __telegram_webhook_active: webhook,
+          __telegram_bot_ok: telegramBotOk,
+          __telegram_bot_username: telegramBotUsername,
+          __telegram_bot_name: telegramBotName,
+          __telegram_chat_id_hint: (() => {
+            const cid = String(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
+            return cid ? (cid.length > 5 ? `${cid.slice(0, 3)}…${cid.slice(-3)}` : cid) : "";
+          })(),
+          __telegram_pending_updates: telegramPendingUpdates,
+          __telegram_webhook_error: telegramWebhookError,
         },
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
@@ -4587,7 +4867,11 @@ Deno.serve(async (req) => {
 
     if (action === "configure_telegram_webhook") {
       requireSuperadmin(session);
-      return json(await configureTelegramWebhook());
+      return json(await configureTelegramWebhook(String(body.bot_token || "")));
+    }
+    if (action === "detect_telegram_chat_id") {
+      requireSuperadmin(session);
+      return json(await detectTelegramChatId(String(body.bot_token || "")));
     }
     if (action === "test_telegram_config") {
       requireSuperadmin(session);
