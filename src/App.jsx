@@ -7064,7 +7064,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
   const [editUser, setEditUser] = useState(null);
   const [newPass, setNewPass] = useState("");
   const [bulkScope, setBulkScope] = useState("all");
-  const [bulkMinutes, setBulkMinutes] = useState(15);
+  const [bulkMinutes, setBulkMinutes] = useState(() => Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
   const [tzBulkScope, setTzBulkScope] = useState("all");
   const [tzBulkValue, setTzBulkValue] = useState("Asia/Kolkata");
 
@@ -7073,7 +7073,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
     try {
       const u = await callApi("list_users", {}, session);
       setUsers(u.users || []);
-      if (u.default_session_timeout_minutes) setBulkMinutes(u.default_session_timeout_minutes);
+      setBulkMinutes(u.default_session_timeout_minutes || Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
       if (u.default_timezone) setTzBulkValue(u.default_timezone);
     } catch (error) {
       notify(error.message, "error");
