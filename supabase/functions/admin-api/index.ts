@@ -1983,15 +1983,19 @@ async function findOrBootstrapUser(username: string, password: string) {
 const INACTIVITY_SUSPEND_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function getUserStatusMeta(): Promise<Record<string, { deleted?: boolean; deleted_at?: string; reactivated_at?: string }>> {
-  const { data } = await db.from("admin_settings").select("value").eq("key", "user_lifecycle_meta").maybeSingle();
-  return data?.value && typeof data.value === "object" ? data.value : {};
+  const { data } = await db.from("state").select("value").eq("key", "user_lifecycle_meta").maybeSingle();
+  try {
+    const parsed = JSON.parse(String(data?.value || "{}"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 async function saveUserStatusMeta(meta: Record<string, any>) {
-  await db.from("admin_settings").upsert({
+  await db.from("state").upsert({
     key: "user_lifecycle_meta",
-    value: meta,
-    updated_at: new Date().toISOString(),
+    value: JSON.stringify(meta || {}),
   });
 }
 
@@ -2203,23 +2207,21 @@ async function deleteUser(body: any, session: any, _req?: Request) {
 
   await revokeAllUserAccess(userId);
 
-  if (body.permanent) {
-    const { error } = await db.from("admin_users").delete().eq("id", userId).neq("role", "superadmin");
+  if (body.soft === true) {
+    const { error } = await db.from("admin_users").update({ active: false }).eq("id", userId).neq("role", "superadmin");
     if (error) throw error;
     const meta = await getUserStatusMeta();
-    delete meta[userId];
+    meta[userId] = { deleted: true, deleted_at: new Date().toISOString() };
     await saveUserStatusMeta(meta);
-    return { ok: true, message: "User permanently deleted." };
+    return { ok: true, message: `Archived @${targetUser.username}.` };
   }
 
-  const { error } = await db.from("admin_users").update({ active: false }).eq("id", userId).neq("role", "superadmin");
+  const { error } = await db.from("admin_users").delete().eq("id", userId).neq("role", "superadmin");
   if (error) throw error;
-
   const meta = await getUserStatusMeta();
-  meta[userId] = { deleted: true, deleted_at: new Date().toISOString() };
+  delete meta[userId];
   await saveUserStatusMeta(meta);
-
-  return { ok: true, message: "User archived and hidden from active list." };
+  return { ok: true, message: `Deleted @${targetUser.username}.` };
 }
 
 async function resetUserPassword(body: any, session: any, _req?: Request) {
