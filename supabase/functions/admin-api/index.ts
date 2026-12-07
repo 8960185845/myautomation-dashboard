@@ -4234,13 +4234,18 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
     if (action === "me") {
-      const [tzCfg, auditRet] = await Promise.all([getUserTimezones(), getAuditRetention()]);
+      const [tzCfg, auditRet, idleCfg] = await Promise.all([
+        getUserTimezones(),
+        getAuditRetention(),
+        getUserIdleSeconds(String(session.user?.id || "")),
+      ]);
+      const liveMins = idleCfg?.minutes || session.session_timeout_minutes || 45;
       return json({
         user: session.user,
         timezone: session.user?.timezone || tzCfg.default_timezone || "Asia/Kolkata",
         default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
         audit_retention: auditRet,
-        session_timeout_minutes: session.session_timeout_minutes || 15,
+        session_timeout_minutes: liveMins,
         expires_at: session.expires_at,
       });
     }
