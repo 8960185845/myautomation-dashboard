@@ -7922,7 +7922,7 @@ export function App() {
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
-  const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 15));
+  const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45));
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
   const [remainingSec, setRemainingSec] = useState(cachedTimeoutMins * 60);
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
