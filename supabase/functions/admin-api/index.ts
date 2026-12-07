@@ -613,23 +613,32 @@ async function deleteInstagramMedia(body: any) {
 }
 
 async function publishInstagramJob(jobId: string) {
-  const { data: job } = await db.from("jobs").select("id,title,video_path,status").eq("id", jobId).maybeSingle();
+  const { data: job } = await db
+    .from("jobs")
+    .select("id,title,video_path,status,youtube_url,publish_to_youtube")
+    .eq("id", jobId)
+    .maybeSingle();
   if (!job) throw new Error("Video record not found.");
   if (!String(job.video_path || "").startsWith("https://")) {
     throw new Error("A public HTTPS Cloudinary video URL is required to publish to Instagram Reels.");
   }
-  await db
-    .from("jobs")
-    .update({
-      publish_to_instagram: true,
-      instagram_status: "pending",
-      instagram_error: null,
-      status: job.status === "awaiting_approval" ? "approved" : job.status,
-    })
-    .eq("id", jobId);
+  const updates: Record<string, any> = {
+    publish_to_instagram: true,
+    instagram_status: "pending",
+    instagram_error: null,
+    status: job.status === "awaiting_approval" ? "approved" : job.status,
+  };
+  // Clicking "Post to IG" must NEVER trigger a YouTube upload on an un-uploaded video
+  if (!job.youtube_url) {
+    updates.publish_to_youtube = false;
+  }
+  await db.from("jobs").update(updates).eq("id", jobId);
 
   try {
-    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId });
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), {
+      job_id: jobId,
+      platform: "instagram",
+    });
   } catch (err) {
     const msg = safeError(err);
     await db
@@ -2152,8 +2161,14 @@ async function approveAndUploadJob(jobId: string) {
     .from("jobs")
     .update({ status: "approved", error: null })
     .eq("id", job.id);
+  const wantYt = job.publish_to_youtube !== false;
+  const wantIg = Boolean(job.publish_to_instagram);
+  const dispatchPlatform = wantYt && wantIg ? "all" : wantIg ? "instagram" : "youtube";
   try {
-    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: job.id });
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), {
+      job_id: job.id,
+      platform: dispatchPlatform,
+    });
   } catch (err) {
     const msg = safeError(err);
     await db.from("jobs").update({ status: "upload_failed", error: msg }).eq("id", job.id);
@@ -3034,8 +3049,12 @@ async function completeManualUpload(body: any) {
   const privacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : "private";
   if (!title || !description) throw new Error("Title and description are required.");
 
-  const wantYt = body.publish_to_youtube !== false;
-  const wantIg = Boolean(body.publish_to_instagram);
+  const wantYt =
+    body.publish_to_youtube === undefined
+      ? true
+      : body.publish_to_youtube === true || body.publish_to_youtube === "true" || body.publish_to_youtube === 1;
+  const wantIg =
+    body.publish_to_instagram === true || body.publish_to_instagram === "true" || body.publish_to_instagram === 1;
   if (!wantYt && !wantIg) throw new Error("Select at least YouTube or Instagram.");
   const skipApproval = Boolean(body.skip_approval);
 
@@ -3070,7 +3089,11 @@ async function completeManualUpload(body: any) {
   if (error) throw error;
 
   if (skipApproval) {
-    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: id });
+    const dispatchPlatform = wantYt && wantIg ? "all" : wantIg ? "instagram" : "youtube";
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), {
+      job_id: id,
+      platform: dispatchPlatform,
+    });
     await db.from("state").upsert([
       { key: "generation_status", value: "uploading" },
       { key: "generation_stage", value: `Direct upload dispatched (${targets}) for "${title}"` },
