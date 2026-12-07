@@ -374,7 +374,9 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
         const msgs = Array.isArray(val?.messages) ? val.messages : [];
         for (const m of msgs) {
           const sender = String(m?.from || "").replace(/[^\d]/g, "");
-          const bodyTxt = String(m?.text?.body || m?.button?.text || "").trim();
+          const btnReplyId = String(m?.interactive?.button_reply?.id || m?.button?.payload || "").trim();
+          const btnReplyTitle = String(m?.interactive?.button_reply?.title || m?.button?.text || "").trim();
+          const bodyTxt = String(btnReplyId || m?.text?.body || btnReplyTitle || "").trim();
           if (!sender) continue;
           const { data: winRow } = await db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle();
           let winMap: Record<string, string> = {};
@@ -402,7 +404,7 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
             }).catch(() => {});
           };
 
-          const cmdMatch = bodyTxt.match(/^(approve|reject)(?:\s+([A-Za-z0-9_-]+))?$/i);
+          const cmdMatch = bodyTxt.match(/^(?:✅\s*|❌\s*)?(approve|reject)(?:[\s:]+([A-Za-z0-9_-]+))?/i);
           if (cmdMatch) {
             const verb = cmdMatch[1].toLowerCase();
             const requestedJobId = (cmdMatch[2] || "").trim();
@@ -411,7 +413,7 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
               db.from("admin_users").select("id,username,role,active"),
             ]);
             const normPhone = (p: string) => {
-              const d = String(p || "").replace(/[^\d]/g, "").replace(/^00+/, "");
+              const d = String(p || "").replace(/[^\d]/g, "").replace(/^0+/, "");
               return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
             };
             const defaultAdminWa = normPhone(getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE"));
@@ -2838,8 +2840,13 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
 
   inputs = { ...saved, ...inputs };
   const storyBackground = String(inputs.story_background || "").trim().slice(0, 1200);
+  const rawUserGuidance = String(inputs.guidance || "").trim().slice(0, 1800);
+  const rawManualTopicInput = String(inputs.manual_topic || "").trim();
+  const hasExplicitPrompt =
+    rawUserGuidance.length >= 24 ||
+    /\b(write|create|story|moral|poem|fable|kids|child|fairy|lantern|script|make a video)\b/i.test(rawUserGuidance);
   const aiFilmMode = Boolean(inputs.ai_film_mode);
-  const overrideGeo = storyBackground.length > 0 || aiFilmMode;
+  const overrideGeo = storyBackground.length > 0 || aiFilmMode || hasExplicitPrompt || rawManualTopicInput.length > 0;
 
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
   const subtitles = normalizeSubtitles(inputs.subtitle_language, "Hindi");
@@ -2873,7 +2880,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
     aiFilmMode ? "[AI_FILM_MODE]" : "",
     overrideGeo ? "" : String(inputs.editorial_rule || "").trim(),
     locationGuidance,
-    String(inputs.guidance || "").trim(),
+    rawManualTopicInput.length > 160 ? rawManualTopicInput : "",
+    rawUserGuidance,
   ]
     .filter(Boolean)
     .join(" ")
@@ -2885,10 +2893,10 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
       ? rawProvider
       : "groq";
   const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 45));
-  const manualTopicClean = String(inputs.manual_topic || "").trim().slice(0, 160);
+  const manualTopicClean = rawManualTopicInput.slice(0, 160);
   const isManualTopic = (inputs.topic_mode === "manual" && Boolean(manualTopicClean)) || overrideGeo;
   const effectiveManualTopic = isManualTopic
-    ? manualTopicClean || storyBackground.slice(0, 120) || (aiFilmMode ? "Cinematic 9:16 Short Film" : "")
+    ? manualTopicClean || storyBackground.slice(0, 120) || rawUserGuidance.slice(0, 120) || (aiFilmMode ? "Cinematic 9:16 Short Film" : "")
     : "";
   const topicSummary = effectiveManualTopic ? effectiveManualTopic.slice(0, 90) : "Automatic topic";
 
@@ -3296,6 +3304,44 @@ async function handleTelegramWebhook(req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
+async function sendWhatsappApprovalButtons(phoneRaw: string, job: any, bodyText: string) {
+  const stored = await getStoredApiKeys();
+  const waToken = String(stored.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN") || "").trim();
+  const waPhoneId = String(stored.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
+  let waVer = String(stored.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim() || "v22.0";
+  if (!waVer.startsWith("v")) waVer = "v22.0";
+  const digits = String(phoneRaw || "").replace(/[^\d]/g, "").replace(/^0+/, "");
+  const to = /^[6-9]\d{9}$/.test(digits) ? `91${digits}` : digits;
+  if (!waToken || !waPhoneId || to.length < 8) return { ok: false };
+
+  try {
+    const res = await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "interactive",
+        interactive: {
+          type: "button",
+          header: { type: "text", text: "🎬 Ready for Approval" },
+          body: { text: bodyText.slice(0, 1020) },
+          footer: { text: "Arshad Media Studio · Tap a button" },
+          action: {
+            buttons: [
+              { type: "reply", reply: { id: `approve:${job.id}`, title: "✅ Approve & Upload" } },
+              { type: "reply", reply: { id: `reject:${job.id}`, title: "❌ Reject" } },
+            ],
+          },
+        },
+      }),
+    });
+    if (res.ok) return { ok: true };
+  } catch {}
+  return sendWhatsappOtp(phoneRaw, bodyText, "000000").catch(() => ({ ok: false }));
+}
+
 async function resend(jobId: string) {
   const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video was not found.");
@@ -3356,10 +3402,10 @@ async function resend(jobId: string) {
   }
 
   if ((rt.channel === "whatsapp" || rt.channel === "both") && rt.waPhone) {
-    const waRes = await sendWhatsappOtp(
+    const waRes = await sendWhatsappApprovalButtons(
       rt.waPhone,
-      `🎬 *Arshad Media Studio · Ready for Approval*\n━━━━━━━━━━━━━━━━━━━━\n📌 *Title:* ${job.title}\n🎯 *Targets:* ${job.upload_target || "YouTube"} (${job.privacy_status})\n🎥 *Preview:* ${job.video_path || "—"}\n\n✅ Reply *APPROVE ${job.id}* (or *APPROVE*) to publish\n❌ Reply *REJECT ${job.id}* (or *REJECT*) to discard`,
-      "000000"
+      job,
+      `📌 *${String(job.title || "").slice(0, 120)}*\n🎯 Targets: ${job.upload_target || "YouTube"} (${job.privacy_status})\n🎥 Preview: ${job.video_path || "—"}\n\nTap a button below (or reply APPROVE / REJECT):`
     ).catch(() => ({ ok: false }));
     if (waRes.ok) delivered = true;
   }
