@@ -519,7 +519,7 @@ async function callApi(action, payload = {}, session = "") {
   const controller = new AbortController();
   const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
     ? 45000
-    : ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2564,7 +2564,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     };
   }, []);
   useEffect(() => {
-    if (autoSyncedRef.current || !session || user?.role === "viewer" || PREVIEW) return;
+    if (autoSyncedRef.current || !session || user?.role !== "superadmin" || PREVIEW) return;
     const lastTs = Number(sessionStorage.getItem("history_auto_sync_ts") || 0);
     if (Date.now() - lastTs < 3 * 60_000) return;
     autoSyncedRef.current = true;
@@ -2948,7 +2948,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               {["awaiting_approval", "approved"].includes(job.status) && (
                 <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>Resend Telegram</button>
               )}
-              {job.youtube_url && job.youtube_url !== "#" && (
+              {job.youtube_url && job.youtube_url !== "#" && user?.role === "superadmin" && (
                 <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, true)}>
                   Delete + YouTube
                 </button>
@@ -2997,12 +2997,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         </div>
 
         <div className="button-row">
-          {tab === "youtube" && user?.role !== "viewer" && (
+          {user?.role === "operator" && (
+            <span className="pill" style={{ background: "rgba(37,99,235,0.1)", color: "#1d4ed8", fontWeight: 600 }}>
+              🔒 Personal workspace (@{user.username})
+            </span>
+          )}
+          {tab === "youtube" && user?.role === "superadmin" && (
             <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
               {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
             </button>
           )}
-          {tab === "instagram" && user?.role !== "viewer" && (
+          {tab === "instagram" && user?.role === "superadmin" && (
             <>
               <button
                 type="button"
@@ -3017,7 +3022,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               </button>
             </>
           )}
-          {tab === "failed" && failedList.length > 0 && user?.role !== "viewer" && (
+          {tab === "failed" && failedList.length > 0 && user?.role === "superadmin" && (
             <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={clearAllFailed}>
               {working === "clear_all_failed" ? "Clearing…" : `Clear all failed (${failedList.length})`}
             </button>
@@ -3158,7 +3163,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                         {job.instagram_status === "failed" ? "Retry IG" : "Publish to IG"}
                       </button>
                     )}
-                    {user?.role !== "viewer" && (
+                    {(user?.role === "superadmin" || (!isPublished && user?.role === "operator")) && (
                       <button
                         type="button"
                         className="danger compact-btn"
@@ -5408,6 +5413,75 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const [auditDays, setAuditDays] = useState(3);
   const [auditAuto, setAuditAuto] = useState(true);
   const [govBusy, setGovBusy] = useState(false);
+  const [testWaPhone, setTestWaPhone] = useState("");
+  const [testTgChat, setTestTgChat] = useState("");
+  const [verifyTokenDraft, setVerifyTokenDraft] = useState("");
+  const [msgTestResult, setMsgTestResult] = useState(null);
+
+  const sendTestWhatsapp = async () => {
+    setGovBusy(true);
+    setMsgTestResult(null);
+    try {
+      const res = await callApi("test_whatsapp_config", { phone: testWaPhone.trim() }, session);
+      setMsgTestResult({ ok: true, text: res.message || "WhatsApp test succeeded!" });
+      notify(res.message || "WhatsApp test delivered!");
+    } catch (e) {
+      setMsgTestResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
+
+  const sendTestTelegram = async () => {
+    setGovBusy(true);
+    setMsgTestResult(null);
+    try {
+      const res = await callApi("test_telegram_config", { chat_id: testTgChat.trim() }, session);
+      setMsgTestResult({ ok: true, text: res.message || "Telegram test succeeded!" });
+      notify(res.message || "Telegram test delivered!");
+    } catch (e) {
+      setMsgTestResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
+
+  const registerTgWebhook = async () => {
+    setGovBusy(true);
+    try {
+      const res = await callApi("configure_telegram_webhook", {}, session);
+      notify(res.message || `Telegram webhook registered: ${res.url}`);
+      await runLiveCheck(false);
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
+
+  const saveWhatsappVerifyToken = async () => {
+    const val = (verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify").trim();
+    setGovBusy(true);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: { WHATSAPP_WEBHOOK_VERIFY_TOKEN: val },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      notify("Saved WHATSAPP_WEBHOOK_VERIFY_TOKEN! Now click 'Verify and save' in Meta Webhooks.");
+      await runLiveCheck(false);
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
 
   const saveTimezonePolicy = async () => {
     setGovBusy(true);
@@ -5802,13 +5876,22 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
             </button>
           ))}
           {user?.role === "superadmin" && (
-            <button
-              type="button"
-              className={catFilter === "governance" ? "active" : ""}
-              onClick={() => setCatFilter("governance")}
-            >
-              ⚙️ Timezone &amp; Audit Policy
-            </button>
+            <>
+              <button
+                type="button"
+                className={catFilter === "messaging" ? "active" : ""}
+                onClick={() => setCatFilter("messaging")}
+              >
+                💬 WhatsApp &amp; Telegram Setup
+              </button>
+              <button
+                type="button"
+                className={catFilter === "governance" ? "active" : ""}
+                onClick={() => setCatFilter("governance")}
+              >
+                ⚙️ Timezone &amp; Audit Policy
+              </button>
+            </>
           )}
         </div>
 
@@ -5836,7 +5919,130 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
           </div>
         )}
 
-        {catFilter === "governance" ? (
+        {catFilter === "messaging" ? (
+          <div style={{ display: "grid", gap: "16px", marginTop: "12px" }}>
+            {msgTestResult && (
+              <p className={`notice ${msgTestResult.ok ? "success" : "error"}`} style={{ margin: 0 }}>
+                {msgTestResult.text}
+              </p>
+            )}
+            <div className="two-col" style={{ gap: "16px" }}>
+              <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid var(--line, #dbe3f0)" }}>
+                <span className="section-label">META WHATSAPP CLOUD API · STEP 1 &amp; STEP 2</span>
+                <h3 style={{ margin: "4px 0 8px" }}>WhatsApp Webhook &amp; Free Dev Number Setup</h3>
+                <ol style={{ margin: "0 0 12px 18px", padding: 0, fontSize: "0.83rem", lineHeight: 1.55, color: "var(--muted, #475569)" }}>
+                  <li>
+                    In <strong>Meta → WhatsApp → Step 1 (Try it out)</strong>: copy <strong>Temporary access token</strong> into <code>WHATSAPP_ACCESS_TOKEN</code> and the 15-digit <strong>Phone number ID</strong> (under <em>From</em>) into <code>WHATSAPP_PHONE_NUMBER_ID</code> in <strong>Core APIs</strong>.
+                  </li>
+                  <li>
+                    Under <strong>To</strong> in Step 1, add &amp; verify your recipient WhatsApp number (e.g. <code>9198XXXXXXXX</code>) and save it in <code>WHATSAPP_DEFAULT_ADMIN_PHONE</code> (or per-user in <strong>Users &amp; roles</strong>).
+                  </li>
+                  <li>
+                    In <strong>Step 2 (Configure Webhooks)</strong>, paste the <strong>Callback URL</strong> &amp; <strong>Verify token</strong> below, click <strong>Verify and save</strong>, subscribe to <code>messages</code>, and send <strong>&quot;Hi&quot;</strong> once from your phone to Meta&apos;s test WhatsApp number to open the 24-hour instant OTP text window!
+                  </li>
+                </ol>
+
+                <label>
+                  Meta Callback URL (copy into Step 2 → Callback URL)
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      readOnly
+                      value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
+                      onClick={(e) => e.target.select()}
+                    />
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(
+                          details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`
+                        );
+                        notify("Copied WhatsApp Callback URL!");
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </label>
+
+                <label>
+                  Verify Token (save here first, then paste into Step 2 → Verify token)
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      value={verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify"}
+                      onChange={(e) => setVerifyTokenDraft(e.target.value)}
+                    />
+                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveWhatsappVerifyToken}>
+                      Save Token
+                    </button>
+                  </div>
+                </label>
+
+                <label>
+                  Test WhatsApp Delivery (shows exact Meta response without Telegram fallback)
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      value={testWaPhone}
+                      onChange={(e) => setTestWaPhone(e.target.value)}
+                      placeholder="Recipient phone e.g. 9198XXXXXXXX (blank uses default)"
+                    />
+                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={sendTestWhatsapp}>
+                      {govBusy ? "Testing…" : "🧪 Test WhatsApp"}
+                    </button>
+                  </div>
+                </label>
+              </div>
+
+              <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid var(--line, #dbe3f0)" }}>
+                <span className="section-label">TELEGRAM BOT &amp; APPROVAL WEBHOOK</span>
+                <h3 style={{ margin: "4px 0 8px" }}>Zero-Code Telegram Configuration</h3>
+                <p className="muted" style={{ fontSize: "0.83rem", marginBottom: "12px" }}>
+                  All Telegram settings (<code>TELEGRAM_BOT_TOKEN</code>, <code>TELEGRAM_CHAT_ID</code>, <code>TELEGRAM_WEBHOOK_SECRET</code>, and optional <code>TELEGRAM_WEBHOOK_URL</code>) read directly from <strong>Core APIs</strong> in Secrets—no code edits needed.
+                </p>
+
+                <label>
+                  Active Telegram Approval Webhook URL
+                  <input
+                    readOnly
+                    value={details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/telegram-webhook`}
+                  />
+                </label>
+
+                <div className="chips" style={{ marginTop: "8px", marginBottom: "12px" }}>
+                  <span
+                    style={{
+                      background: details?.__telegram_webhook_active ? "rgba(15,159,110,0.14)" : "rgba(245,158,11,0.14)",
+                      color: details?.__telegram_webhook_active ? "#0f766e" : "#b45309",
+                      fontWeight: 700,
+                    }}
+                  >
+                    {details?.__telegram_webhook_active ? "✓ Webhook Active" : "Webhook Not Registered Yet"}
+                  </span>
+                </div>
+
+                <div className="button-row" style={{ marginBottom: "14px" }}>
+                  <button type="button" className="secondary compact-btn" disabled={govBusy} onClick={registerTgWebhook}>
+                    🔗 Register / Refresh Telegram Webhook
+                  </button>
+                </div>
+
+                <label>
+                  Send Live Test Telegram Message
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      value={testTgChat}
+                      onChange={(e) => setTestTgChat(e.target.value)}
+                      placeholder="Optional Chat ID (blank uses TELEGRAM_CHAT_ID)"
+                    />
+                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={sendTestTelegram}>
+                      {govBusy ? "Sending…" : "🧪 Test Telegram"}
+                    </button>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
+        ) : catFilter === "governance" ? (
           <div className="two-col" style={{ marginTop: "12px", gap: "16px" }}>
             <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid var(--line, #dbe3f0)" }}>
               <span className="section-label">GLOBAL &amp; ROLE TIMEZONE</span>
@@ -7364,8 +7570,8 @@ export function App() {
     store.user?.role === "superadmin"
       ? [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"]
       : store.user?.role === "viewer"
-      ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization"].includes(x))
-      : baseNav;
+      ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
+      : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
 
   return (
     <div className="app-shell">
