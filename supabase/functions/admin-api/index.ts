@@ -936,69 +936,103 @@ async function generateIdea(body: any) {
   const currentGuidance = String(body.current_guidance || "").trim();
   const targetKind = String(body.target || "generate");
 
-  const headlines = await fetchLiveHeadlines(
-    cities,
-    storyBackground ? "US" : country,
-    forcedHeadline ? "" : storyBackground ? storyBackground.slice(0, 90) : manualSeed
-  );
+  const isPureCreativeBrief =
+    /\b(rhyme|nursery|lullaby|bedtime story|fairy tale|fable|cartoon|3d animation|animated|poem|prayer|dua|surah|joke|riddle|kids story|product film|commercial)\b/i.test(
+      `${storyBackground} ${manualSeed}`
+    );
+
+  const headlines = isPureCreativeBrief
+    ? []
+    : await fetchLiveHeadlines(
+        cities,
+        country || "IN",
+        forcedHeadline ? "" : storyBackground ? storyBackground.slice(0, 90) : manualSeed
+      );
+
   const scopeText = storyBackground
     ? "Global / Any location matching user background (ignore city/country limits)"
     : cities.length
     ? `${cities.join(", ")} (${country})`
     : `Nationwide (${country})`;
 
+  const beatCount = duration <= 22 ? 4 : duration <= 35 ? 5 : duration <= 50 ? 6 : 8;
+  const wordTarget = `${Math.round(duration * 1.6)}-${Math.round(duration * 2.1)} words`;
+  const headlinesBlock = headlines.length
+    ? `\nLive verified headlines matching this topic (USE these real facts — NEVER invent fake movies, numbers, or streaming playlists):\n${headlines
+        .map((h, i) => `${i + 1}. ${h}`)
+        .join("\n")}`
+    : "";
+
   const creatorVoiceNote =
     language === "Hindi"
-      ? "Write natural, crisp conversational Indian creator tone (spoken straight to the viewer like viral tech/news explainers — short punchy sentences, real numbers, curiosity-gap hook, zero robotic newsreader tone). NEVER include camera/editing stage directions like 'Fast cut', 'Pop up', 'Screen shows', 'Map animation', or 'Thumping beat'."
-      : "Write natural, crisp conversational creator tone (spoken straight to the viewer like top viral explainers — short punchy sentences, real numbers, curiosity-gap hook, zero filler). NEVER include camera/editing stage directions like 'Fast cut', 'Pop up', 'Screen shows', or 'Thumping beat'.";
+      ? "Write in crisp, warm, natural everyday spoken Indian Hindi (Devanagari script) like a top human creator speaking to a friend — exact Hindi spelling for English/brand/character names (e.g., Peppa = 'पेप्पा' NEVER 'पप्पा'), natural grammar, smooth transitions, zero robotic newsreader tone. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation', 'Thumping beat', 'तेज कट')."
+      : "Write in crisp, warm, natural conversational creator English spoken directly to a friend — concrete real facts/numbers, smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation', 'Thumping beat').";
 
   const prompt =
     targetKind === "editorial"
-      ? `Write a world-class Editorial Rule (max 360 characters) for ${duration}s vertical Shorts & Instagram Reels in ${language}.
-User style goal: ${editorialSeed || "Viral explainer clarity — bold 2-second curiosity hook, step-by-step concrete numbers/mechanisms, natural human speech with zero stage directions or robotic phrasing"}
+      ? `Write a rich, practical Editorial Rule (450-850 characters) for ${duration}s vertical YouTube Shorts & Instagram Reels in ${language}.
+User style goal: ${editorialSeed || "High-retention creator explainer: 2-second curiosity hook, step-by-step verified facts & concrete numbers, natural spoken human tone with accurate phonetic spelling and zero stage directions"}
 Current draft: ${currentGuidance || "None"}
+Cover: (1) Hook style, (2) Storytelling & fact-density rules, (3) Spoken voice naturalness & pronunciation rules, (4) Visual clarity & closing takeaway.
 Return ONLY valid JSON: {"guidance": "..."}`
       : aiFilmMode
-      ? `You are an award-winning commercial & cinema director writing a world-class ${duration}-second photorealistic vertical 9:16 AI film prompt in ${language}.
+      ? `You are an award-winning commercial & cinema director writing a complete, production-ready ${duration}-second photorealistic vertical 9:16 AI film plan (${beatCount} continuous shots, ${wordTarget}) in ${language}.
 User concept:
 """
 ${storyBackground || manualSeed || "Create a breathtaking, photorealistic vertical 9:16 short film with natural cinema atmosphere"}
 """
-Write ` + "`guidance`" + ` as a sharp, production-ready ${duration}-second 9:16 visual & narration brief describing: (1) vivid physical subject, lighting, and smooth camera motion, (2) one crisp natural spoken narrator hook (no stage-direction jargon in the spoken quote), (3) strict realism without text overlays or watermarks.
+${creatorVoiceNote}
+Write ` + "`guidance`" + ` as a detailed, complete shot-by-shot ${duration}s 9:16 brief (650-1200 chars, COMPLETE sentences, never cut off) specifying:
+- Exact visual subject, setting, lens/lighting, and smooth camera motion across ${beatCount} shots
+- Natural spoken narrator hook + beat-by-beat emotional progression
+- Strict photorealism with zero text overlays or watermarks.
 Return ONLY valid JSON:
 {
   "topic": "Captivating film title under 85 chars",
-  "guidance": "World-class 65-95 word cinematic direction + crisp spoken voice angle."
+  "guidance": "Complete 650-1200 char shot-by-shot cinematic 9:16 direction."
 }`
       : storyBackground
-      ? `You are an elite viral Shorts & Reels script strategist creating a ${duration}-second vertical video plan in ${language} strictly matching this user brief (IGNORE city/country limits; keep non-news 100% creative):
+      ? `You are an elite viral YouTube Shorts & Instagram Reels script director building a COMPLETE ${duration}-second video blueprint (${beatCount} timed beats, ${wordTarget}) in ${language} for this user brief:
 """
 ${storyBackground}
 """
-Title hint: ${manualSeed || "Create a scroll-stopping title directly from the input above"}
+Title hint: ${manualSeed || "Create a sharp, accurate title directly matching the topic and live facts below"}${headlinesBlock}
 ${creatorVoiceNote}
+CRITICAL RULES:
+- If live verified headlines are provided above, ground your topic and every beat strictly in those REAL current events/box-office/news facts — NEVER hallucinate fake playlists or unrelated stories.
+- If this is a creative/kids/story brief with no news headlines, keep it 100% creative, vivid, and accurate to the exact characters/topic.
+- Write a COMPLETE, detailed ${duration}-second beat-by-beat plan (650-1200 characters, finishing cleanly with a complete closing sentence):
+  • Hook (0-3s): Scroll-stopping opening spoken hook
+  • Beats 1-${beatCount - 2}: Concrete facts, numbers, step-by-step explanation, and specific visual scenes for each beat
+  • Closing (${duration - 5}-${duration}s): Memorable human takeaway.
 Return ONLY valid JSON:
 {
-  "topic": "Scroll-stopping title under 90 chars matching the exact genre",
-  "guidance": "Opening spoken hook line + 3 concrete story/explainer beats with real facts or vivid moments + punchy closing takeaway (under 420 chars, pure creator direction, ZERO camera/SFX jargon)."
+  "topic": "Accurate, scroll-stopping title under 95 chars",
+  "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s with rich factual/creative detail and crisp closing takeaway."
 }`
       : forcedHeadline
-      ? `You are an elite viral Shorts & Reels script strategist planning a ${duration}-second explainer/story in ${language} for: "${forcedHeadline}" (${scopeText}).
+      ? `You are an elite viral Shorts & Reels script director building a COMPLETE ${duration}-second explainer blueprint (${beatCount} timed beats, ${wordTarget}) in ${language} for: "${forcedHeadline}" (${scopeText}).
 ${creatorVoiceNote}
+Write a COMPLETE ${duration}-second plan (650-1200 chars, ending cleanly on a full sentence) covering:
+• Hook (0-3s): Curiosity-gap opening line
+• Beats 1-${beatCount - 2}: Concrete verified numbers, context, why it matters right now, and clear visual scenes
+• Closing (${duration - 5}-${duration}s): Sharp memorable takeaway.
 Return ONLY valid JSON:
 {
   "topic": "${forcedHeadline.replace(/"/g, "'")}",
-  "guidance": "Scroll-stopping opening question/hook + 3 concrete verified facts explaining WHY this matters to the viewer + memorable closing line (under 400 chars, ZERO editing/SFX cues)."
+  "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
 }`
-      : `You are an elite viral Shorts & Reels script strategist planning a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
-Topic hint: ${manualSeed || "Pick the single highest-curiosity story from the live headlines below"}
-Live headlines:
-${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current stories in " + scopeText}
+      : `You are an elite viral Shorts & Reels script director building a COMPLETE ${duration}-second family-safe vertical video blueprint (${beatCount} timed beats, ${wordTarget}) in ${language} for ${scopeText}.
+Topic hint: ${manualSeed || "Pick the single highest-curiosity story from the live headlines below"}${headlinesBlock}
 ${creatorVoiceNote}
+Write a COMPLETE ${duration}-second plan (650-1200 chars, ending cleanly on a full sentence) covering:
+• Hook (0-3s): Scroll-stopping opening hook
+• Beats 1-${beatCount - 2}: Concrete verified numbers, real-world impact, and distinct sharp visual ideas per beat
+• Closing (${duration - 5}-${duration}s): Memorable human takeaway.
 Return ONLY valid JSON:
 {
   "topic": "Specific, scroll-stopping topic/headline under 95 chars",
-  "guidance": "Scroll-stopping opening hook + 3 crisp beats breaking down the core mechanism, numbers, and real-world impact + sharp closing takeaway (under 400 chars, ZERO editing/camera/SFX cues)."
+  "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
 }`;
 
   const getKey = (envName: string) => storedKeys[envName] || env(envName);
@@ -1026,7 +1060,7 @@ Return ONLY valid JSON:
           const r = await fetch(cUrl, {
             method: "POST",
             headers: { [authHeader]: `${authPrefix}${cKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+            body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
           });
           if (!r.ok) throw new Error(`${p} HTTP ${r.status}`);
           const d = await r.json();
@@ -1045,7 +1079,7 @@ Return ONLY valid JSON:
           body: JSON.stringify({
             model: model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model,
             temperature: 0.3,
-            max_tokens: 900,
+            max_tokens: 1800,
             messages: [{ role: "user", content: prompt }],
           }),
         });
@@ -1117,7 +1151,7 @@ Return ONLY valid JSON:
         const r = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${getKey("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
         });
         if (!r.ok) throw new Error(`OpenAI HTTP ${r.status}`);
         const d = await r.json();
@@ -1136,7 +1170,7 @@ Return ONLY valid JSON:
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ model, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+          body: JSON.stringify({ model, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
         });
         if (!r.ok) throw new Error(`Anthropic HTTP ${r.status}`);
         const d = await r.json();
@@ -1174,13 +1208,13 @@ Return ONLY valid JSON:
   try {
     parsed = JSON.parse(match ? match[0] : cleaned);
   } catch {
-    parsed = { topic: forcedHeadline || headlines[0] || manualSeed, guidance: cleaned.slice(0, 420) };
+    parsed = { topic: forcedHeadline || headlines[0] || manualSeed, guidance: cleaned.slice(0, 1450) };
   }
 
   return {
     ok: true,
     topic: String(forcedHeadline || parsed.topic || headlines[0] || manualSeed || "").slice(0, 150),
-    guidance: String(parsed.guidance || "").slice(0, 460),
+    guidance: String(parsed.guidance || "").slice(0, 1500),
     headlines,
     provider: usedProvider,
     model: usedModel,
@@ -2024,7 +2058,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   }
 
   inputs = { ...saved, ...inputs };
-  const storyBackground = String(inputs.story_background || "").trim().slice(0, 500);
+  const storyBackground = String(inputs.story_background || "").trim().slice(0, 1200);
   const aiFilmMode = Boolean(inputs.ai_film_mode);
   const overrideGeo = storyBackground.length > 0 || aiFilmMode;
 
@@ -2064,7 +2098,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   ]
     .filter(Boolean)
     .join(" ")
-    .slice(0, 750);
+    .slice(0, 2000);
 
   const rawProvider = String(inputs.llm_provider || "groq").trim();
   const llmProvider =
@@ -2420,8 +2454,8 @@ async function saveSchedule(body: any, session: any) {
     visual_mode: nextVisualMode,
     updated_at: new Date().toISOString(),
     cinematic_model: String(body.cinematic_model || existingSettings.cinematic_model || "free-flux-cinema"),
-    story_background: String(body.story_background || "").trim().slice(0, 600),
-    guidance: String(body.guidance || "").trim().slice(0, 650),
+    story_background: String(body.story_background || "").trim().slice(0, 1200),
+    guidance: String(body.guidance || "").trim().slice(0, 1800),
     publish_to_youtube: body.publish_to_youtube !== undefined ? Boolean(body.publish_to_youtube) : existingSettings.publish_to_youtube !== false,
     publish_to_instagram: body.publish_to_instagram !== undefined ? Boolean(body.publish_to_instagram) : Boolean(existingSettings.publish_to_instagram),
     instagram_share_to_feed: body.instagram_share_to_feed !== undefined ? Boolean(body.instagram_share_to_feed) : existingSettings.instagram_share_to_feed !== false,
@@ -3595,7 +3629,7 @@ Deno.serve(async (req) => {
         approval_webhook: webhook,
       };
 
-      const SYSTEM_NOISE = /^(PATH|HOME|USER|HOSTNAME|PORT|PWD|SHLVL|TMPDIR|LANG|LC_|DENO_|AWS_|XDG_|SSL_|LD_|_)/i;
+      const SYSTEM_NOISE = /^(PATH|HOME|USER|HOSTNAME|PORT|PWD|SHLVL|TMPDIR|LANG|LC_|DENO_|AWS_|XDG_|SSL_|LD_|SB_|SUPABASE_FUNCTION_|SUPABASE_DB_URL|SUPABASE_ANON_KEY|SUPABASE_PUBLISHABLE_KEY|EDGE_RUNTIME|_)/i;
       const edgeEnvKeys = new Set<string>();
       try {
         for (const [k, v] of Object.entries(Deno.env.toObject())) {
@@ -3653,6 +3687,19 @@ Deno.serve(async (req) => {
         return "github";
       };
 
+      const OPTIONAL_KEYS = new Set<string>([
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "FAL_KEY",
+        "HF_TOKEN",
+        "ELEVENLABS_API_KEY",
+        "INSTAGRAM_GRAPH_VERSION",
+        "SUPABASE_ACCESS_TOKEN",
+        "TAVILY_API_KEY",
+      ]);
+
       const allSecretKeys = new Set<string>([
         ...Object.keys(FRIENDLY_META),
         ...Object.keys(storedKeys),
@@ -3661,6 +3708,7 @@ Deno.serve(async (req) => {
       ]);
 
       const catalog = [...allSecretKeys]
+        .filter((k) => !SYSTEM_NOISE.test(k))
         .sort((a, b) => a.localeCompare(b))
         .map((keyName) => {
           const inStudio = Boolean(storedKeys[keyName]);
@@ -3668,6 +3716,7 @@ Deno.serve(async (req) => {
           const inGithub = gh.secretNames.has(keyName);
           const ok = inStudio || inSupabaseEdge || inGithub;
           const category = classifyKey(keyName);
+          const optional = OPTIONAL_KEYS.has(keyName);
 
           const places = [
             inStudio ? "Studio Vault" : "",
@@ -3680,6 +3729,7 @@ Deno.serve(async (req) => {
             title: FRIENDLY_META[keyName]?.title || keyName.replaceAll("_", " "),
             category,
             ok,
+            optional,
             inStudio,
             inSupabaseEnv: inSupabaseEdge,
             inGithub,
