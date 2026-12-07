@@ -6342,6 +6342,9 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                         {details?.__whatsapp_default_phone_hint && (
                           <span style={badgePill("ok")}>✓ To: {details.__whatsapp_default_phone_hint}</span>
                         )}
+                        {waTokenSaved && !details?.__whatsapp_live_ok && (
+                          <span style={badgePill("warn")}>↻ Token may need rotation</span>
+                        )}
                       </>
                     )}
                   </div>
@@ -6361,7 +6364,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                 {/* Clear 3-field box using div wrappers so clicks never misfire */}
                 <form style={innerBoxStyle} onSubmit={saveWhatsappQuickConfig}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <strong style={{ fontSize: "0.86rem" }}>Enter these 3 values from Meta → Step 1 (Try it out)</strong>
+                    <strong style={{ fontSize: "0.86rem" }}>Save or Rotate Token (Meta Step 1 · Try it out)</strong>
                     <button
                       type="button"
                       style={{
@@ -6733,7 +6736,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                 <span className="section-label">GLOBAL &amp; ROLE TIMEZONE</span>
                 <h3 style={{ margin: "4px 0 6px" }}>Workspace Timezone Control</h3>
                 <p className="muted" style={{ fontSize: "0.83rem", margin: 0 }}>
-                  Apply timezone across all users, a specific role, or only your own account. Per-user overrides can also be edited in <strong>Users &amp; roles</strong>.
+                  Apply timezone across all users, a specific role, or only your own account. Per-user overrides can also be edited in <strong>Users &amp; roles</strong>. Video &amp; OTP notifications automatically follow each user&apos;s selected channel (<strong>WhatsApp</strong>, <strong>Telegram</strong>, or <strong>Both</strong>).
                 </p>
               </div>
               <div style={fieldBlockStyle}>
