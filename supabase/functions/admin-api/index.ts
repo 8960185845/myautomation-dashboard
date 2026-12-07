@@ -384,25 +384,90 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
           winMap[sender] = new Date().toISOString();
           await db.from("state").upsert({ key: "whatsapp_active_windows", value: JSON.stringify(winMap) });
 
-          if (/^(hi|hello|hey|start|otp|ping|test)\b/i.test(bodyTxt)) {
-            const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
-            const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
-            let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
-            if (!waVer.startsWith("v")) waVer = "v22.0";
-            if (waToken && waPhoneId) {
-              await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
-                method: "POST",
-                headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  messaging_product: "whatsapp",
-                  to: sender,
-                  type: "text",
-                  text: {
-                    body: "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp OTP channel is now active! Instant rich login OTPs are unlocked for the next 24 hours.",
-                  },
-                }),
-              }).catch(() => {});
+          const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
+          const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
+          let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
+          if (!waVer.startsWith("v")) waVer = "v22.0";
+          const replyWa = async (txt: string) => {
+            if (!waToken || !waPhoneId) return;
+            await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                to: sender,
+                type: "text",
+                text: { body: txt },
+              }),
+            }).catch(() => {});
+          };
+
+          const cmdMatch = bodyTxt.match(/^(approve|reject)(?:\s+([A-Za-z0-9_-]+))?$/i);
+          if (cmdMatch) {
+            const verb = cmdMatch[1].toLowerCase();
+            const requestedJobId = (cmdMatch[2] || "").trim();
+            const [otpPrefs, { data: allUsers = [] }] = await Promise.all([
+              getUserOtpPrefs(),
+              db.from("admin_users").select("id,username,role,active"),
+            ]);
+            const normPhone = (p: string) => {
+              const d = String(p || "").replace(/[^\d]/g, "").replace(/^00+/, "");
+              return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
+            };
+            const defaultAdminWa = normPhone(getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE"));
+            const matchedUser = (allUsers || []).find((u: any) => {
+              if (u.active === false || u.role === "viewer") return false;
+              const uWa = normPhone(otpPrefs[String(u.id)]?.whatsapp_phone || "");
+              return (uWa && uWa === sender) || (u.role === "superadmin" && defaultAdminWa && defaultAdminWa === sender);
+            });
+
+            if (!matchedUser && (!defaultAdminWa || defaultAdminWa !== sender)) {
+              await replyWa("⛔ This WhatsApp number is not authorized to approve or reject Studio videos.");
+              continue;
             }
+
+            let targetJob: any = null;
+            if (requestedJobId) {
+              const { data: j } = await db.from("jobs").select("*").eq("id", requestedJobId).maybeSingle();
+              targetJob = j;
+            } else {
+              const { data: pendingList = [] } = await db
+                .from("jobs")
+                .select("*")
+                .eq("status", "awaiting_approval")
+                .order("created_at", { ascending: false })
+                .limit(10);
+              if (matchedUser && matchedUser.role !== "superadmin") {
+                const omap = await getJobOwnershipMap();
+                targetJob = pendingList.find((j: any) => isJobOwnedByUser(j.id, matchedUser, omap)) || null;
+              } else {
+                targetJob = pendingList[0] || null;
+              }
+            }
+
+            if (!targetJob || targetJob.status !== "awaiting_approval") {
+              await replyWa(targetJob ? `ℹ️ Video "${targetJob.title}" is already ${targetJob.status}.` : "ℹ️ No video is currently awaiting approval.");
+              continue;
+            }
+
+            if (verb === "reject") {
+              await db.from("jobs").update({ status: "rejected" }).eq("id", targetJob.id);
+              await replyWa(`❌ Rejected "${targetJob.title}". Nothing will be uploaded.`);
+            } else {
+              try {
+                const res = await approveAndUploadJob(String(targetJob.id));
+                await replyWa(`🚀 Approved "${targetJob.title}"! ${res.message || "Publishing started."}`);
+              } catch (e) {
+                await replyWa(`⚠️ Approval dispatch failed: ${safeError(e)}`);
+              }
+            }
+            continue;
+          }
+
+          if (/^(hi|hello|hey|start|otp|ping|test)\b/i.test(bodyTxt)) {
+            await replyWa(
+              "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp channel is active! Instant OTPs, video previews, upload alerts, and APPROVE / REJECT replies are enabled."
+            );
           }
         }
       }
@@ -479,6 +544,65 @@ async function revokeAllUserAccess(userId: string) {
     db.from("admin_sessions").delete().eq("user_id", userId),
     db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("user_id", userId).is("consumed_at", null),
   ]);
+}
+
+async function resolveUserNotificationRouting(userId?: string, username?: string) {
+  const [stored, otpPrefs] = await Promise.all([getStoredApiKeys(), getUserOtpPrefs()]);
+  const defaultTg = String(stored.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
+  const defaultWa = String(stored.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "").trim();
+
+  let uid = String(userId || "").trim();
+  let personalTg = "";
+  if (uid || username) {
+    try {
+      const q = uid
+        ? db.from("admin_users").select("id,username,telegram_chat_id").eq("id", uid).maybeSingle()
+        : db.from("admin_users").select("id,username,telegram_chat_id").eq("username", String(username || "").toLowerCase()).maybeSingle();
+      const { data: uRow } = await q;
+      if (uRow) {
+        uid = String(uRow.id || uid);
+        personalTg = String(uRow.telegram_chat_id || "").trim();
+      }
+    } catch {}
+  }
+
+  const pref = uid && otpPrefs[uid] ? otpPrefs[uid] : {};
+  const waPhone = String(pref.whatsapp_phone || defaultWa || "").trim();
+  const tgChat = personalTg || defaultTg;
+  const channel: "telegram" | "whatsapp" | "both" =
+    pref.otp_channel || (waPhone && !personalTg ? "whatsapp" : "telegram");
+
+  return { channel, tgChat, waPhone, defaultTg, defaultWa };
+}
+
+async function notifyUserOrAdmin(
+  message: string,
+  opts: { userId?: string; username?: string; jobId?: string } = {}
+) {
+  let uid = opts.userId || "";
+  let uname = opts.username || "";
+  if ((!uid && !uname) && opts.jobId) {
+    try {
+      const omap = await getJobOwnershipMap();
+      const own = omap[String(opts.jobId)];
+      if (own) {
+        uid = own.user_id || "";
+        uname = own.username || "";
+      }
+    } catch {}
+  }
+  const rt = await resolveUserNotificationRouting(uid, uname);
+  const tasks: Array<Promise<any>> = [];
+  if ((rt.channel === "telegram" || rt.channel === "both") && rt.tgChat) {
+    tasks.push(telegram("sendMessage", { chat_id: rt.tgChat, text: message.slice(0, 3900) }).catch(() => {}));
+  }
+  if ((rt.channel === "whatsapp" || rt.channel === "both") && rt.waPhone) {
+    tasks.push(sendWhatsappOtp(rt.waPhone, message.slice(0, 3800), "000000").catch(() => {}));
+  }
+  if (!tasks.length && rt.defaultTg) {
+    tasks.push(telegram("sendMessage", { chat_id: rt.defaultTg, text: message.slice(0, 3900) }).catch(() => {}));
+  }
+  await Promise.all(tasks);
 }
 
 async function getSessionTimeouts(): Promise<{ default_minutes: number; users: Record<string, number> }> {
@@ -3173,9 +3297,24 @@ async function handleTelegramWebhook(req: Request): Promise<Response> {
 async function resend(jobId: string) {
   const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video was not found.");
-  if (job.thumbnail_path?.startsWith("http")) {
-    await telegram("sendPhoto", { chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"), photo: job.thumbnail_path, caption: `YouTube thumbnail preview: ${job.title} · ${job.id}` });
+
+  let uid = "";
+  let uname = "";
+  try {
+    const omap = await getJobOwnershipMap();
+    if (omap[jobId]) {
+      uid = omap[jobId].user_id || "";
+      uname = omap[jobId].username || "";
+    }
+  } catch {}
+  if (!uid && !uname) {
+    const { data: sup } = await db.from("admin_users").select("id,username").eq("role", "superadmin").limit(1).maybeSingle();
+    if (sup) {
+      uid = String(sup.id || "");
+      uname = String(sup.username || "");
+    }
   }
+  const rt = await resolveUserNotificationRouting(uid, uname);
   const sources = (() => {
     try {
       return JSON.parse(job.sources_json);
@@ -3194,13 +3333,45 @@ async function resend(jobId: string) {
     { text: "Reject", callback_data: `reject:${job.id}` },
   ]);
   const nextExpires = new Date(Date.now() + 24 * 3600_000).toISOString();
-  await telegram("sendMessage", {
-    chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"),
-    text: `${job.title}\n\nPrivacy after approval: ${job.privacy_status}\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
-    reply_markup: { inline_keyboard: keyboard },
-  });
+
+  let delivered = false;
+  if ((rt.channel === "telegram" || rt.channel === "both") && rt.tgChat) {
+    try {
+      if (job.thumbnail_path?.startsWith("http")) {
+        await telegram("sendPhoto", {
+          chat_id: rt.tgChat,
+          photo: job.thumbnail_path,
+          caption: `Thumbnail preview: ${job.title} · ${job.id}`,
+        });
+      }
+      await telegram("sendMessage", {
+        chat_id: rt.tgChat,
+        text: `${job.title}\n\nTargets: ${job.upload_target || "YouTube"} (${job.privacy_status})\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
+        reply_markup: { inline_keyboard: keyboard },
+      });
+      delivered = true;
+    } catch {}
+  }
+
+  if ((rt.channel === "whatsapp" || rt.channel === "both") && rt.waPhone) {
+    const waRes = await sendWhatsappOtp(
+      rt.waPhone,
+      `🎬 *Arshad Media Studio · Ready for Approval*\n━━━━━━━━━━━━━━━━━━━━\n📌 *Title:* ${job.title}\n🎯 *Targets:* ${job.upload_target || "YouTube"} (${job.privacy_status})\n🎥 *Preview:* ${job.video_path || "—"}\n\n✅ Reply *APPROVE ${job.id}* (or *APPROVE*) to publish\n❌ Reply *REJECT ${job.id}* (or *REJECT*) to discard`,
+      "000000"
+    ).catch(() => ({ ok: false }));
+    if (waRes.ok) delivered = true;
+  }
+
+  if (!delivered && rt.defaultTg) {
+    await telegram("sendMessage", {
+      chat_id: rt.defaultTg,
+      text: `${job.title}\n\nPrivacy after approval: ${job.privacy_status}\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
+      reply_markup: { inline_keyboard: keyboard },
+    });
+  }
+
   await db.from("jobs").update({ status: "awaiting_approval", expires_at: nextExpires, error: null }).eq("id", jobId);
-  return { ok: true };
+  return { ok: true, message: `Approval prompt sent via ${rt.channel.toUpperCase()}.` };
 }
 
 const canWrite = (role: string) => role === "superadmin" || role === "operator";
@@ -3933,10 +4104,10 @@ async function manualYoutubeUploadComplete(body: any, actorUser?: any) {
     publish_to_instagram: false,
   });
 
-  await telegram("sendMessage", {
-    chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"),
-    text: `Manual video uploaded directly to YouTube (${privacy}):\n${title}\n${ytUrl}`,
-  }).catch(() => {});
+  await notifyUserOrAdmin(
+    `🎬 Manual video uploaded directly to YouTube (${privacy}):\n${title}\n${ytUrl}`,
+    { userId: actorUser?.id, username: actorUser?.username, jobId: id }
+  );
 
   if (actorUser) await recordJobOwner(id, actorUser);
   return { ok: true, job_id: id, youtube_url: ytUrl };
@@ -4706,7 +4877,7 @@ Deno.serve(async (req) => {
         OPENAI_API_KEY: { title: "OpenAI", category: "ai_provider" },
         ANTHROPIC_API_KEY: { title: "Claude / Anthropic", category: "ai_provider" },
         FAL_KEY: { title: "Fal.ai Cinematic Video Key (Wan / Kling)", category: "ai_provider" },
-        HF_TOKEN: { title: "HuggingFace Free Flux Image Token (Optional)", category: "ai_provider" },
+        HF_TOKEN: { title: "HuggingFace Flux Image Token (Rotate if expired / 401/403)", category: "ai_provider" },
         TAVILY_API_KEY: { title: "Tavily News Search", category: "essential_api" },
         ELEVENLABS_API_KEY: { title: "ElevenLabs Voice TTS", category: "essential_api" },
         CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
@@ -4719,7 +4890,7 @@ Deno.serve(async (req) => {
         TELEGRAM_CHAT_ID: { title: "Telegram Default Admin Chat ID", category: "essential_api" },
         TELEGRAM_WEBHOOK_SECRET: { title: "Telegram Webhook Signing Secret (Optional)", category: "essential_api" },
         TELEGRAM_WEBHOOK_URL: { title: "Telegram Custom Webhook URL Override (Optional)", category: "essential_api" },
-        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Access Token (EAA...)", category: "essential_api" },
+        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Token (EAA... · Rotate if expired)", category: "essential_api" },
         WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID (15-digit ID under From in Step 1)", category: "essential_api" },
         WHATSAPP_BUSINESS_ACCOUNT_ID: { title: "WhatsApp Business Account ID / WABA ID (Optional)", category: "essential_api" },
         WHATSAPP_WEBHOOK_VERIFY_TOKEN: { title: "WhatsApp Webhook Verify Token (For Meta Step 2 Callback Verification)", category: "essential_api" },
