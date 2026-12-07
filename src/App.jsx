@@ -2691,7 +2691,16 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         <div className="history-main">
           <div className="history-title">
             <h3>{job.title}</h3>
-            <StatusPill status={job.status} />
+            {job.status === "uploaded" && job.instagram_status === "failed" ? (
+              <span
+                className="pill"
+                style={{ background: "rgba(220, 38, 38, 0.14)", color: "#b91c1c", fontWeight: 700 }}
+              >
+                {job.youtube_url ? "YT Uploaded · IG Failed" : "IG Failed"}
+              </span>
+            ) : (
+              <StatusPill status={job.status} />
+            )}
             <button
   type="button"
   title="View video metadata & settings"
