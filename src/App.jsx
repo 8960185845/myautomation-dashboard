@@ -7236,15 +7236,12 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
     }
   };
 
-  const remove = async (user, permanent = false) => {
-    const msg = permanent
-      ? `Permanently erase @${user.username} from Supabase?`
-      : `Delete @${user.username}? (Hidden by default; toggle 'Show deleted users' anytime to view or restore.)`;
-    if (!confirm(msg)) return;
+  const remove = async (user) => {
+    if (!confirm(`Delete user @${user.username}?`)) return;
     setSaving(true);
     try {
-      await callApi("delete_user", { user_id: user.id, permanent }, session);
-      notify(permanent ? `Permanently erased @${user.username}.` : `Deleted @${user.username} (hidden).`);
+      const res = await callApi("delete_user", { user_id: user.id }, session);
+      notify(res.message || `Deleted @${user.username}.`);
       setEditUser(null);
       await load();
     } catch (error) {
@@ -7584,11 +7581,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                 </div>
                 {editUser.role !== "superadmin" && (
                   <div className="button-row">
-                    {!editUser.is_deleted ? (
-                      <button type="button" className="danger" onClick={() => remove(editUser, false)}>Delete user</button>
-                    ) : (
-                      <button type="button" className="danger" onClick={() => remove(editUser, true)}>Erase permanently</button>
-                    )}
+                    <button type="button" className="danger" disabled={saving} onClick={() => remove(editUser)}>Delete user</button>
                   </div>
                 )}
               </div>
@@ -8146,11 +8139,12 @@ export function App() {
   useEffect(() => {
     if (!session) return;
     const timeoutMs = Math.max(5, sessionTimeoutMinutes) * 60 * 1000;
+    deadlineRef.current = Date.now() + timeoutMs;
+    setRemainingSec(Math.ceil(timeoutMs / 1000));
     const touch = () => {
       deadlineRef.current = Date.now() + timeoutMs;
     };
     ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true }));
-    touch();
     const tick = setInterval(() => {
       const left = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
       setRemainingSec(left);
