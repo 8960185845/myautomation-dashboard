@@ -1525,12 +1525,14 @@ async function generateIdea(body: any) {
 
   const language = String(body.audio_language || s.audio_language || "English");
   const forcedHeadline = String(body.selected_headline || "").trim();
-  const manualSeed = forcedHeadline || String(body.manual_topic || "").trim();
-  const currentGuidance = String(body.current_guidance || "").trim();
+  // If user typed a fresh Custom Background / Creative Theme, prioritize it over any stale previous manual_topic/guidance
+  const manualSeed = forcedHeadline || (storyBackground ? storyBackground.slice(0, 160) : String(body.manual_topic || "").trim());
+  const currentGuidance = storyBackground && !forcedHeadline ? "" : String(body.current_guidance || "").trim();
   const targetKind = String(body.target || "generate");
 
   const isPureCreativeBrief =
-    /\b(rhyme|nursery|lullaby|bedtime story|fairy tale|fable|cartoon|3d animation|animated|poem|prayer|dua|surah|joke|riddle|kids story|product film|commercial)\b/i.test(
+    aiFilmMode ||
+    /\b(rhyme|nursery|lullaby|bedtime|moral|story|stories|toddler|child|children|kids|fairy tale|fable|magical|enchanting|lantern|forest creature|cartoon|pixar|3d animation|animated|storybook|poem|prayer|dua|surah|joke|riddle|motivational|product film|commercial)\b/i.test(
       `${storyBackground} ${manualSeed}`
     );
 
