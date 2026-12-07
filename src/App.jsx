@@ -452,6 +452,9 @@ const emptyStore = {
     custom_ai_providers: [],
     custom_ai_models: {},
     custom_video_generators: [],
+    publish_to_youtube: true,
+    publish_to_instagram: false,
+    instagram_share_to_feed: true,
   },
   secrets: {},
   secretLocations: {},
@@ -509,7 +512,7 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics"].includes(action)
+  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1587,6 +1590,10 @@ function Generate({ data, voices, session, onDone, notify }) {
     allow_another_today: true,
     ai_savings_percent: Number(defaults.ai_savings_percent || 0),
     cinematic_model: defaults.cinematic_model || "free-flux-cinema",
+    publish_to_youtube: defaults.publish_to_youtube !== false,
+    publish_to_instagram: Boolean(defaults.publish_to_instagram),
+    instagram_share_to_feed: defaults.instagram_share_to_feed !== false,
+    instagram_caption: "",
   });
 
   const [ideaBusy, setIdeaBusy] = useState(false);
@@ -1609,6 +1616,9 @@ function Generate({ data, voices, session, onDone, notify }) {
       cities: parseCities(data),
       ai_savings_percent: Number(data.ai_savings_percent ?? prev.ai_savings_percent ?? 0),
       cinematic_model: data.cinematic_model || prev.cinematic_model || "free-flux-cinema",
+      publish_to_youtube: data.publish_to_youtube !== undefined ? data.publish_to_youtube !== false : prev.publish_to_youtube,
+      publish_to_instagram: data.publish_to_instagram !== undefined ? Boolean(data.publish_to_instagram) : prev.publish_to_instagram,
+      instagram_share_to_feed: data.instagram_share_to_feed !== undefined ? data.instagram_share_to_feed !== false : prev.instagram_share_to_feed,
     }));
   }, [data]);
 
@@ -1697,6 +1707,10 @@ function Generate({ data, voices, session, onDone, notify }) {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!form.publish_to_youtube && !form.publish_to_instagram) {
+      notify("Select at least YouTube or Instagram as a publish destination.", "error");
+      return;
+    }
     setBusy(true);
     try {
       const payload = {
@@ -1972,6 +1986,59 @@ function Generate({ data, voices, session, onDone, notify }) {
           </label>
         )}
 
+        <div
+          style={{
+            marginTop: "12px",
+            marginBottom: "14px",
+            padding: "12px",
+            borderRadius: "10px",
+            border: "1px solid rgba(148,163,184,0.35)",
+            background: "rgba(148,163,184,0.05)",
+          }}
+        >
+          <span className="section-label" style={{ display: "block", marginBottom: "8px" }}>
+            PUBLISH DESTINATIONS (AFTER APPROVAL)
+          </span>
+          <label className="check" style={{ marginBottom: "6px" }}>
+            <input
+              type="checkbox"
+              checked={Boolean(form.publish_to_youtube)}
+              onChange={(e) => set("publish_to_youtube", e.target.checked)}
+            />
+            <span>▶ YouTube Shorts</span>
+          </label>
+          <label className="check" style={{ marginBottom: form.publish_to_instagram ? "8px" : "0" }}>
+            <input
+              type="checkbox"
+              checked={Boolean(form.publish_to_instagram)}
+              onChange={(e) => set("publish_to_instagram", e.target.checked)}
+            />
+            <span>📸 Instagram Professional Account (Reels)</span>
+          </label>
+          {form.publish_to_instagram && (
+            <div style={{ marginTop: "8px", display: "grid", gap: "8px" }}>
+              <label className="check" style={{ fontSize: "0.84rem" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.instagram_share_to_feed)}
+                  onChange={(e) => set("instagram_share_to_feed", e.target.checked)}
+                />
+                <span>Share Reel to main profile grid</span>
+              </label>
+              <label style={{ margin: 0, fontSize: "0.84rem" }}>
+                Instagram caption override <span className="optional">(optional — defaults to title + description)</span>
+                <textarea
+                  rows={2}
+                  maxLength={2200}
+                  value={form.instagram_caption}
+                  onChange={(e) => set("instagram_caption", e.target.value)}
+                  placeholder="Optional Reels caption & hashtags…"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
         <button className="primary wide" disabled={busy}>
           {busy ? "Queuing…" : isFilm ? `🎬 Generate ${form.duration}s AI Cinematic Film` : `Generate ${form.duration}s Short`}
         </button>
@@ -1982,7 +2049,14 @@ function Generate({ data, voices, session, onDone, notify }) {
 
 function ManualUpload({ session, onDone, notify }) {
   const [mode, setMode] = useState("youtube");
-  const [form, setForm] = useState({ title: "", description: "", privacy: "private", file: null });
+  const [form, setForm] = useState({
+    title: "",
+    description: "",
+    privacy: "private",
+    file: null,
+    publish_to_instagram: false,
+    instagram_share_to_feed: true,
+  });
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -2080,13 +2154,15 @@ function ManualUpload({ session, onDone, notify }) {
             privacy: form.privacy,
             video_url: upload.secure_url,
             public_id: upload.public_id,
+            publish_to_instagram: Boolean(form.publish_to_instagram),
+            instagram_share_to_feed: Boolean(form.instagram_share_to_feed),
           },
           session
         );
         notify("Video uploaded to Cloudinary and sent to Telegram for approval.");
       }
 
-      setForm({ title: "", description: "", privacy: "private", file: null });
+      setForm({ title: "", description: "", privacy: "private", file: null, publish_to_instagram: false, instagram_share_to_feed: true });
       setProgress(0);
       onDone?.();
     } catch (error) {
@@ -2198,6 +2274,17 @@ function ManualUpload({ session, onDone, notify }) {
           />
         </label>
 
+        {mode === "cloudinary" && (
+          <label className="check" style={{ margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(form.publish_to_instagram)}
+              onChange={(e) => setForm({ ...form, publish_to_instagram: e.target.checked })}
+            />
+            <span>📸 Also publish to Instagram Professional Account (Reels) after Telegram approval</span>
+          </label>
+        )}
+
         {busy && (
           <div className="live-progress" style={{ margin: 0 }}>
             <div>
@@ -2229,7 +2316,7 @@ function ManualUpload({ session, onDone, notify }) {
 
 
 function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify, initialTab, onConsumeTab }) {
-  const validTabs = ["adhoc", "youtube", "failed", "schedule"];
+  const validTabs = ["adhoc", "youtube", "instagram", "failed", "schedule"];
   const [tab, setTab] = useState(() => {
     if (initialTab && validTabs.includes(initialTab)) return initialTab;
     const saved = localStorage.getItem("admin_history_tab");
@@ -2240,7 +2327,10 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const [sourceFilter, setSourceFilter] = useState("all");
   const [working, setWorking] = useState("");
   const [syncingYt, setSyncingYt] = useState(false);
+  const [syncingIg, setSyncingIg] = useState(false);
   const [infoJob, setInfoJob] = useState(null);
+  const [igViewJob, setIgViewJob] = useState(null);
+  const [igEditJob, setIgEditJob] = useState(null);
 
   useEffect(() => {
     if (initialTab && validTabs.includes(initialTab)) {
@@ -2258,6 +2348,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   };
 
   const getJobSource = (j) => {
+    if (String(j.id || "").startsWith("ig-") || j.topic === "Synced from Instagram" || j.trigger_source === "instagram_sync") {
+      return "instagram_sync";
+    }
     if (String(j.id || "").startsWith("yt-") || j.topic === "Synced from YouTube" || j.trigger_source === "youtube_sync") {
       return "youtube_sync";
     }
@@ -2270,6 +2363,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const sourceBadge = (src) => {
     if (src === "scheduled") return { label: "⏰ Scheduled", bg: "rgba(37, 99, 235, 0.14)", color: "#1d4ed8" };
     if (src === "manual") return { label: "✍️ Manual", bg: "rgba(124, 58, 237, 0.14)", color: "#6d28d9" };
+    if (src === "instagram_sync") return { label: "📸 Instagram Sync", bg: "rgba(219, 39, 119, 0.14)", color: "#be185d" };
     if (src === "youtube_sync") return { label: "▶ YouTube Sync", bg: "rgba(220, 38, 38, 0.12)", color: "#b91c1c" };
     return { label: "⚡ Ad-hoc", bg: "rgba(15, 159, 110, 0.14)", color: "#0f766e" };
   };
@@ -2278,8 +2372,15 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const failedList = jobs.filter((j) => failedStatuses.has(j.status));
   const nonFailed = jobs.filter((j) => !failedStatuses.has(j.status));
 
-  const studioJobs = nonFailed.filter((j) => getJobSource(j) !== "youtube_sync");
+  const studioJobs = nonFailed.filter((j) => !["youtube_sync", "instagram_sync"].includes(getJobSource(j)));
   const youtubeExternalJobs = nonFailed.filter((j) => getJobSource(j) === "youtube_sync");
+  const instagramJobs = jobs.filter(
+    (j) =>
+      getJobSource(j) === "instagram_sync" ||
+      Boolean(j.publish_to_instagram) ||
+      Boolean(j.instagram_media_id) ||
+      Boolean(j.instagram_url)
+  );
 
   const visibleStudio = studioJobs.filter(
     (j) =>
@@ -2291,6 +2392,82 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const visibleYoutube = youtubeExternalJobs.filter((j) =>
     `${j.title || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
   );
+
+  const visibleInstagram = instagramJobs.filter((j) =>
+    `${j.title || ""} ${j.instagram_caption || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const syncInstagram = async () => {
+    setSyncingIg(true);
+    try {
+      const res = await callApi("sync_instagram_account", {}, session);
+      notify(res.message || "Instagram account synced!");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingIg(false);
+    }
+  };
+
+  const saveIgEdit = async (e) => {
+    e.preventDefault();
+    if (!igEditJob) return;
+    setWorking(`ig_edit_${igEditJob.id}`);
+    try {
+      const res = await callApi(
+        "update_instagram_media",
+        {
+          job_id: igEditJob.id,
+          instagram_caption: igEditJob.instagram_caption,
+          instagram_share_to_feed: igEditJob.instagram_share_to_feed,
+          instagram_comment_enabled: igEditJob.instagram_comment_enabled,
+        },
+        session
+      );
+      notify(res.message || "Instagram settings updated.");
+      setIgEditJob(null);
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const deleteFromInstagram = async (job, removeFromStudio = false) => {
+    const msg = removeFromStudio
+      ? `Permanently delete "${job.title}" from BOTH Instagram AND Dashboard History?`
+      : `Delete "${job.title}" from your Instagram account? (Studio/YouTube record will remain.)`;
+    if (!confirm(msg)) return;
+    setWorking(`ig_del_${job.id}`);
+    try {
+      const res = await callApi(
+        "delete_instagram_media",
+        { job_id: job.id, remove_from_studio: removeFromStudio },
+        session
+      );
+      notify(res.message || "Deleted from Instagram.");
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const publishToInstagram = async (job) => {
+    setWorking(`ig_pub_${job.id}`);
+    try {
+      const res = await callApi("publish_instagram", { job_id: job.id }, session);
+      notify(res.message || "Publishing Reel to Instagram…");
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
 
   const syncYoutube = async () => {
     setSyncingYt(true);
@@ -2411,6 +2588,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             {src !== "youtube_sync" && <span>Subtitles: {job.subtitle_language || "—"}</span>}
             <span>{job.privacy_status || "private"}</span>
             {job.visual_mode && <span>{job.visual_mode}</span>}
+            {job.instagram_status && (
+              <span style={{ background: "rgba(219, 39, 119, 0.14)", color: "#be185d", fontWeight: 700 }}>
+                📸 IG: {job.instagram_status}
+              </span>
+            )}
           </div>
           {job.description && (
             <details className="dropdown-details">
@@ -2427,6 +2609,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               )}
               {job.youtube_url && job.youtube_url !== "#" && (
                 <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">YouTube</a>
+              )}
+              {job.instagram_url && (
+                <a className="secondary button-link compact-btn" href={job.instagram_url} target="_blank" rel="noreferrer">Instagram</a>
+              )}
+              {!job.instagram_media_id && job.video_path?.startsWith("https://") && src !== "youtube_sync" && user?.role !== "viewer" && (
+                <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => publishToInstagram(job)}>
+                  📸 Post to IG
+                </button>
               )}
               {["approved", "upload_failed"].includes(job.status) && (
                 <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
@@ -2471,6 +2661,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           <button type="button" className={tab === "youtube" ? "active" : ""} onClick={() => selectTab("youtube")}>
             YouTube channel ({youtubeExternalJobs.length})
           </button>
+          <button type="button" className={tab === "instagram" ? "active" : ""} onClick={() => selectTab("instagram")}>
+            Instagram ({instagramJobs.length})
+          </button>
           <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
             Failed jobs ({failedList.length})
           </button>
@@ -2483,6 +2676,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           {tab === "youtube" && user?.role !== "viewer" && (
             <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
               {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
+            </button>
+          )}
+          {tab === "instagram" && user?.role !== "viewer" && (
+            <button type="button" className="secondary compact-btn" disabled={syncingIg} onClick={syncInstagram}>
+              {syncingIg ? "Syncing Instagram…" : "↻ Sync Instagram Account"}
             </button>
           )}
           {tab === "failed" && failedList.length > 0 && user?.role !== "viewer" && (
@@ -2532,6 +2730,101 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               <div className="empty-state">
                 <h3>No external YouTube videos</h3>
                 <p>Click "↻ Sync YouTube Channel" above to import videos published on your YouTube channel outside Studio.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "instagram" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Instagram Reels & posts…" />
+          </div>
+          <div className="history-list">
+            {visibleInstagram.map((job) => {
+              const isPublished = Boolean(job.instagram_media_id);
+              const isSync = getJobSource(job) === "instagram_sync";
+              return (
+                <article className="history-row" key={job.id}>
+                  <div className="history-main">
+                    <div className="history-title">
+                      <h3>{job.title}</h3>
+                      <StatusPill
+                        status={
+                          job.instagram_status === "published"
+                            ? "uploaded"
+                            : job.instagram_status === "failed" || job.instagram_status === "deleted"
+                            ? "failed"
+                            : "paused"
+                        }
+                        label={`IG · ${job.instagram_status || (isPublished ? "published" : "pending")}`}
+                      />
+                    </div>
+                    <p>
+                      {isSync ? "📸 Synced from Instagram" : "✨ Created in Studio"} · {formatDate(job.created_at)}
+                    </p>
+                    <div className="chips">
+                      <span>Comments: {job.instagram_comment_enabled !== false ? "Enabled" : "Disabled"}</span>
+                      <span>Feed grid: {job.instagram_share_to_feed !== false ? "Yes" : "Reels only"}</span>
+                      {job.instagram_media_id && <span>ID: {job.instagram_media_id}</span>}
+                    </div>
+                    {job.instagram_error && <p className="notice error">{job.instagram_error}</p>}
+                  </div>
+                  <div className="row-actions">
+                    <button type="button" className="secondary compact-btn" onClick={() => setIgViewJob(job)}>
+                      View
+                    </button>
+                    {user?.role !== "viewer" && (
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        onClick={() =>
+                          setIgEditJob({
+                            id: job.id,
+                            title: job.title,
+                            isPublished,
+                            instagram_url: job.instagram_url,
+                            instagram_caption: job.instagram_caption || job.description || job.title || "",
+                            instagram_share_to_feed: job.instagram_share_to_feed !== false,
+                            instagram_comment_enabled: job.instagram_comment_enabled !== false,
+                          })
+                        }
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {job.instagram_url && (
+                      <a className="secondary button-link compact-btn" href={job.instagram_url} target="_blank" rel="noreferrer">
+                        Open IG ↗
+                      </a>
+                    )}
+                    {!isPublished && job.video_path?.startsWith("https://") && user?.role !== "viewer" && (
+                      <button
+                        type="button"
+                        className="primary compact-btn"
+                        disabled={Boolean(working)}
+                        onClick={() => publishToInstagram(job)}
+                      >
+                        {job.instagram_status === "failed" ? "Retry IG" : "Publish to IG"}
+                      </button>
+                    )}
+                    {user?.role !== "viewer" && (
+                      <button
+                        type="button"
+                        className="danger compact-btn"
+                        disabled={Boolean(working)}
+                        onClick={() => deleteFromInstagram(job, isSync)}
+                      >
+                        {isPublished ? "Delete from IG" : "Remove"}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+            {!visibleInstagram.length && (
+              <div className="empty-state">
+                <h3>No Instagram videos yet</h3>
+                <p>Select Instagram when generating a video, or click "↻ Sync Instagram Account" above to import your Reels.</p>
               </div>
             )}
           </div>
@@ -2752,6 +3045,112 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 <strong>YouTube URL:</strong> <a href={infoJob.youtube_url} target="_blank" rel="noreferrer">{infoJob.youtube_url}</a>
               </p>
             )}
+            {infoJob.instagram_url && (
+              <p className="muted" style={{ fontSize: "0.8rem", wordBreak: "break-all" }}>
+                <strong>Instagram URL:</strong> <a href={infoJob.instagram_url} target="_blank" rel="noreferrer">{infoJob.instagram_url}</a>
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {igViewJob && (
+        <div className="modal-backdrop" onClick={() => setIgViewJob(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Instagram Reel details</h3>
+              <button type="button" className="toast-close" onClick={() => setIgViewJob(null)}>×</button>
+            </div>
+            {igViewJob.thumbnail_path && (
+              <img
+                src={igViewJob.thumbnail_path}
+                alt={igViewJob.title}
+                style={{ width: "100%", maxHeight: "260px", objectFit: "cover", borderRadius: "10px", marginBottom: "12px" }}
+              />
+            )}
+            <p style={{ fontWeight: 700, marginBottom: "6px" }}>{igViewJob.title}</p>
+            <p className="muted" style={{ whiteSpace: "pre-wrap", fontSize: "0.86rem", maxHeight: "160px", overflowY: "auto" }}>
+              {igViewJob.instagram_caption || igViewJob.description || "No caption."}
+            </p>
+            <div className="selection-card" style={{ marginTop: "10px" }}>
+              <dl>
+                <div><dt>Status</dt><dd>{igViewJob.instagram_status || "published"}</dd></div>
+                <div><dt>Instagram Media ID</dt><dd><code>{igViewJob.instagram_media_id || "Not published yet"}</code></dd></div>
+                <div><dt>Comments</dt><dd>{igViewJob.instagram_comment_enabled !== false ? "Enabled" : "Disabled"}</dd></div>
+                <div><dt>Published / Created</dt><dd>{formatDate(igViewJob.created_at)}</dd></div>
+              </dl>
+            </div>
+            <div className="button-row form-actions-row">
+              {igViewJob.instagram_url && (
+                <a className="primary button-link" href={igViewJob.instagram_url} target="_blank" rel="noreferrer">
+                  View on Instagram ↗
+                </a>
+              )}
+              {igViewJob.video_path?.startsWith("https://") && (
+                <a className="secondary button-link" href={igViewJob.video_path} target="_blank" rel="noreferrer">
+                  Preview MP4
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {igEditJob && (
+        <div className="modal-backdrop" onClick={() => setIgEditJob(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Edit Instagram settings</h3>
+              <button type="button" className="toast-close" onClick={() => setIgEditJob(null)}>×</button>
+            </div>
+            <form onSubmit={saveIgEdit}>
+              {igEditJob.isPublished && (
+                <p className="notice warning" style={{ fontSize: "0.82rem", marginBottom: "10px" }}>
+                  Meta Graph API allows toggling <strong>Comments</strong> live on published Reels, but blocks remote caption edits. Caption edits below save as Studio notes—use{" "}
+                  {igEditJob.instagram_url ? (
+                    <a href={igEditJob.instagram_url} target="_blank" rel="noreferrer">Open on Instagram</a>
+                  ) : (
+                    "the Instagram app"
+                  )}{" "}
+                  to edit live caption text.
+                </p>
+              )}
+              <label>
+                {igEditJob.isPublished ? "Local caption / notes" : "Instagram Reels caption (max 2,200 chars)"}
+                <textarea
+                  rows={5}
+                  maxLength={2200}
+                  value={igEditJob.instagram_caption}
+                  onChange={(e) => setIgEditJob({ ...igEditJob, instagram_caption: e.target.value })}
+                />
+              </label>
+              {!igEditJob.isPublished && (
+                <label className="check" style={{ marginTop: "8px" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(igEditJob.instagram_share_to_feed)}
+                    onChange={(e) => setIgEditJob({ ...igEditJob, instagram_share_to_feed: e.target.checked })}
+                  />
+                  <span>Share Reel to main profile grid</span>
+                </label>
+              )}
+              {igEditJob.isPublished && (
+                <label className="check" style={{ marginTop: "8px" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(igEditJob.instagram_comment_enabled)}
+                    onChange={(e) => setIgEditJob({ ...igEditJob, instagram_comment_enabled: e.target.checked })}
+                  />
+                  <span>Allow comments on Instagram (updates live via Meta API)</span>
+                </label>
+              )}
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={Boolean(working)}>
+                  {working ? "Saving…" : "Save changes"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setIgEditJob(null)}>Cancel</button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -2957,6 +3356,14 @@ function Analytics({ data, reload, session, notify }) {
   const [ytSort, setYtSort] = useState("views");
   const [ytQuery, setYtQuery] = useState("");
 
+  const [igData, setIgData] = useState(null);
+  const [igLoading, setIgLoading] = useState(false);
+  const [igPeriod, setIgPeriod] = useState("all");
+  const [igType, setIgType] = useState("all");
+  const [igSource, setIgSource] = useState("all");
+  const [igSort, setIgSort] = useState("views");
+  const [igQuery, setIgQuery] = useState("");
+
   const loadYoutubeStats = useCallback(async () => {
     if (!session) return;
     setYtLoading(true);
@@ -2975,6 +3382,25 @@ function Analytics({ data, reload, session, notify }) {
       loadYoutubeStats();
     }
   }, [subTab, ytData, ytLoading, loadYoutubeStats]);
+
+  const loadInstagramStats = useCallback(async () => {
+    if (!session) return;
+    setIgLoading(true);
+    try {
+      const res = await callApi("instagram_analytics", {}, session);
+      setIgData(res);
+    } catch (e) {
+      notify?.(e.message, "error");
+    } finally {
+      setIgLoading(false);
+    }
+  }, [session, notify]);
+
+  useEffect(() => {
+    if (subTab === "instagram" && !igData && !igLoading) {
+      loadInstagramStats();
+    }
+  }, [subTab, igData, igLoading, loadInstagramStats]);
 
   const applyFilters = () => {
     const daysMap = { "1d": 1, "2d": 2, "7d": 7, week: 7, month: 30 };
@@ -3026,6 +3452,52 @@ function Analytics({ data, reload, session, notify }) {
   const topTenVideos = [...ytFilteredVideos].sort((a, b) => b.views - a.views).slice(0, 8);
   const maxTopViews = Math.max(...topTenVideos.map((v) => v.views), 1);
 
+  const igFilteredMedia = (igData?.media || [])
+    .filter((m) => {
+      if (igType !== "all" && m.media_type !== igType) return false;
+      if (igSource !== "all" && m.source !== igSource) return false;
+      if (igQuery && !`${m.title || ""} ${m.caption || ""}`.toLowerCase().includes(igQuery.toLowerCase())) return false;
+      if (igPeriod !== "all" && m.published_at) {
+        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const cutoff = Date.now() - (daysMap[igPeriod] || 3650) * 86400_000;
+        if (new Date(m.published_at).getTime() < cutoff) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (igSort === "reach") return b.reach - a.reach;
+      if (igSort === "likes") return b.likes - a.likes;
+      if (igSort === "shares") return b.shares - a.shares;
+      if (igSort === "saved") return b.saved - a.saved;
+      if (igSort === "comments") return b.comments - a.comments;
+      if (igSort === "newest") return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
+      return b.views - a.views;
+    });
+
+  const igViews = igFilteredMedia.reduce((s, m) => s + m.views, 0);
+  const igReach = igFilteredMedia.reduce((s, m) => s + m.reach, 0);
+  const igLikes = igFilteredMedia.reduce((s, m) => s + m.likes, 0);
+  const igComments = igFilteredMedia.reduce((s, m) => s + m.comments, 0);
+  const igShares = igFilteredMedia.reduce((s, m) => s + m.shares, 0);
+  const igSaves = igFilteredMedia.reduce((s, m) => s + m.saved, 0);
+  const igEngPct =
+    igReach > 0 ? (((igLikes + igComments + igShares + igSaves) / igReach) * 100).toFixed(2) : "0.00";
+
+  const igTimelinePoints = [...igFilteredMedia]
+    .filter((m) => m.published_at)
+    .sort((a, b) => new Date(a.published_at).getTime() - new Date(b.published_at).getTime())
+    .flatMap((m) => {
+      const slot = String(m.published_at).slice(0, 10);
+      return [
+        { day: slot, exact_at: m.published_at, series: "Views", total: m.views },
+        { day: slot, exact_at: m.published_at, series: "Reach", total: m.reach },
+        { day: slot, exact_at: m.published_at, series: "Likes", total: m.likes },
+      ];
+    });
+
+  const topIgPosts = [...igFilteredMedia].sort((a, b) => b.views - a.views).slice(0, 8);
+  const maxTopIgViews = Math.max(...topIgPosts.map((m) => m.views), 1);
+
   return (
     <>
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
@@ -3036,15 +3508,179 @@ function Analytics({ data, reload, session, notify }) {
           <button type="button" className={subTab === "youtube" ? "active" : ""} onClick={() => setSubTab("youtube")}>
             ▶ YouTube Views & Engagement
           </button>
+          <button type="button" className={subTab === "instagram" ? "active" : ""} onClick={() => setSubTab("instagram")}>
+            📸 Instagram Views & Engagement
+          </button>
         </div>
         {subTab === "youtube" && (
           <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={loadYoutubeStats}>
             {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
           </button>
         )}
+        {subTab === "instagram" && (
+          <button type="button" className="secondary compact-btn" disabled={igLoading} onClick={loadInstagramStats}>
+            {igLoading ? "Refreshing Instagram…" : "↻ Refresh Instagram Stats"}
+          </button>
+        )}
       </div>
 
-      {subTab === "youtube" ? (
+      {subTab === "instagram" ? (
+        <>
+          <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
+              <label>
+                Published period
+                <select value={igPeriod} onChange={(e) => setIgPeriod(e.target.value)}>
+                  <option value="all">All time</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="365d">Last 1 year</option>
+                </select>
+              </label>
+              <label>
+                Format
+                <select value={igType} onChange={(e) => setIgType(e.target.value)}>
+                  <option value="all">All formats</option>
+                  <option value="REELS">Reels</option>
+                  <option value="FEED">Feed</option>
+                  <option value="CAROUSEL_ALBUM">Carousel</option>
+                </select>
+              </label>
+              <label>
+                Origin
+                <select value={igSource} onChange={(e) => setIgSource(e.target.value)}>
+                  <option value="all">All account posts</option>
+                  <option value="studio">Created by Studio</option>
+                  <option value="external">External Instagram uploads</option>
+                </select>
+              </label>
+              <label>
+                Sort by
+                <select value={igSort} onChange={(e) => setIgSort(e.target.value)}>
+                  <option value="views">Highest views</option>
+                  <option value="reach">Highest reach</option>
+                  <option value="likes">Most likes</option>
+                  <option value="shares">Most shares</option>
+                  <option value="saved">Most saves</option>
+                  <option value="comments">Most comments</option>
+                  <option value="newest">Newest published</option>
+                </select>
+              </label>
+              <label style={{ flex: "1 1 200px" }}>
+                Search caption
+                <input value={igQuery} onChange={(e) => setIgQuery(e.target.value)} placeholder="Filter by caption…" />
+              </label>
+            </div>
+          </section>
+
+          {igData?.account && (
+            <section className="metrics-grid">
+              <Metric
+                label="Filtered Views"
+                value={igViews.toLocaleString()}
+                hint={`Reach: ${igReach.toLocaleString()} · @${igData.account.username}`}
+              />
+              <Metric
+                label="Followers"
+                value={igData.account.followers.toLocaleString()}
+                hint={`Total posts: ${igData.account.media_count.toLocaleString()}`}
+              />
+              <Metric
+                label="Likes / Shares / Saves"
+                value={`${igLikes.toLocaleString()} / ${igShares.toLocaleString()} / ${igSaves.toLocaleString()}`}
+                hint={`Comments: ${igComments.toLocaleString()} · Eng rate: ${igEngPct}%`}
+              />
+              <Metric
+                label="Matched Posts"
+                value={`${igFilteredMedia.length} of ${igData.media?.length || 0}`}
+                hint={`Avg ${igFilteredMedia.length ? Math.round(igViews / igFilteredMedia.length).toLocaleString() : 0} views/post`}
+              />
+            </section>
+          )}
+
+          <section className="analytics-grid" style={{ marginTop: "16px" }}>
+            <article className="panel">
+              <LineChart
+                points={igTimelinePoints}
+                label="Views, reach & likes across publish dates (hover for details)"
+                empty="No matching Instagram posts in this filter."
+              />
+            </article>
+
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Top performing Reels & posts (views)</span>
+                <strong>{igViews.toLocaleString()} total</strong>
+              </div>
+              {topIgPosts.map((m) => (
+                <div key={m.media_id} style={{ margin: "12px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: ".83rem", marginBottom: "4px" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {m.title} <small className="muted">({m.media_type})</small>
+                    </span>
+                    <strong>{m.views.toLocaleString()}</strong>
+                  </div>
+                  <progress style={{ width: "100%", height: "8px", accentColor: "#db2777" }} max={maxTopIgViews} value={m.views} />
+                </div>
+              ))}
+              {!topIgPosts.length && <p className="muted">No posts match the current filters.</p>}
+            </article>
+          </section>
+
+          <section className="panel" style={{ marginTop: "16px" }}>
+            <span className="section-label">INSTAGRAM ACCOUNT BREAKDOWN</span>
+            <h2>Views, reach, likes, shares, saves & Studio origin ({igFilteredMedia.length})</h2>
+            {igLoading && !igData ? (
+              <p className="muted">Loading live Instagram Professional insights…</p>
+            ) : igFilteredMedia.length ? (
+              <div className="table-scroll">
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Reel / Post</th>
+                      <th>Origin</th>
+                      <th>Published</th>
+                      <th>Views</th>
+                      <th>Reach</th>
+                      <th>Likes</th>
+                      <th>Comments</th>
+                      <th>Shares</th>
+                      <th>Saves</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {igFilteredMedia.map((m) => (
+                      <tr key={m.media_id}>
+                        <td style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          {m.thumbnail && (
+                            <img src={m.thumbnail} alt="" style={{ width: "36px", height: "44px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }} />
+                          )}
+                          <a href={m.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{m.title}</a>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: "0.76rem", fontWeight: 600, color: m.source === "studio" ? "#db2777" : "#64748b" }}>
+                            {m.source === "studio" ? "✨ Studio" : "📸 External"}
+                          </span>
+                        </td>
+                        <td>{formatDate(m.published_at)}</td>
+                        <td><strong>{m.views.toLocaleString()}</strong></td>
+                        <td>{m.reach.toLocaleString()}</td>
+                        <td>{m.likes.toLocaleString()}</td>
+                        <td>{m.comments.toLocaleString()}</td>
+                        <td>{m.shares.toLocaleString()}</td>
+                        <td>{m.saved.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">No posts match your filter—or add INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN in Secrets.</p>
+            )}
+          </section>
+        </>
+      ) : subTab === "youtube" ? (
         <>
           <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
@@ -3618,6 +4254,32 @@ function Customization({ settings, session, reload, notify, navigate }) {
               ))}
             </select>
           </label>
+          <div className="span-two" style={{ display: "flex", flexWrap: "wrap", gap: "18px", paddingTop: "6px" }}>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={form.publish_to_youtube !== false}
+                onChange={(e) => change("publish_to_youtube", e.target.checked)}
+              />
+              <span>▶ Default publish to YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => change("publish_to_instagram", e.target.checked)}
+              />
+              <span>📸 Default publish to Instagram Professional Account (Reels)</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={form.instagram_share_to_feed !== false}
+                onChange={(e) => change("instagram_share_to_feed", e.target.checked)}
+              />
+              <span>Share Reels to Instagram main grid</span>
+            </label>
+          </div>
         </div>
       </details>
 
@@ -3845,6 +4507,9 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     manual_topic: settings?.schedule?.manual_topic || "",
     story_background: settings?.schedule?.story_background || "",
     guidance: settings?.schedule?.guidance || "",
+    publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
+    publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
+    instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
   });
 
   useEffect(() => {
@@ -3868,6 +4533,9 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
       manual_topic: settings?.schedule?.manual_topic || "",
       story_background: settings?.schedule?.story_background || "",
       guidance: settings?.schedule?.guidance || "",
+      publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
+      publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
+      instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
     });
   }, [settings]);
 
@@ -4190,6 +4858,36 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
               </label>
             </div>
           </fieldset>
+
+          <div
+            style={{
+              marginTop: "14px",
+              padding: "12px",
+              borderRadius: "10px",
+              border: "1px solid rgba(148,163,184,0.35)",
+              background: "rgba(148,163,184,0.05)",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "16px",
+            }}
+          >
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(runPrefs.publish_to_youtube)}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, publish_to_youtube: e.target.checked }))}
+              />
+              <span>▶ Upload scheduled videos to YouTube</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(runPrefs.publish_to_instagram)}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, publish_to_instagram: e.target.checked }))}
+              />
+              <span>📸 Publish scheduled videos to Instagram Reels</span>
+            </label>
+          </div>
 
           <div className="button-row form-actions-row">
             <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save schedule"}</button>
