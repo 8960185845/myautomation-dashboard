@@ -23,9 +23,26 @@ const json = (body: unknown, status = 200) =>
   });
 
 const ALLOWED_DURATIONS = [20, 30, 45, 60];
-const normalizeDuration = (val: unknown, fallback = 45) => {
+const normalizeDuration = (val: unknown, fallback: number | "auto" = 45): number | "auto" => {
+  const s = String(val ?? "").trim().toLowerCase();
+  if (s === "auto" || s === "random" || s === "dynamic" || s === "0") return "auto";
   const n = Number(val);
   return ALLOWED_DURATIONS.includes(n) ? n : fallback;
+};
+const normalizeSubtitles = (val: unknown, fallback = "Hindi"): string => {
+  const s = String(val ?? "").trim();
+  if (/^(none|off|no|disabled)$/i.test(s)) return "None";
+  if (s === "English" || s === "Hindi") return s;
+  return fallback;
+};
+const safeTimeZone = (tz: unknown, fallback = "Asia/Kolkata"): string => {
+  const candidate = String(tz || "").trim() || fallback;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    return fallback;
+  }
 };
 
 const bytesToHex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((v) => v.toString(16).padStart(2, "0")).join("");
@@ -96,6 +113,193 @@ const safeError = (error: unknown) => {
 async function getSettings(): Promise<Record<string, any>> {
   const { data } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
   return data?.settings && typeof data.settings === "object" ? data.settings : {};
+}
+
+async function getUserTimezones(): Promise<{ default_timezone: string; users: Record<string, string> }> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_user_timezones").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    return {
+      default_timezone: safeTimeZone(parsed.default_timezone, "Asia/Kolkata"),
+      users: parsed.users && typeof parsed.users === "object" ? parsed.users : {},
+    };
+  } catch {
+    return { default_timezone: "Asia/Kolkata", users: {} };
+  }
+}
+
+async function getUserTimezone(userId: string): Promise<string> {
+  const cfg = await getUserTimezones();
+  const uTz = cfg.users?.[String(userId)];
+  return safeTimeZone(uTz || cfg.default_timezone, "Asia/Kolkata");
+}
+
+type UserOtpPref = { whatsapp_phone?: string; otp_channel?: "telegram" | "whatsapp" | "both" };
+async function getUserOtpPrefs(): Promise<Record<string, UserOtpPref>> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_user_otp_prefs").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveUserOtpPrefs(prefs: Record<string, UserOtpPref>) {
+  await db.from("state").upsert({ key: "admin_user_otp_prefs", value: JSON.stringify(prefs) });
+}
+
+type AuditRetentionCfg = { retention_days: number; auto_purge: boolean; last_purged_at?: string };
+async function getAuditRetention(): Promise<AuditRetentionCfg> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_audit_retention").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    const days = Math.max(1, Math.min(365, Number(parsed.retention_days || 3)));
+    return {
+      retention_days: days,
+      auto_purge: parsed.auto_purge !== false,
+      last_purged_at: String(parsed.last_purged_at || ""),
+    };
+  } catch {
+    return { retention_days: 3, auto_purge: true, last_purged_at: "" };
+  }
+}
+
+async function purgeSecurityAuditLogs(days: number, clearAll = false): Promise<{ deleted: number; cutoff_iso: string }> {
+  const cutoffIso = clearAll
+    ? new Date(Date.now() + 60_000).toISOString()
+    : new Date(Date.now() - Math.max(1, days) * 86400_000).toISOString();
+  const { count } = await db
+    .from("admin_security_events")
+    .select("id", { count: "exact", head: true })
+    .lt("created_at", cutoffIso);
+  await db.from("admin_security_events").delete().lt("created_at", cutoffIso);
+  await db.from("admin_login_otps").delete().lt("created_at", cutoffIso).catch(() => {});
+  const cur = await getAuditRetention();
+  await db.from("state").upsert({
+    key: "admin_audit_retention",
+    value: JSON.stringify({ ...cur, last_purged_at: new Date().toISOString() }),
+  });
+  return { deleted: count || 0, cutoff_iso: cutoffIso };
+}
+
+async function sendWhatsappOtp(phoneRaw: string, messageText: string, codeOnly: string): Promise<{ ok: boolean; error?: string }> {
+  const cleanPhone = String(phoneRaw || "").replace(/[^\d]/g, "");
+  if (cleanPhone.length < 8) return { ok: false, error: "WhatsApp phone number missing or invalid" };
+  const stored = await getStoredApiKeys();
+  const waToken = (stored.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN")).trim();
+  const waPhoneId = (stored.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID")).trim();
+  if (!waToken || !waPhoneId) {
+    return { ok: false, error: "WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID not configured in Secrets" };
+  }
+  const url = `https://graph.facebook.com/v22.0/${encodeURIComponent(waPhoneId)}/messages`;
+  const headers = { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" };
+
+  const r1 = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: cleanPhone,
+      type: "text",
+      text: { preview_url: false, body: messageText },
+    }),
+  });
+  if (r1.ok) return { ok: true };
+
+  await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to: cleanPhone,
+      type: "template",
+      template: { name: "hello_world", language: { code: "en_US" } },
+    }),
+  }).catch(() => {});
+  const r2 = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to: cleanPhone,
+      type: "text",
+      text: { body: `Arshad Media Studio OTP: ${codeOnly}\n\n${messageText}` },
+    }),
+  });
+  if (r2.ok) return { ok: true };
+  const errJson = await r2.json().catch(() => ({}));
+  return { ok: false, error: errJson?.error?.message || `WhatsApp HTTP ${r2.status}` };
+}
+
+async function deliverFastOtp(opts: {
+  user: any;
+  code: string;
+  purpose: string;
+  ip: string;
+  metadata: any;
+  activeSessionNote?: string;
+}): Promise<{ delivered_via: string }> {
+  const { user, code, purpose, ip, metadata, activeSessionNote } = opts;
+  const [otpPrefs, userTz] = await Promise.all([getUserOtpPrefs(), getUserTimezone(user.id)]);
+  const pref = otpPrefs[String(user.id)] || {};
+  const channel = pref.otp_channel || (pref.whatsapp_phone && !user.telegram_chat_id ? "whatsapp" : "telegram");
+  const waPhone = String(pref.whatsapp_phone || "").trim();
+  const tgChat = String(user.telegram_chat_id || "").trim() || env("TELEGRAM_CHAT_ID");
+
+  const formattedTime = new Intl.DateTimeFormat("en-IN", {
+    timeZone: userTz,
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(new Date());
+
+  const richMsg = [
+    `🔐 Arshad Media Studio · ${purpose}`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `🔢 OTP Code: ${code}`,
+    `👤 Account: ${user.display_name} (@${user.username})`,
+    `🛡️ Role: ${user.role}`,
+    `🕒 Time: ${formattedTime} (${userTz})`,
+    `🌐 IP: ${ip}`,
+    `💻 Device: ${[metadata?.platform, metadata?.browser].filter(Boolean).join(" · ") || "Web Browser"}${metadata?.screen ? ` (${metadata.screen})` : ""}`,
+    activeSessionNote ? `⚠️ Session: ${activeSessionNote}` : `✅ Session: Ready for single-device login`,
+    `⏳ Valid: 15 minutes (this device only)`,
+  ].join("\n");
+
+  const tasks: Array<Promise<{ chan: string; ok: boolean; err?: string }>> = [];
+  if ((channel === "whatsapp" || channel === "both") && waPhone) {
+    tasks.push(sendWhatsappOtp(waPhone, richMsg, code).then((r) => ({ chan: "WhatsApp", ok: r.ok, err: r.error })));
+  }
+  if (channel === "telegram" || channel === "both" || !waPhone) {
+    tasks.push(
+      telegram("sendMessage", { chat_id: tgChat, text: richMsg })
+        .then(() => ({ chan: user.telegram_chat_id ? "Personal Telegram" : "Admin Telegram", ok: true }))
+        .catch((e) => ({ chan: "Telegram", ok: false, err: safeError(e) }))
+    );
+  }
+
+  const settled = await Promise.all(tasks);
+  const okChans = settled.filter((s) => s.ok).map((s) => s.chan);
+
+  if (!okChans.length && tgChat && channel === "whatsapp") {
+    await telegram("sendMessage", {
+      chat_id: tgChat,
+      text: `${richMsg}\n\n(Fallback: WhatsApp delivery returned: ${settled[0]?.err || "unavailable"})`,
+    });
+    return { delivered_via: "Telegram (WhatsApp fallback)" };
+  }
+  if (!okChans.length) {
+    throw new Error(settled.map((s) => `${s.chan}: ${s.err}`).join(" | ") || "OTP delivery failed.");
+  }
+  return { delivered_via: okChans.join(" + ") };
+}
+
+async function revokeAllUserAccess(userId: string) {
+  await Promise.all([
+    db.from("admin_sessions").delete().eq("user_id", userId),
+    db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).eq("user_id", userId).is("consumed_at", null),
+  ]);
 }
 
 async function getSessionTimeouts(): Promise<{ default_minutes: number; users: Record<string, number> }> {
@@ -987,9 +1191,13 @@ async function generateIdea(body: any) {
   const country = String(body.country || s.country || "IN").toUpperCase();
   const rawBriefText = `${body.manual_topic || ""} ${body.story_background || ""}`;
   const briefSecMatch = rawBriefText.match(/\b(\d{1,3})\s*(?:s|sec|secs|second|seconds)\b/i);
+  const rawReqDur = body.duration ?? s.duration ?? 45;
+  const isAutoDur = String(rawReqDur).toLowerCase() === "auto" || String(rawReqDur) === "0";
   const duration = briefSecMatch
-    ? Math.max(10, Math.min(120, Number(briefSecMatch[1])))
-    : Number(body.duration || s.duration || 45);
+    ? Math.max(15, Math.min(90, Number(briefSecMatch[1])))
+    : isAutoDur
+    ? 45
+    : Number(rawReqDur || 45);
 
   const language = String(body.audio_language || s.audio_language || "English");
   const forcedHeadline = String(body.selected_headline || "").trim();
@@ -1380,17 +1588,30 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
   const now = new Date();
   const deviceHash = await hmac(`${String(bodyDevice.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET"));
   const tokenHash = await digest(`${raw}|${deviceHash}`);
-  const { data } = await db
-    .from("admin_sessions")
-    .select("id,user_id,expires_at,revoked_at,admin_users(id,username,display_name,role,active,telegram_chat_id)")
-    .eq("token_hash", tokenHash)
-    .maybeSingle();
+  const [{ data }, lifecycleMeta] = await Promise.all([
+    db
+      .from("admin_sessions")
+      .select("id,user_id,expires_at,revoked_at,admin_users(id,username,display_name,role,active,telegram_chat_id)")
+      .eq("token_hash", tokenHash)
+      .maybeSingle(),
+    getUserStatusMeta().catch(() => ({} as Record<string, any>)),
+  ]);
   const user: any = Array.isArray(data?.admin_users) ? data?.admin_users[0] : data?.admin_users;
-  if (!data || data.revoked_at || new Date(data.expires_at) <= now || !user?.active) return null;
-  const { seconds: userIdleSec, minutes: timeoutMinutes } = await getUserIdleSeconds(user.id);
+  if (!data || data.revoked_at || new Date(data.expires_at) <= now || !user) return null;
+
+  const isDeleted = Boolean(lifecycleMeta[String(user.id)]?.deleted);
+  if (user.active === false || isDeleted) {
+    await revokeAllUserAccess(String(user.id)).catch(() => {});
+    return { __suspended: true, reason: isDeleted ? "Account has been removed." : "Your account is suspended. Contact the superadmin." } as any;
+  }
+
+  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz] = await Promise.all([
+    getUserIdleSeconds(user.id),
+    getUserTimezone(user.id),
+  ]);
   const expires = new Date(now.getTime() + userIdleSec * 1000).toISOString();
-  await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id);
-  return { id: data.id, tokenHash, user, expires_at: expires, session_timeout_minutes: timeoutMinutes };
+  db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id).then(() => {});
+  return { id: data.id, tokenHash, user: { ...user, timezone: userTz }, expires_at: expires, session_timeout_minutes: timeoutMinutes };
 }
 
 async function audit(req: Request, user: any, eventType: string, success: boolean, device: any = {}, details = "") {
@@ -1480,13 +1701,12 @@ async function listUsers() {
     lifecycleMeta = {};
   }
 
-  let defaultTimeout = 15;
+  let timeoutCfg: { default_minutes: number; users: Record<string, number> } = { default_minutes: 15, users: {} };
   try {
-    const cfg = await getSessionTimeouts();
-    defaultTimeout = cfg.default_minutes;
-  } catch {
-    defaultTimeout = 15;
-  }
+    timeoutCfg = await getSessionTimeouts();
+  } catch {}
+  const defaultTimeout = timeoutCfg.default_minutes;
+  const [tzCfg, otpPrefs] = await Promise.all([getUserTimezones(), getUserOtpPrefs()]);
 
   const lastLoginByUser = new Map<string, { at: string; ip: string }>();
   for (const ev of loginEvents) {
@@ -1529,13 +1749,17 @@ async function listUsers() {
       status_label: isDeleted ? "Deleted" : !isActive ? "Suspended" : "Active",
       last_login_at: loginInfo?.at || null,
       last_login_ip: loginInfo?.ip || "Never",
-      session_timeout_minutes: u.session_timeout_minutes || defaultTimeout,
+      session_timeout_minutes: timeoutCfg.users?.[String(u.id)] || u.session_timeout_minutes || defaultTimeout,
+      timezone: tzCfg.users?.[String(u.id)] || tzCfg.default_timezone || "Asia/Kolkata",
+      whatsapp_phone: otpPrefs[String(u.id)]?.whatsapp_phone || "",
+      otp_channel: otpPrefs[String(u.id)]?.otp_channel || "telegram",
     };
   });
 
   if (autoSuspendIds.length > 0) {
     await db.from("admin_users").update({ active: false }).in("id", autoSuspendIds).catch(() => {});
     await db.from("admin_sessions").delete().in("user_id", autoSuspendIds).catch(() => {});
+    await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).in("user_id", autoSuspendIds).catch(() => {});
     await db
       .from("admin_security_events")
       .insert(
@@ -1552,6 +1776,7 @@ async function listUsers() {
   return {
     users: enriched,
     default_session_timeout_minutes: defaultTimeout,
+    default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
   };
 }
 
@@ -1572,8 +1797,24 @@ async function createUser(body: any, session: any, req: Request) {
     .select("id,username,display_name,role,telegram_chat_id,active,created_at")
     .single();
   if (error) throw error;
-  await audit(req, session.user, "user_created", true, body.device || {}, `${username} (${role})`);
-  return { ok: true, user: data };
+  const waPhone = String(body.whatsapp_phone || "").replace(/[^\d+]/g, "").trim();
+  const otpChannel = ["telegram", "whatsapp", "both"].includes(body.otp_channel)
+    ? body.otp_channel
+    : waPhone && !chatId
+    ? "whatsapp"
+    : "telegram";
+  const prefs = await getUserOtpPrefs();
+  prefs[String(data.id)] = { whatsapp_phone: waPhone, otp_channel: otpChannel };
+  await saveUserOtpPrefs(prefs);
+
+  if (body.timezone) {
+    const tzCfg = await getUserTimezones();
+    tzCfg.users[String(data.id)] = safeTimeZone(body.timezone, tzCfg.default_timezone);
+    await db.from("state").upsert({ key: "admin_user_timezones", value: JSON.stringify(tzCfg) });
+  }
+
+  await audit(req, session.user, "user_created", true, body.device || {}, `@${username} (${role} · OTP: ${otpChannel})`);
+  return { ok: true, user: { ...data, whatsapp_phone: waPhone, otp_channel: otpChannel } };
 }
 
 async function updateUser(body: any, session: any, _req?: Request) {
@@ -1601,8 +1842,29 @@ async function updateUser(body: any, session: any, _req?: Request) {
     await db.from("admin_users").update({ active: true }).eq("id", userId);
   }
 
+  if (body.whatsapp_phone !== undefined || body.otp_channel !== undefined) {
+    const prefs = await getUserOtpPrefs();
+    const cur = prefs[userId] || {};
+    prefs[userId] = {
+      whatsapp_phone:
+        body.whatsapp_phone !== undefined
+          ? String(body.whatsapp_phone || "").replace(/[^\d+]/g, "").trim()
+          : cur.whatsapp_phone || "",
+      otp_channel: ["telegram", "whatsapp", "both"].includes(body.otp_channel)
+        ? body.otp_channel
+        : cur.otp_channel || "telegram",
+    };
+    await saveUserOtpPrefs(prefs);
+  }
+
+  if (body.timezone) {
+    const tzCfg = await getUserTimezones();
+    tzCfg.users[userId] = safeTimeZone(body.timezone, tzCfg.default_timezone);
+    await db.from("state").upsert({ key: "admin_user_timezones", value: JSON.stringify(tzCfg) });
+  }
+
   if (updates.active === false) {
-    await db.from("admin_sessions").delete().eq("user_id", userId);
+    await revokeAllUserAccess(userId);
   }
 
   return { ok: true, message: "User updated." };
@@ -1613,7 +1875,7 @@ async function deleteUser(body: any, session: any, _req?: Request) {
   const userId = String(body.user_id || "").trim();
   if (!userId) throw new Error("Missing user_id.");
 
-  await db.from("admin_sessions").delete().eq("user_id", userId);
+  await revokeAllUserAccess(userId);
 
   if (body.permanent) {
     const { error } = await db.from("admin_users").delete().eq("id", userId).neq("role", "superadmin");
@@ -1712,19 +1974,50 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
     return json({ error: "Too many login requests. Try again later." }, 429);
   }
 
-  await listUsers().catch(() => {});
-
-  const user = await findOrBootstrapUser(username, password);
+  const [user, lifecycleMeta] = await Promise.all([
+    findOrBootstrapUser(username, password),
+    getUserStatusMeta().catch(() => ({} as Record<string, any>)),
+  ]);
   const passwordMatches = user
     ? secureEqual(await passwordHash(password, user.password_salt, user.password_iterations), user.password_hash)
     : false;
 
-  if (user && passwordMatches && user.active === false) {
-    await audit(req, user, "password_login", false, metadata, "Blocked login: account suspended");
-    return json({ error: "Your account is suspended due to inactivity or admin action. Contact the superadmin." }, 403);
+  const isSoftDeleted = Boolean(user && lifecycleMeta[String(user.id)]?.deleted);
+  if (user && passwordMatches && (user.active === false || isSoftDeleted)) {
+    await Promise.all([
+      revokeAllUserAccess(String(user.id)).catch(() => {}),
+      audit(req, user, "password_login", false, metadata, isSoftDeleted ? "Blocked login: account deleted" : "Blocked login: account suspended"),
+    ]);
+    return json({ error: "Your account is suspended or disabled. Contact the superadmin.", force_logout: true }, 403);
   }
 
-  const suppliedValid = Boolean(user?.active && passwordMatches);
+  if (user && passwordMatches && user.role !== "superadmin") {
+    const { data: lastEv } = await db
+      .from("admin_security_events")
+      .select("created_at")
+      .eq("username", user.username)
+      .in("event_type", ["login_completed", "session_takeover", "otp_verified"])
+      .eq("success", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const life = lifecycleMeta[String(user.id)] || {};
+    const refMs = Math.max(
+      lastEv?.created_at ? new Date(lastEv.created_at).getTime() : 0,
+      life.reactivated_at ? new Date(life.reactivated_at).getTime() : 0,
+      user.created_at ? new Date(user.created_at).getTime() : 0
+    );
+    if (refMs > 0 && Date.now() - refMs > INACTIVITY_SUSPEND_MS) {
+      await Promise.all([
+        db.from("admin_users").update({ active: false }).eq("id", user.id),
+        revokeAllUserAccess(String(user.id)),
+        audit(req, user, "auto_suspended_7d_inactive", false, metadata, "Auto-suspended (>7d inactive)"),
+      ]);
+      return json({ error: "Your account was automatically suspended after 7 days of inactivity. Contact the superadmin.", force_logout: true }, 403);
+    }
+  }
+
+  const suppliedValid = Boolean(user && user.active !== false && !isSoftDeleted && passwordMatches);
   if (!suppliedValid) {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     await Promise.all([
@@ -1735,32 +2028,51 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
         consumed_at: new Date().toISOString(),
         attempts: 5,
       }),
-      audit(req, user, "password_login", false, metadata, "Invalid username, password, or disabled account"),
+      audit(req, user, "password_login", false, metadata, "Invalid username or password"),
     ]);
     return json({ error: "Invalid login details." }, 401);
   }
 
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
   const otpHash = await hmac(code, env("OTP_HASH_SECRET"));
+  const nowIso = new Date().toISOString();
   const expiresAt = new Date(Date.now() + otpSeconds * 1000).toISOString();
-  const { data, error } = await db
-    .from("admin_login_otps")
-    .insert({ otp_hash: otpHash, requester_hash: requesterKey, expires_at: expiresAt, user_id: user.id })
-    .select("id")
-    .single();
-  if (error) throw error;
 
-  await Promise.all([
-    db.from("state").upsert({ key: `admin_security:otp:${data.id}`, value: JSON.stringify({ created_at: new Date().toISOString(), ip_masked: maskedIp, ...metadata }) }),
-    audit(req, user, "otp_requested", true, metadata, "OTP issued"),
+  const [insertRes, activeSessRes] = await Promise.all([
+    db
+      .from("admin_login_otps")
+      .insert({ otp_hash: otpHash, requester_hash: requesterKey, expires_at: expiresAt, user_id: user.id })
+      .select("id")
+      .single(),
+    db
+      .from("admin_sessions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .is("revoked_at", null)
+      .gt("expires_at", nowIso),
+  ]);
+  if (insertRes.error) throw insertRes.error;
+  const challengeId = insertRes.data.id;
+  const activeCount = activeSessRes.count || 0;
+  const activeNote = activeCount > 0 ? `${activeCount} active session open elsewhere (takeover prompt on verify)` : "";
+
+  const [delivery] = await Promise.all([
+    deliverFastOtp({
+      user,
+      code,
+      purpose: "Sign-In Verification OTP",
+      ip,
+      metadata,
+      activeSessionNote: activeNote,
+    }),
+    db.from("state").upsert({
+      key: `admin_security:otp:${challengeId}`,
+      value: JSON.stringify({ created_at: nowIso, ip_masked: maskedIp, ...metadata }),
+    }),
+    audit(req, user, "otp_requested", true, metadata, "Instant OTP dispatched"),
   ]);
 
-  const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
-  await telegram("sendMessage", {
-    chat_id: targetChat,
-    text: `Arshad Media Studio login OTP\n\nUser: ${user.display_name} (@${user.username})\nRole: ${user.role}\nCode: ${code}\nIP: ${ip}\nBrowser: ${metadata.browser}\nPlatform: ${metadata.platform}\nTime: ${new Date().toISOString()}\n\nValid for 15 minutes on this requesting device.`,
-  });
-  return json({ challenge_id: data.id, expires_in: otpSeconds });
+  return json({ challenge_id: challengeId, expires_in: otpSeconds, delivered_via: delivery.delivered_via });
 }
 
 async function verifyOtp(body: any, req: Request) {
@@ -1779,7 +2091,11 @@ async function verifyOtp(body: any, req: Request) {
     return json({ error: "This code must be used on the same device that requested it." }, 401);
   }
   const user: any = Array.isArray(data.admin_users) ? data.admin_users[0] : data.admin_users;
-  if (!user?.active) return json({ error: "This account is disabled." }, 401);
+  const lifeCheck = await getUserStatusMeta().catch(() => ({} as Record<string, any>));
+  if (!user || user.active === false || lifeCheck[String(user.id)]?.deleted) {
+    if (user?.id) await revokeAllUserAccess(String(user.id)).catch(() => {});
+    return json({ error: "This account is suspended or disabled.", force_logout: true }, 403);
+  }
 
   if (!secureEqual(actual, data.otp_hash)) {
     await db.from("admin_login_otps").update({ attempts: data.attempts + 1 }).eq("id", id);
@@ -1846,13 +2162,16 @@ async function verifyOtp(body: any, req: Request) {
       browser: String(body.device?.browser || "").slice(0, 120),
     }),
   });
-  await audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {});
+  const [userTz] = await Promise.all([
+    getUserTimezone(user.id),
+    audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {}, takeover ? "Took over previous session" : "Authenticated via OTP"),
+  ]);
   return json({
     session_token: token,
     expires_in: userIdleSec,
     session_timeout_minutes: timeoutMinutes,
     expires_at: expires,
-    user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
+    user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role, timezone: userTz },
   });
 }
 
@@ -1882,12 +2201,15 @@ async function requestPasswordOtp(body: any, session: any, _req?: Request) {
     .single();
   if (error) throw error;
 
-  const targetChat = user.telegram_chat_id || env("TELEGRAM_CHAT_ID");
-  await telegram("sendMessage", {
-    chat_id: targetChat,
-    text: `🔐 Password Change Verification OTP\n\nAccount: ${user.display_name} (@${user.username})\nOTP Code: ${code}\nValid for 15 minutes.`,
+  const reqIp = _req?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const delivery = await deliverFastOtp({
+    user,
+    code,
+    purpose: "Password Change Verification OTP",
+    ip: reqIp,
+    metadata: body.device || {},
   });
-  return { challenge_id: otpRow.id, expires_in: otpSeconds };
+  return { challenge_id: otpRow.id, expires_in: otpSeconds, delivered_via: delivery.delivered_via };
 }
 
 function formatCoverageCity(s: any) {
@@ -1981,12 +2303,13 @@ async function analytics(body: any) {
 
   const spanHours = (untilMs - sinceMs) / 3600_000;
   const fineGrain = spanHours <= 48;
+  const activeTz = safeTimeZone(body.timezone, "Asia/Kolkata");
 
   const fmtSlot = (iso: string) => {
     const d = new Date(iso);
     const parts = Object.fromEntries(
       new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Kolkata",
+        timeZone: activeTz,
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -2068,10 +2391,72 @@ async function analytics(body: any) {
     }
   }
 
+  const [{ data: catalogUsage }, savedSettings, { data: failoverRows }] = await Promise.all([
+    db.from("usage_events").select("provider,metric").order("created_at", { ascending: false }).limit(600),
+    getSettings().catch(() => ({} as any)),
+    db
+      .from("usage_events")
+      .select("provider,metric,amount,created_at,details")
+      .or("provider.eq.llm_failover,metric.eq.failover,metric.eq.fallbacks")
+      .gte("created_at", sinceIso)
+      .lte("created_at", untilIso)
+      .order("created_at", { ascending: false })
+      .limit(50),
+  ]);
+
+  const customProvIds = Array.isArray(savedSettings?.custom_ai_providers)
+    ? savedSettings.custom_ai_providers.map((c: any) => String(c?.id || "")).filter(Boolean)
+    : [];
+  const baseProviders = [
+    "groq",
+    "gemini",
+    "openrouter",
+    "openai",
+    "anthropic",
+    "llm_failover",
+    "tavily",
+    "hf_flux",
+    "flux_free",
+    "elevenlabs",
+    "system_tts",
+    "youtube",
+    "instagram",
+    ...customProvIds,
+  ];
+  const baseMetrics = [
+    "input_tokens",
+    "output_tokens",
+    "failover",
+    "fallbacks",
+    "searches",
+    "generated_images",
+    "characters",
+    "uploads",
+    "duplicates_prevented",
+  ];
+
+  const allProviders = [
+    ...new Set([
+      ...baseProviders,
+      ...usage.map((r: any) => String(r.provider || "")),
+      ...(catalogUsage || []).map((r: any) => String(r.provider || "")),
+    ].filter(Boolean)),
+  ].sort();
+
+  const allMetrics = [
+    ...new Set([
+      ...baseMetrics,
+      ...usage.map((r: any) => String(r.metric || "")),
+      ...(catalogUsage || []).map((r: any) => String(r.metric || "")),
+    ].filter(Boolean)),
+  ].sort();
+
   return {
     granularity: spanHours <= 6 ? "second" : fineGrain ? "minute" : "day",
+    timezone: activeTz,
     usage_daily: usageDaily,
     events_log: usage.slice(-200).reverse(),
+    failovers: failoverRows || [],
     job_daily: jobDaily,
     failure_daily: failureDaily,
     summary: [...summaries]
@@ -2083,8 +2468,8 @@ async function analytics(body: any) {
     failures: [...reasons].map(([reason, total]) => ({ reason, total })).sort((a, b) => b.total - a.total),
     recent_failures: jobs.filter((j: any) => ["failed", "upload_failed", "expired"].includes(j.status)).slice(-10).reverse(),
     status_totals: [...statusTotals].map(([status, total]) => ({ status, total })),
-    providers: [...new Set(usage.map((r: any) => r.provider))].sort(),
-    metrics: [...new Set(usage.map((r: any) => r.metric))].sort(),
+    providers: allProviders,
+    metrics: allMetrics,
   };
 }
 
@@ -2124,7 +2509,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   const overrideGeo = storyBackground.length > 0 || aiFilmMode;
 
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
-  const subtitles = ["English", "Hindi"].includes(inputs.subtitle_language) ? inputs.subtitle_language : "Hindi";
+  const subtitles = normalizeSubtitles(inputs.subtitle_language, "Hindi");
   const privacy = ["private", "unlisted", "public"].includes(inputs.privacy) ? inputs.privacy : "private";
   let voiceId = String(inputs.voice_id || "").slice(0, 120);
   if (/^\d+$/.test(voiceId)) {
@@ -2200,6 +2585,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     country,
     city: cityString,
     llm_provider: llmProvider,
+    llm_model: String(inputs.llm_model || "").trim(),
     tts_provider: ["local", "auto", "elevenlabs"].includes(inputs.tts_provider) ? inputs.tts_provider : "local",
     ai_savings_percent: String(aiSavings),
     ai_film_mode: String(aiFilmMode),
@@ -2475,7 +2861,7 @@ async function saveSchedule(body: any, session: any) {
   const nextTopicMode = body.topic_mode === "manual" || aiFilmMode ? "manual" : "auto";
   const nextManualTopic = nextTopicMode === "manual" ? String(body.manual_topic || "").trim().slice(0, 160) : "";
   const nextAudioLanguage = ["English", "Hindi"].includes(body.audio_language) ? body.audio_language : existingSettings.audio_language || "English";
-  const nextSubtitleLanguage = ["English", "Hindi"].includes(body.subtitle_language) ? body.subtitle_language : existingSettings.subtitle_language || "Hindi";
+  const nextSubtitleLanguage = normalizeSubtitles(body.subtitle_language ?? existingSettings.subtitle_language, "Hindi");
   const nextVoiceId = String(body.voice_id ?? existingSettings.voice_id ?? "");
   const nextDuration = normalizeDuration(body.duration ?? existingSettings.duration, 45);
   const nextPrivacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : existingSettings.privacy || "private";
@@ -2581,6 +2967,13 @@ async function saveSchedule(body: any, session: any) {
 }
 
 async function handleCronTick() {
+  const ret = await getAuditRetention().catch(() => ({ retention_days: 3, auto_purge: true, last_purged_at: "" }));
+  if (ret.auto_purge) {
+    const lastP = ret.last_purged_at ? new Date(ret.last_purged_at).getTime() : 0;
+    if (!lastP || Date.now() - lastP > 12 * 3600_000) {
+      await purgeSecurityAuditLogs(ret.retention_days, false).catch(() => {});
+    }
+  }
   const s = await getSettings();
   const sched = s.schedule;
   if (!sched?.enabled) return { ok: true, triggered: false, reason: "Schedule disabled" };
@@ -2925,6 +3318,13 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
 }
 
 async function securityAudit(body: any = {}) {
+  const retention = await getAuditRetention();
+  if (retention.auto_purge) {
+    const lastMs = retention.last_purged_at ? new Date(retention.last_purged_at).getTime() : 0;
+    if (!lastMs || Date.now() - lastMs > 6 * 3600_000) {
+      await purgeSecurityAuditLogs(retention.retention_days, false).catch(() => {});
+    }
+  }
   const nowMs = Date.now();
   const range = String(body.range || "all");
   let sinceMs: number | null = null;
@@ -2972,6 +3372,17 @@ async function securityAudit(body: any = {}) {
   const [secRes, jobsRes, usageRes, schedHistory] = await Promise.all([secQ, jobsQ, usageQ, getScheduleHistory()]);
   if (secRes.error) throw secRes.error;
 
+  const mapSecStatus = (ev: any): string => {
+    if (!ev.success) return /suspend/i.test(ev.event_type || "") ? "Auto-Suspended" : "Blocked / Failed";
+    const t = String(ev.event_type || "");
+    if (t === "otp_requested") return "OTP Sent";
+    if (t === "login_completed" || t === "otp_verified") return "Verified Login";
+    if (t === "session_takeover") return "Session Takeover";
+    if (t === "user_created") return "User Created";
+    if (t === "secret_deleted" || t.includes("secret")) return "Vault Updated";
+    return "Verified";
+  };
+
   const securityItems = (secRes.data || []).map((ev: any) => ({
     id: `sec-${ev.id}`,
     category: "security",
@@ -2979,10 +3390,10 @@ async function securityAudit(body: any = {}) {
     username: ev.username || "system",
     event_type: ev.event_type || "security_event",
     success: Boolean(ev.success),
-    status_label: ev.success ? "Active / OK" : "Blocked",
+    status_label: mapSecStatus(ev),
     ip_display: ev.ip_address || ev.ip_masked || "—",
     device_summary: [ev.device_metadata?.platform, ev.device_metadata?.browser].filter(Boolean).join(" · ") || "—",
-    details: ev.details || "—",
+    details: ev.details || "Authenticated event",
   }));
 
   const jobItems = (jobsRes.data || []).map((j: any) => ({
@@ -2998,18 +3409,21 @@ async function securityAudit(body: any = {}) {
     details: `${j.title || j.id}${j.error ? ` — ${String(j.error).slice(0, 120)}` : ""}`,
   }));
 
-  const usageItems = (usageRes.data || []).map((u: any, idx: number) => ({
-    id: `use-${u.id ?? idx}`,
-    category: "studio_usage",
-    created_at: u.created_at,
-    username: u.provider || "provider",
-    event_type: u.metric || "usage",
-    success: true,
-    status_label: "Logged",
-    ip_display: `${Number(u.amount || 0).toLocaleString()}`,
-    device_summary: u.provider || "API",
-    details: u.details || `${u.provider} ${u.metric}`,
-  }));
+  const usageItems = (usageRes.data || []).map((u: any, idx: number) => {
+    const isFailover = u.provider === "llm_failover" || u.metric === "failover" || u.metric === "fallbacks";
+    return {
+      id: `use-${u.id ?? idx}`,
+      category: isFailover ? "failover" : "studio_usage",
+      created_at: u.created_at,
+      username: u.provider || "provider",
+      event_type: isFailover ? "provider_failover" : u.metric || "usage",
+      success: true,
+      status_label: isFailover ? "Failover" : "API OK",
+      ip_display: isFailover ? "Auto-Switched" : `${Number(u.amount || 0).toLocaleString()}`,
+      device_summary: u.provider || "API",
+      details: u.details || `${u.provider} ${u.metric}`,
+    };
+  });
 
   const schedItems = (schedHistory || [])
     .filter((s: any) => {
@@ -3036,7 +3450,7 @@ async function securityAudit(body: any = {}) {
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     .slice(0, 250);
 
-  return { events: combined };
+  return { events: combined, retention };
 }
 
 function cloudinaryConfig() {
@@ -3225,16 +3639,21 @@ Deno.serve(async (req) => {
     if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
     if (action === "verify_otp") return verifyOtp(body, req);
 
-    const session = await authenticate(req, body.device || {});
-    if (!session) return json({ error: "Session expired or signed in elsewhere. Login again." }, 401);
+    const session: any = await authenticate(req, body.device || {});
+    if (!session) return json({ error: "Session expired or signed in elsewhere. Login again.", force_logout: true }, 401);
+    if (session.__suspended) return json({ error: session.reason || "Account suspended.", force_logout: true }, 403);
 
     if (action === "logout") {
       await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", session.id);
       return json({ ok: true });
     }
     if (action === "me") {
+      const [tzCfg, auditRet] = await Promise.all([getUserTimezones(), getAuditRetention()]);
       return json({
         user: session.user,
+        timezone: session.user?.timezone || tzCfg.default_timezone || "Asia/Kolkata",
+        default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
+        audit_retention: auditRet,
         session_timeout_minutes: session.session_timeout_minutes || 15,
         expires_at: session.expires_at,
       });
@@ -3286,6 +3705,68 @@ Deno.serve(async (req) => {
     if (action === "save_provider_keys") return json(await saveProviderKeys(body, session, req));
     if (action === "delete_secret") {
       return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
+    }
+    if (action === "set_user_timezone") {
+      const tz = safeTimeZone(body.timezone, "Asia/Kolkata");
+      const scope = String(body.scope || "self");
+      const cfg = await getUserTimezones();
+      if (scope === "self") {
+        cfg.users[String(session.user.id)] = tz;
+      } else {
+        requireSuperadmin(session);
+        if (scope === "all") {
+          cfg.default_timezone = tz;
+          cfg.users = {};
+        } else if (scope === "role") {
+          const targetRole = String(body.role || "operator");
+          const { data: roleUsers = [] } = await db.from("admin_users").select("id").eq("role", targetRole);
+          for (const u of roleUsers) cfg.users[String(u.id)] = tz;
+        } else if (body.user_id) {
+          cfg.users[String(body.user_id)] = tz;
+        }
+      }
+      await db.from("state").upsert({ key: "admin_user_timezones", value: JSON.stringify(cfg) });
+      await audit(req, session.user, "timezone_updated", true, body.device || {}, `Timezone -> ${tz} (${scope})`);
+      return json({ ok: true, timezone: tz, default_timezone: cfg.default_timezone, message: `Timezone updated to ${tz} (${scope}).` });
+    }
+    if (action === "set_audit_retention") {
+      requireSuperadmin(session);
+      const days = Math.max(1, Math.min(365, Math.round(Number(body.retention_days || 3))));
+      const autoPurge = body.auto_purge !== false;
+      await db.from("state").upsert({
+        key: "admin_audit_retention",
+        value: JSON.stringify({ retention_days: days, auto_purge: autoPurge, last_purged_at: new Date().toISOString() }),
+      });
+      const purged = autoPurge ? await purgeSecurityAuditLogs(days, false) : { deleted: 0 };
+      return json({
+        ok: true,
+        retention: { retention_days: days, auto_purge: autoPurge },
+        deleted: purged.deleted,
+        message: autoPurge
+          ? `Auto-delete set to every ${days} day(s) (${purged.deleted} older log(s) cleaned).`
+          : `Audit auto-delete paused (retention window kept at ${days} days).`,
+      });
+    }
+    if (action === "purge_security_audit") {
+      requireSuperadmin(session);
+      const clearAll = Boolean(body.clear_all);
+      const days = Math.max(1, Math.min(365, Math.round(Number(body.days || 3))));
+      const res = await purgeSecurityAuditLogs(days, clearAll);
+      await audit(
+        req,
+        session.user,
+        "audit_purged",
+        true,
+        body.device || {},
+        clearAll ? `Cleared all audit logs (${res.deleted})` : `Purged logs older than ${days}d (${res.deleted})`
+      );
+      return json({
+        ok: true,
+        deleted: res.deleted,
+        message: clearAll
+          ? `Cleared ${res.deleted} security audit log(s).`
+          : `Deleted ${res.deleted} security audit log(s) older than ${days} day(s).`,
+      });
     }
     if (action === "security_audit") {
       requireSuperadmin(session);
@@ -3585,8 +4066,10 @@ Deno.serve(async (req) => {
           { id: "en-in-m", name: "English India · Prabhat (Warm)", language: "English", provider: "Free Natural voice" },
           { id: "en-gb", name: "English UK · Ryan", language: "English", provider: "Free Natural voice" },
           { id: "en-us", name: "English US · Andrew", language: "English", provider: "Free Natural voice" },
-          { id: "hi", name: "Hindi India · Swara (Expressive)", language: "Hindi", provider: "Free Natural voice" },
-          { id: "hi-in", name: "Hindi India · Madhur (Warm)", language: "Hindi", provider: "Free Natural voice" },
+          { id: "hi", name: "Hindi India · Swara (Expressive)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-in", name: "Hindi India · Madhur (Warm)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-aarti", name: "Hindi India · Aarti (Conversational)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-arjun", name: "Hindi India · Arjun (Clear Narrator)", language: "Hindi", provider: "Free Indian Neural" },
           ...data.map((v: any) => ({ ...v, provider: "ElevenLabs" })),
         ],
       });
@@ -3642,6 +4125,7 @@ Deno.serve(async (req) => {
         cities,
         city: cities.join(", "),
         country: String(body.settings?.country || "IN").slice(0, 2).toUpperCase(),
+        subtitle_language: normalizeSubtitles(body.settings?.subtitle_language ?? existing?.subtitle_language, "Hindi"),
         duration: normalizeDuration(body.settings?.duration, 45),
         ai_savings_percent: cleanSavings,
         privacy: ["private", "unlisted", "public"].includes(body.settings?.privacy) ? body.settings.privacy : "private",
@@ -3721,6 +4205,8 @@ Deno.serve(async (req) => {
         INSTAGRAM_GRAPH_VERSION: { title: "Meta Graph API Version (Optional, default v22.0)", category: "essential_api" },
         TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
         TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
+        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Token (Free Meta Dev OTP · Optional)", category: "essential_api" },
+        WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID (Free Meta Dev OTP · Optional)", category: "essential_api" },
         SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Access Token (sbp_... for Edge Secrets Sync)", category: "supabase" },
         SUPABASE_URL: { title: "Supabase Project URL", category: "supabase" },
         SUPABASE_SERVICE_ROLE_KEY: { title: "Supabase Service Role Key", category: "supabase" },
@@ -3759,6 +4245,8 @@ Deno.serve(async (req) => {
         "INSTAGRAM_GRAPH_VERSION",
         "SUPABASE_ACCESS_TOKEN",
         "TAVILY_API_KEY",
+        "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_PHONE_NUMBER_ID",
       ]);
 
       const allSecretKeys = new Set<string>([
