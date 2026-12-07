@@ -512,7 +512,9 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
+  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
+    ? 45000
+    : ["request_otp", "request_password_otp", "verify_otp", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
