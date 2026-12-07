@@ -491,15 +491,30 @@ async function syncInstagramAccount() {
     }
   }
 
+  // Prune stale pure-sync ig-* records that were deleted directly on Instagram
+  let pruned = 0;
+  if (items.length < 50) {
+    const liveIds = new Set<string>(items.map((it: any) => String(it.id || "")).filter(Boolean));
+    for (const row of existingJobs || []) {
+      const rid = String(row.id || "");
+      const mid = String(row.instagram_media_id || "");
+      if (rid.startsWith("ig-") && mid && !liveIds.has(mid)) {
+        await db.from("jobs").delete().eq("id", rid);
+        pruned++;
+      }
+    }
+  }
+
   return {
     ok: true,
     imported,
     updated,
+    pruned,
     username: profile.username || "",
     message:
       imported > 0
-        ? `Synced ${imported} new Instagram post(s) from @${profile.username} (refreshed ${updated} existing).`
-        : `Refreshed ${updated} Instagram post(s) from @${profile.username}.`,
+        ? `Synced ${imported} new Instagram post(s) from @${profile.username} (refreshed ${updated}${pruned ? `, removed ${pruned} deleted` : ""}).`
+        : `Refreshed ${updated} Instagram post(s) from @${profile.username}${pruned ? ` (removed ${pruned} deleted)` : ""}.`,
   };
 }
 
@@ -520,22 +535,33 @@ async function updateInstagramMedia(body: any) {
       ? Boolean(body.instagram_comment_enabled)
       : Boolean(job.instagram_comment_enabled ?? true);
 
+  const prevCommentEnabled = Boolean(job.instagram_comment_enabled ?? true);
+  const commentToggled =
+    body.instagram_comment_enabled !== undefined && commentEnabled !== prevCommentEnabled;
+
   let apiCommentUpdated = false;
-  if (job.instagram_media_id && body.instagram_comment_enabled !== undefined) {
-    const { accessToken, graphBase } = await getInstagramCreds();
-    await igFetch(
-      `${graphBase}/${job.instagram_media_id}?comment_enabled=${commentEnabled ? "true" : "false"}&access_token=${encodeURIComponent(
-        accessToken
-      )}`,
-      { method: "POST" }
-    );
-    apiCommentUpdated = true;
+  let apiCommentWarning = "";
+  if (job.instagram_media_id && commentToggled) {
+    try {
+      const { accessToken, graphBase } = await getInstagramCreds();
+      await igFetch(
+        `${graphBase}/${job.instagram_media_id}?comment_enabled=${commentEnabled ? "true" : "false"}&access_token=${encodeURIComponent(
+          accessToken
+        )}`,
+        { method: "POST" }
+      );
+      apiCommentUpdated = true;
+    } catch (err) {
+      apiCommentWarning =
+        `Saved local notes, but Meta blocked live comment toggle (${safeError(err)}). ` +
+        "Required Meta permissions: instagram_basic, instagram_manage_comments, pages_read_engagement (and ads_read if Page is in Business Portfolio). You can also toggle comments directly in the Instagram app.";
+    }
   }
 
   const updates: Record<string, any> = {
     instagram_caption: caption,
     instagram_share_to_feed: shareToFeed,
-    instagram_comment_enabled: commentEnabled,
+    instagram_comment_enabled: apiCommentWarning ? prevCommentEnabled : commentEnabled,
   };
   if (body.publish_to_instagram !== undefined && !job.instagram_media_id) {
     updates.publish_to_instagram = Boolean(body.publish_to_instagram);
@@ -548,10 +574,13 @@ async function updateInstagramMedia(body: any) {
   return {
     ok: true,
     api_comment_updated: apiCommentUpdated,
-    message: job.instagram_media_id
+    warning: apiCommentWarning || undefined,
+    message: apiCommentWarning
+      ? apiCommentWarning
+      : job.instagram_media_id
       ? apiCommentUpdated
         ? "Updated Instagram comment settings live via Meta API and saved local caption notes."
-        : "Saved local Instagram notes (Meta API does not allow remote caption edits—open the Reel on Instagram to change text)."
+        : "Saved local Instagram caption notes (Meta API does not allow remote caption edits—open the Reel on Instagram to edit live text)."
       : "Updated Instagram caption & Reel settings for upcoming publish.",
   };
 }
@@ -559,24 +588,35 @@ async function updateInstagramMedia(body: any) {
 async function deleteInstagramMedia(body: any) {
   const jobId = String(body.job_id || "").trim();
   const removeFromStudio = Boolean(body.remove_from_studio);
+  const clearFromIgTab = Boolean(body.clear_from_ig_tab);
   if (!jobId) throw new Error("Missing job_id.");
 
   const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video record not found.");
 
   let igDeleted = false;
+  let alreadyMissingOnIg = false;
   if (job.instagram_media_id) {
     const { accessToken, graphBase } = await getInstagramCreds();
     const res = await fetch(
       `${graphBase}/${job.instagram_media_id}?access_token=${encodeURIComponent(accessToken)}`,
       { method: "DELETE" }
     );
-    if (!res.ok && res.status !== 404) {
+    if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
-      const msg = errBody?.error?.error_user_msg || errBody?.error?.message || `HTTP ${res.status}`;
-      throw new Error(
-        `Instagram API delete failed (${msg}). Ensure your Meta token includes instagram_manage_contents on a Facebook-linked Business account.`
-      );
+      const code = errBody?.error?.code;
+      const subcode = errBody?.error?.error_subcode;
+      const msg = String(errBody?.error?.error_user_msg || errBody?.error?.message || `HTTP ${res.status}`);
+      const isAlreadyGone =
+        res.status === 404 ||
+        (res.status === 400 && (code === 100 || subcode === 33 || /does not exist/i.test(msg)));
+      if (isAlreadyGone) {
+        alreadyMissingOnIg = true;
+      } else {
+        throw new Error(
+          `Instagram API delete failed (${msg}). Ensure your Meta token includes instagram_manage_contents on a Facebook-linked Business account.`
+        );
+      }
     }
     igDeleted = true;
   }
@@ -587,9 +627,30 @@ async function deleteInstagramMedia(body: any) {
     return {
       ok: true,
       instagram_deleted: igDeleted,
-      message: igDeleted
+      message: alreadyMissingOnIg
+        ? `Removed "${job.title}" from Dashboard History (already deleted on Instagram).`
+        : igDeleted
         ? `Deleted "${job.title}" from Instagram and Dashboard History.`
         : `Removed "${job.title}" from Dashboard History.`,
+    };
+  }
+
+  if (clearFromIgTab || !job.instagram_media_id) {
+    await db
+      .from("jobs")
+      .update({
+        publish_to_instagram: false,
+        instagram_media_id: null,
+        instagram_url: null,
+        instagram_status: null,
+        instagram_error: null,
+      })
+      .eq("id", jobId);
+
+    return {
+      ok: true,
+      instagram_deleted: igDeleted,
+      message: `Removed "${job.title}" from the Instagram tab (Studio & YouTube record kept).`,
     };
   }
 
@@ -606,9 +667,9 @@ async function deleteInstagramMedia(body: any) {
   return {
     ok: true,
     instagram_deleted: igDeleted,
-    message: igDeleted
-      ? `Deleted "${job.title}" from Instagram (kept Studio/YouTube record).`
-      : `Cleared Instagram status for "${job.title}".`,
+    message: alreadyMissingOnIg
+      ? `Marked "${job.title}" as deleted (already removed on Instagram). Click Remove to clear it from this list.`
+      : `Deleted "${job.title}" from Instagram (Studio/YouTube record kept). Click Remove to clear it from this list.`,
   };
 }
 
