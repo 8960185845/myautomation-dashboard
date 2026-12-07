@@ -1999,22 +1999,24 @@ function Generate({ data, voices, session, onDone, notify }) {
           <span className="section-label" style={{ display: "block", marginBottom: "8px" }}>
             PUBLISH DESTINATIONS (AFTER APPROVAL)
           </span>
-          <label className="check" style={{ marginBottom: "6px" }}>
-            <input
-              type="checkbox"
-              checked={Boolean(form.publish_to_youtube)}
-              onChange={(e) => set("publish_to_youtube", e.target.checked)}
-            />
-            <span>▶ YouTube Shorts</span>
-          </label>
-          <label className="check" style={{ marginBottom: form.publish_to_instagram ? "8px" : "0" }}>
-            <input
-              type="checkbox"
-              checked={Boolean(form.publish_to_instagram)}
-              onChange={(e) => set("publish_to_instagram", e.target.checked)}
-            />
-            <span>📸 Instagram Professional Account (Reels)</span>
-          </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_youtube)}
+                onChange={(e) => set("publish_to_youtube", e.target.checked)}
+              />
+              <span>▶ YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => set("publish_to_instagram", e.target.checked)}
+              />
+              <span>📸 Instagram Professional Account (Reels)</span>
+            </label>
+          </div>
           {form.publish_to_instagram && (
             <div style={{ marginTop: "8px", display: "grid", gap: "8px" }}>
               <label className="check" style={{ fontSize: "0.84rem" }}>
@@ -2048,14 +2050,16 @@ function Generate({ data, voices, session, onDone, notify }) {
 }
 
 function ManualUpload({ session, onDone, notify }) {
-  const [mode, setMode] = useState("youtube");
+  const [flow, setFlow] = useState("approval"); // "approval" (Cloudinary + Telegram approval) | "direct" (Publish immediately)
   const [form, setForm] = useState({
     title: "",
     description: "",
     privacy: "private",
     file: null,
+    publish_to_youtube: true,
     publish_to_instagram: false,
     instagram_share_to_feed: true,
+    instagram_caption: "",
   });
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -2075,16 +2079,46 @@ function ManualUpload({ session, onDone, notify }) {
     }));
   };
 
+  const uploadToCloudinary = async (file) => {
+    const signed = await callApi("manual_upload_signature", {}, session);
+    const body = new FormData();
+    body.append("file", file);
+    for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
+      body.append(key, String(signed[key]));
+    }
+    return await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
+      xhr.upload.onprogress = (event) =>
+        event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+      xhr.onload = () => {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || "{}");
+        } catch {}
+        if (xhr.status < 300) resolve(parsed);
+        else reject(new Error(parsed?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading to Cloudinary."));
+      xhr.send(body);
+    });
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (!form.file) {
       notify("Choose an MP4 video file first.", "error");
       return;
     }
+    if (!form.publish_to_youtube && !form.publish_to_instagram) {
+      notify("Select at least YouTube Shorts or Instagram Reels.", "error");
+      return;
+    }
     setBusy(true);
     setProgress(0);
     try {
-      if (mode === "youtube") {
+      // Fast direct browser upload when ONLY YouTube is selected in Direct mode
+      if (flow === "direct" && form.publish_to_youtube && !form.publish_to_instagram) {
         const init = await callApi(
           "manual_youtube_upload_init",
           {
@@ -2124,29 +2158,9 @@ function ManualUpload({ session, onDone, notify }) {
         );
         notify("Uploaded directly to YouTube and sent confirmation to Telegram!");
       } else {
-        const signed = await callApi("manual_upload_signature", {}, session);
-        const body = new FormData();
-        body.append("file", form.file);
-        for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
-          body.append(key, String(signed[key]));
-        }
-        const upload = await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
-          xhr.upload.onprogress = (event) =>
-            event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
-          xhr.onload = () => {
-            let parsed = {};
-            try {
-              parsed = JSON.parse(xhr.responseText || "{}");
-            } catch {}
-            if (xhr.status < 300) resolve(parsed);
-            else reject(new Error(parsed?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
-          };
-          xhr.onerror = () => reject(new Error("Network error while uploading to Cloudinary."));
-          xhr.send(body);
-        });
-        await callApi(
+        // Cloudinary upload (required for Telegram approval and/or Instagram Reels public HTTPS URL)
+        const upload = await uploadToCloudinary(form.file);
+        const res = await callApi(
           "manual_upload_complete",
           {
             title: form.title,
@@ -2154,15 +2168,32 @@ function ManualUpload({ session, onDone, notify }) {
             privacy: form.privacy,
             video_url: upload.secure_url,
             public_id: upload.public_id,
+            publish_to_youtube: Boolean(form.publish_to_youtube),
             publish_to_instagram: Boolean(form.publish_to_instagram),
             instagram_share_to_feed: Boolean(form.instagram_share_to_feed),
+            instagram_caption: form.instagram_caption,
+            skip_approval: flow === "direct",
           },
           session
         );
-        notify("Video uploaded to Cloudinary and sent to Telegram for approval.");
+        notify(
+          res.message ||
+            (flow === "direct"
+              ? "Video uploaded and direct publish started!"
+              : "Video uploaded to Cloudinary and sent to Telegram for approval.")
+        );
       }
 
-      setForm({ title: "", description: "", privacy: "private", file: null, publish_to_instagram: false, instagram_share_to_feed: true });
+      setForm({
+        title: "",
+        description: "",
+        privacy: "private",
+        file: null,
+        publish_to_youtube: true,
+        publish_to_instagram: false,
+        instagram_share_to_feed: true,
+        instagram_caption: "",
+      });
       setProgress(0);
       onDone?.();
     } catch (error) {
@@ -2173,6 +2204,12 @@ function ManualUpload({ session, onDone, notify }) {
   };
 
   const fileSizeMb = form.file ? (form.file.size / (1024 * 1024)).toFixed(1) : "";
+  const destLabel =
+    form.publish_to_youtube && form.publish_to_instagram
+      ? "YouTube + Instagram Reels"
+      : form.publish_to_instagram
+      ? "Instagram Reels"
+      : "YouTube";
 
   return (
     <section className="panel form-panel" style={{ maxWidth: "820px" }}>
@@ -2180,21 +2217,76 @@ function ManualUpload({ session, onDone, notify }) {
       <h2>Upload a finished video</h2>
 
       <div className="segmented" style={{ marginTop: "10px", marginBottom: "10px" }}>
-        <button type="button" className={mode === "youtube" ? "active" : ""} onClick={() => setMode("youtube")}>
-          ▶ Direct to YouTube + Telegram notice
-        </button>
-        <button type="button" className={mode === "cloudinary" ? "active" : ""} onClick={() => setMode("cloudinary")}>
+        <button type="button" className={flow === "approval" ? "active" : ""} onClick={() => setFlow("approval")}>
           ☁️ Via Cloudinary + Telegram approval
+        </button>
+        <button type="button" className={flow === "direct" ? "active" : ""} onClick={() => setFlow("direct")}>
+          ⚡ Direct Publish (Skip Telegram approval)
         </button>
       </div>
 
       <p className="muted">
-        {mode === "youtube"
-          ? "Uploads your MP4 straight to YouTube (no Cloudinary size limit), logs it in History, and sends the link to Telegram."
-          : "Uploads to Cloudinary first, then sends a Telegram preview with Approve / Reject buttons before YouTube."}
+        {flow === "approval"
+          ? "Uploads your MP4 to Cloudinary and sends Approve / Reject buttons to Telegram before publishing to your selected platform(s)."
+          : form.publish_to_instagram
+          ? "Uploads via Cloudinary (required by Meta Reels API) and immediately publishes to your selected platform(s) without waiting for Telegram approval."
+          : "Streams your MP4 straight to YouTube, logs it in History, and sends the live link to Telegram."}
       </p>
 
       <form onSubmit={submit} style={{ display: "grid", gap: "14px", marginTop: "14px" }}>
+        <div
+          style={{
+            padding: "12px 14px",
+            borderRadius: "12px",
+            border: "1px solid rgba(148,163,184,0.35)",
+            background: "rgba(148,163,184,0.05)",
+          }}
+        >
+          <span className="section-label" style={{ display: "block", marginBottom: "6px" }}>
+            PUBLISH DESTINATIONS
+          </span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "18px", alignItems: "center" }}>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_youtube)}
+                onChange={(e) => setForm({ ...form, publish_to_youtube: e.target.checked })}
+              />
+              <span>▶ YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => setForm({ ...form, publish_to_instagram: e.target.checked })}
+              />
+              <span>📸 Instagram Professional Account (Reels)</span>
+            </label>
+          </div>
+          {form.publish_to_instagram && (
+            <div style={{ marginTop: "8px", display: "grid", gap: "8px" }}>
+              <label className="check" style={{ minHeight: "30px", fontSize: "0.85rem" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.instagram_share_to_feed)}
+                  onChange={(e) => setForm({ ...form, instagram_share_to_feed: e.target.checked })}
+                />
+                <span>Share Reel to main profile grid</span>
+              </label>
+              <label style={{ margin: 0, fontSize: "0.85rem" }}>
+                Instagram caption override <span className="optional">(optional — defaults to title + description)</span>
+                <textarea
+                  rows={2}
+                  maxLength={2200}
+                  value={form.instagram_caption}
+                  onChange={(e) => setForm({ ...form, instagram_caption: e.target.value })}
+                  placeholder="Optional Reels caption & hashtags…"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
         <div
           className={`upload-dropzone ${dragging ? "dragging" : ""}`}
           style={{
@@ -2235,7 +2327,7 @@ function ManualUpload({ session, onDone, notify }) {
           ) : (
             <>
               <strong style={{ fontSize: "0.96rem" }}>Drag & drop your MP4 video here</strong>
-              <small className="muted">Vertical 9:16 MP4 recommended for YouTube Shorts</small>
+              <small className="muted">Vertical 9:16 MP4 recommended for YouTube Shorts & Instagram Reels</small>
               <button type="button" className="secondary compact-btn" onClick={() => fileInputRef.current?.click()}>
                 Browse MP4 file
               </button>
@@ -2254,8 +2346,12 @@ function ManualUpload({ session, onDone, notify }) {
             />
           </label>
           <label style={{ marginTop: 0 }}>
-            {mode === "youtube" ? "YouTube privacy" : "Privacy after approval"}
-            <select value={form.privacy} onChange={(e) => setForm({ ...form, privacy: e.target.value })}>
+            YouTube privacy
+            <select
+              disabled={!form.publish_to_youtube}
+              value={form.privacy}
+              onChange={(e) => setForm({ ...form, privacy: e.target.value })}
+            >
               <option value="private">Private</option>
               <option value="unlisted">Unlisted</option>
               <option value="public">Public</option>
@@ -2270,25 +2366,18 @@ function ManualUpload({ session, onDone, notify }) {
             rows={4}
             value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })}
-            placeholder="Video description and hashtags for YouTube…"
+            placeholder="Video description and hashtags…"
           />
         </label>
-
-        {mode === "cloudinary" && (
-          <label className="check" style={{ margin: 0 }}>
-            <input
-              type="checkbox"
-              checked={Boolean(form.publish_to_instagram)}
-              onChange={(e) => setForm({ ...form, publish_to_instagram: e.target.checked })}
-            />
-            <span>📸 Also publish to Instagram Professional Account (Reels) after Telegram approval</span>
-          </label>
-        )}
 
         {busy && (
           <div className="live-progress" style={{ margin: 0 }}>
             <div>
-              <span>{mode === "youtube" ? "Uploading directly to YouTube…" : "Uploading to Cloudinary…"}</span>
+              <span>
+                {flow === "direct" && form.publish_to_youtube && !form.publish_to_instagram
+                  ? "Uploading directly to YouTube…"
+                  : "Uploading to Cloudinary…"}
+              </span>
               <strong>{progress}%</strong>
             </div>
             <progress max="100" value={progress} />
@@ -2299,9 +2388,9 @@ function ManualUpload({ session, onDone, notify }) {
           <button className="primary" disabled={busy || !form.file}>
             {busy
               ? `Uploading ${progress}%…`
-              : mode === "youtube"
-              ? "Upload directly to YouTube"
-              : "Upload to Cloudinary & request approval"}
+              : flow === "direct"
+              ? `Publish directly to ${destLabel}`
+              : `Upload & request Telegram approval (${destLabel})`}
           </button>
           {form.file && !busy && (
             <button type="button" className="secondary" onClick={() => setForm({ ...form, file: null })}>
@@ -2313,7 +2402,6 @@ function ManualUpload({ session, onDone, notify }) {
     </section>
   );
 }
-
 
 function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify, initialTab, onConsumeTab }) {
   const validTabs = ["adhoc", "youtube", "instagram", "failed", "schedule"];
@@ -2340,6 +2428,42 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       onConsumeTab?.();
     }
   }, [initialTab, onConsumeTab]);
+
+  // Auto-sync YouTube & Instagram quietly when opening History (3-minute cooldown)
+  const autoSyncedRef = useRef(false);
+  useEffect(() => {
+    if (autoSyncedRef.current || !session || user?.role === "viewer" || PREVIEW) return;
+    const lastTs = Number(sessionStorage.getItem("history_auto_sync_ts") || 0);
+    if (Date.now() - lastTs < 3 * 60_000) return;
+    autoSyncedRef.current = true;
+    sessionStorage.setItem("history_auto_sync_ts", String(Date.now()));
+
+    let cancelled = false;
+    (async () => {
+      setSyncingYt(true);
+      setSyncingIg(true);
+      try {
+        const results = await Promise.allSettled([
+          callApi("sync_youtube_channel", {}, session),
+          callApi("sync_instagram_account", {}, session),
+        ]);
+        const changed = results.some(
+          (r) => r.status === "fulfilled" && ((r.value?.imported || 0) > 0 || (r.value?.updated || 0) > 0)
+        );
+        if (!cancelled && changed) {
+          await reload();
+        }
+      } finally {
+        if (!cancelled) {
+          setSyncingYt(false);
+          setSyncingIg(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session, user?.role, reload]);
 
   const selectTab = (nextTab) => {
     setTab(nextTab);
@@ -3026,6 +3150,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 <div><dt>Created</dt><dd>{formatDate(infoJob.created_at)}</dd></div>
                 <div><dt>AI Director</dt><dd>{infoJob.llm_provider || "—"}</dd></div>
                 <div><dt>AI Model</dt><dd>{infoJob.llm_model || "—"}</dd></div>
+                <div><dt>Publish Targets</dt><dd>{infoJob.upload_target || "—"}</dd></div>
                 <div><dt>Video Engine</dt><dd>{infoJob.cinematic_model || infoJob.visual_mode || "—"}</dd></div>
                 <div><dt>Audio Language</dt><dd>{infoJob.narration_language || "—"}</dd></div>
                 <div><dt>Subtitles</dt><dd>{infoJob.subtitle_language || "—"}</dd></div>
