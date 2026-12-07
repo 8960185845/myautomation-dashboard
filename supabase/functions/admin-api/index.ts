@@ -415,9 +415,17 @@ async function syncInstagramAccount() {
   );
   const items = Array.isArray(listData?.data) ? listData.data : [];
 
-  const { data: existingJobs = [] } = await db.from("jobs").select("id,instagram_media_id");
+  const { data: existingJobs, error: existingErr } = await db.from("jobs").select("id,instagram_media_id");
+  if (existingErr) {
+    if (/instagram_media_id|column/i.test(existingErr.message || "")) {
+      throw new Error(
+        "Instagram database columns are missing in Supabase. Run the SQL migration in Supabase Dashboard → SQL Editor first."
+      );
+    }
+    throw existingErr;
+  }
   const knownIds = new Set<string>(
-    existingJobs.map((j: any) => String(j.instagram_media_id || "")).filter(Boolean)
+    (existingJobs || []).map((j: any) => String(j.instagram_media_id || "")).filter(Boolean)
   );
 
   let imported = 0;
@@ -648,9 +656,9 @@ async function instagramAnalytics() {
     nextUrl = pageData?.paging?.next || "";
   }
 
-  const { data: studioRows = [] } = await db.from("jobs").select("id,instagram_media_id");
+  const { data: studioRows } = await db.from("jobs").select("id,instagram_media_id");
   const studioMediaIds = new Set<string>();
-  for (const r of studioRows) {
+  for (const r of studioRows || []) {
     if (!String(r.id || "").startsWith("ig-") && r.instagram_media_id) {
       studioMediaIds.add(String(r.instagram_media_id));
     }
@@ -920,52 +928,58 @@ async function generateIdea(body: any) {
     ? `${cities.join(", ")} (${country})`
     : `Nationwide (${country})`;
 
+  const creatorVoiceNote =
+    language === "Hindi"
+      ? "Write natural, crisp conversational Indian creator tone (spoken straight to the viewer like viral tech/news explainers — short punchy sentences, real numbers, curiosity-gap hook, zero robotic newsreader tone). NEVER include camera/editing stage directions like 'Fast cut', 'Pop up', 'Screen shows', 'Map animation', or 'Thumping beat'."
+      : "Write natural, crisp conversational creator tone (spoken straight to the viewer like top viral explainers — short punchy sentences, real numbers, curiosity-gap hook, zero filler). NEVER include camera/editing stage directions like 'Fast cut', 'Pop up', 'Screen shows', or 'Thumping beat'.";
+
   const prompt =
     targetKind === "editorial"
-      ? `Write a concise, high-retention Editorial Rule (max 340 characters) for short ${duration}s vertical family-safe videos in ${language}.
-User prompt / desired rule direction: ${editorialSeed || "Sharp, verifiable, high-retention storytelling"}
+      ? `Write a world-class Editorial Rule (max 360 characters) for ${duration}s vertical Shorts & Instagram Reels in ${language}.
+User style goal: ${editorialSeed || "Viral explainer clarity — bold 2-second curiosity hook, step-by-step concrete numbers/mechanisms, natural human speech with zero stage directions or robotic phrasing"}
 Current draft: ${currentGuidance || "None"}
 Return ONLY valid JSON: {"guidance": "..."}`
       : aiFilmMode
-      ? `You are an elite live-action commercial & cinema director writing a ${duration}-second photorealistic vertical 9:16 AI film prompt in ${language}.
-User concept / raw input:
+      ? `You are an award-winning commercial & cinema director writing a world-class ${duration}-second photorealistic vertical 9:16 AI film prompt in ${language}.
+User concept:
 """
-${storyBackground || manualSeed || "Create a breathtaking, photorealistic vertical 9:16 short film with natural sound design"}
+${storyBackground || manualSeed || "Create a breathtaking, photorealistic vertical 9:16 short film with natural cinema atmosphere"}
 """
-Write ` + "`guidance`" + ` as a rich, production-ready cinematic shot prompt for an EXACT ${duration}-second vertical 9:16 film:
-"${duration}-second vertical 9:16 film. [ vivid physical subject & environment ]. Begin with [ specific lens/macro/angle ], then perform [ smooth camera movement & lighting shift ]. Preserve subject geometry and layout. Calm/expressive voice says, '[ exact crisp line ]'. Natural ambience, subtle sound effect, restrained music below the voice. No extra hands, text, logo changes, or abrupt cuts."
-
+Write ` + "`guidance`" + ` as a sharp, production-ready ${duration}-second 9:16 visual & narration brief describing: (1) vivid physical subject, lighting, and smooth camera motion, (2) one crisp natural spoken narrator hook (no stage-direction jargon in the spoken quote), (3) strict realism without text overlays or watermarks.
 Return ONLY valid JSON:
 {
-  "topic": "Crisp title/concept for this AI film (under 85 chars)",
-  "guidance": "Complete 60-95 word cinematic 9:16 film direction prompt."
+  "topic": "Captivating film title under 85 chars",
+  "guidance": "World-class 65-95 word cinematic direction + crisp spoken voice angle."
 }`
       : storyBackground
-      ? `You are crafting a ${duration}-second vertical YouTube Short / Reel plan in ${language} strictly matching the genre and mood of this user input (IGNORE city/country limits; keep non-news 100% creative):
+      ? `You are an elite viral Shorts & Reels script strategist creating a ${duration}-second vertical video plan in ${language} strictly matching this user brief (IGNORE city/country limits; keep non-news 100% creative):
 """
 ${storyBackground}
 """
-Optional title hint: ${manualSeed || "Create an enchanting title directly from the input above"}
+Title hint: ${manualSeed || "Create a scroll-stopping title directly from the input above"}
+${creatorVoiceNote}
 Return ONLY valid JSON:
 {
-  "topic": "Catchy, specific title/concept matching the exact genre of the input (under 90 chars)",
-  "guidance": "Actual creative script/verses or 3-part visual & voice direction (under 420 chars)."
+  "topic": "Scroll-stopping title under 90 chars matching the exact genre",
+  "guidance": "Opening spoken hook line + 3 concrete story/explainer beats with real facts or vivid moments + punchy closing takeaway (under 420 chars, pure creator direction, ZERO camera/SFX jargon)."
 }`
       : forcedHeadline
-      ? `You are crafting a ${duration}-second vertical video plan in ${language} for: "${forcedHeadline}" (${scopeText}).
+      ? `You are an elite viral Shorts & Reels script strategist planning a ${duration}-second explainer/story in ${language} for: "${forcedHeadline}" (${scopeText}).
+${creatorVoiceNote}
 Return ONLY valid JSON:
 {
   "topic": "${forcedHeadline.replace(/"/g, "'")}",
-  "guidance": "Energetic 2-second hook, 3 visual beats with verified facts, and crisp takeaway (under 380 chars)."
+  "guidance": "Scroll-stopping opening question/hook + 3 concrete verified facts explaining WHY this matters to the viewer + memorable closing line (under 400 chars, ZERO editing/SFX cues)."
 }`
-      : `You are helping a Shorts creator plan a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
-Topic hint: ${manualSeed || "Pick the most compelling story from the live headlines below"}
+      : `You are an elite viral Shorts & Reels script strategist planning a ${duration}-second family-safe vertical video in ${language} for ${scopeText}.
+Topic hint: ${manualSeed || "Pick the single highest-curiosity story from the live headlines below"}
 Live headlines:
 ${headlines.length ? headlines.map((h, i) => `${i + 1}. ${h}`).join("\n") : "Current stories in " + scopeText}
+${creatorVoiceNote}
 Return ONLY valid JSON:
 {
-  "topic": "Short, specific searchable topic/headline (under 95 chars)",
-  "guidance": "Energetic 2-second hook angle, key visual beats to show, and closing takeaway (under 380 chars)."
+  "topic": "Specific, scroll-stopping topic/headline under 95 chars",
+  "guidance": "Scroll-stopping opening hook + 3 crisp beats breaking down the core mechanism, numbers, and real-world impact + sharp closing takeaway (under 400 chars, ZERO editing/camera/SFX cues)."
 }`;
 
   const getKey = (envName: string) => storedKeys[envName] || env(envName);
@@ -976,6 +990,7 @@ Return ONLY valid JSON:
 
   let rawText = "";
   let usedProvider = "";
+  let usedModel = "";
   let lastErr = "";
   const fallbackErrors: string[] = [];
 
@@ -999,6 +1014,7 @@ Return ONLY valid JSON:
           rawText = String(d?.choices?.[0]?.message?.content || d?.output_text || "").trim();
           if (rawText) {
             usedProvider = p;
+            usedModel = cModel;
             break;
           }
         }
@@ -1019,6 +1035,7 @@ Return ONLY valid JSON:
         rawText = String(d?.choices?.[0]?.message?.content || "").trim();
         if (rawText) {
           usedProvider = "Groq";
+          usedModel = model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model;
           break;
         }
       } else if (p === "gemini" && getKey("GEMINI_API_KEY")) {
@@ -1041,6 +1058,7 @@ Return ONLY valid JSON:
             rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
             if (rawText) {
               usedProvider = "Gemini";
+              usedModel = model;
               break;
             }
           } catch (ge) {
@@ -1065,6 +1083,7 @@ Return ONLY valid JSON:
             rawText = String(d?.choices?.[0]?.message?.content || "").trim();
             if (rawText) {
               usedProvider = "OpenRouter";
+              usedModel = model;
               break;
             }
           } catch (oe) {
@@ -1086,6 +1105,7 @@ Return ONLY valid JSON:
         rawText = String(d?.choices?.[0]?.message?.content || "").trim();
         if (rawText) {
           usedProvider = "OpenAI";
+          usedModel = model;
           break;
         }
       } else if (p === "anthropic" && getKey("ANTHROPIC_API_KEY")) {
@@ -1104,6 +1124,7 @@ Return ONLY valid JSON:
         rawText = (d?.content || []).map((x: any) => x.text || "").join("").trim();
         if (rawText) {
           usedProvider = "Anthropic";
+          usedModel = model;
           break;
         }
       }
@@ -1143,6 +1164,7 @@ Return ONLY valid JSON:
     guidance: String(parsed.guidance || "").slice(0, 460),
     headlines,
     provider: usedProvider,
+    model: usedModel,
     fallback_errors: fallbackErrors,
   };
 }
@@ -2769,6 +2791,79 @@ async function manualUploadSignature() {
   return { cloud_name: c.cloud_name, api_key: c.api_key, timestamp, folder, public_id, signature };
 }
 
+async function manualYoutubeUploadInit(body: any, req: Request) {
+  const accessToken = await getYoutubeAccessToken();
+  const title = String(body.title || "").trim().slice(0, 100);
+  const description = String(body.description || "").trim().slice(0, 5000);
+  const privacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : "private";
+  const fileSize = Number(body.file_size || 0);
+  if (!title) throw new Error("Video title is required.");
+
+  const initRes = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": "video/mp4",
+      ...(fileSize > 0 ? { "X-Upload-Content-Length": String(fileSize) } : {}),
+      Origin: req.headers.get("origin") || origin,
+    },
+    body: JSON.stringify({
+      snippet: { title, description, categoryId: "25", tags: ["shorts", "arshadmediastudio"] },
+      status: { privacyStatus: privacy, selfDeclaredMadeForKids: false },
+    }),
+  });
+  if (!initRes.ok) {
+    const errTxt = await initRes.text().catch(() => "");
+    throw new Error(`YouTube resumable upload init failed (${initRes.status}): ${errTxt.slice(0, 160)}`);
+  }
+  const uploadUrl = initRes.headers.get("location") || "";
+  if (!uploadUrl) throw new Error("YouTube did not return an upload URL.");
+  return { ok: true, upload_url: uploadUrl };
+}
+
+async function manualYoutubeUploadComplete(body: any) {
+  const videoId = String(body.video_id || "").trim();
+  if (!videoId) throw new Error("Missing YouTube video_id.");
+  const title = String(body.title || "Manual YouTube Upload").trim().slice(0, 120);
+  const description = String(body.description || "").trim().slice(0, 4000);
+  const privacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : "private";
+  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const id = `manual-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  await db.from("jobs").insert({
+    id,
+    run_date: `${now.slice(0, 10)}-${id}`,
+    topic: "Manual upload",
+    title,
+    description,
+    script: "",
+    upload_target: "YouTube",
+    sources_json: "[]",
+    video_path: ytUrl,
+    thumbnail_path: "",
+    youtube_url: ytUrl,
+    status: "uploaded",
+    created_at: now,
+    expires_at: now,
+    privacy_status: privacy,
+    narration_language: "Existing video",
+    subtitle_language: "Existing video",
+    voice_label: "Existing video",
+    visual_mode: "Manual upload",
+    publish_to_youtube: true,
+    publish_to_instagram: false,
+  });
+
+  await telegram("sendMessage", {
+    chat_id: env("TELEGRAM_CHAT_ID"),
+    text: `Manual video uploaded directly to YouTube (${privacy}):\n${title}\n${ytUrl}`,
+  }).catch(() => {});
+
+  return { ok: true, job_id: id, youtube_url: ytUrl };
+}
+
 async function completeManualUpload(body: any) {
   const url = String(body.video_url || "");
   const publicId = String(body.public_id || "");
@@ -2781,7 +2876,13 @@ async function completeManualUpload(body: any) {
   const description = String(body.description || "").trim().slice(0, 4000);
   const privacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : "private";
   if (!title || !description) throw new Error("Title and description are required.");
+
+  const wantYt = body.publish_to_youtube !== false;
   const wantIg = Boolean(body.publish_to_instagram);
+  if (!wantYt && !wantIg) throw new Error("Select at least YouTube or Instagram.");
+  const skipApproval = Boolean(body.skip_approval);
+
+  const targets = [wantYt ? "YouTube" : "", wantIg ? "Instagram Reels" : ""].filter(Boolean).join(" + ");
   const job: Record<string, any> = {
     id,
     run_date: `${now.toISOString().slice(0, 10)}-${id}`,
@@ -2789,11 +2890,11 @@ async function completeManualUpload(body: any) {
     title,
     description,
     script: "",
-    upload_target: wantIg ? "YouTube + Instagram Reels" : "Configured YouTube channel",
+    upload_target: targets,
     sources_json: "[]",
     video_path: url,
     thumbnail_path: "",
-    status: "awaiting_approval",
+    status: skipApproval ? "approved" : "awaiting_approval",
     created_at: now.toISOString(),
     expires_at: new Date(now.getTime() + 24 * 3600_000).toISOString(),
     privacy_status: privacy,
@@ -2801,21 +2902,29 @@ async function completeManualUpload(body: any) {
     subtitle_language: "Existing video",
     voice_label: "Existing video",
     visual_mode: "Manual upload",
-    ...(wantIg
-      ? {
-          publish_to_youtube: body.publish_to_youtube !== false,
-          publish_to_instagram: true,
-          instagram_status: "pending",
-          instagram_share_to_feed: body.instagram_share_to_feed !== false,
-          instagram_caption: String(body.instagram_caption || "").trim().slice(0, 2200) || null,
-          instagram_comment_enabled: true,
-        }
-      : {}),
+    publish_to_youtube: wantYt,
+    publish_to_instagram: wantIg,
+    instagram_status: wantIg ? "pending" : null,
+    instagram_share_to_feed: body.instagram_share_to_feed !== false,
+    instagram_caption: String(body.instagram_caption || "").trim().slice(0, 2200) || null,
+    instagram_comment_enabled: true,
   };
   const { error } = await db.from("jobs").insert(job);
   if (error) throw error;
+
+  if (skipApproval) {
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: id });
+    await db.from("state").upsert([
+      { key: "generation_status", value: "uploading" },
+      { key: "generation_stage", value: `Direct upload dispatched (${targets}) for "${title}"` },
+      { key: "generation_updated_at", value: now.toISOString() },
+      { key: "current_job_id", value: id },
+    ]);
+    return { ok: true, job_id: id, message: `Uploaded to Cloudinary and started direct publish to ${targets}!` };
+  }
+
   await resend(id);
-  return { ok: true, job_id: id };
+  return { ok: true, job_id: id, message: `Uploaded to Cloudinary and sent to Telegram for approval (${targets}).` };
 }
 
 Deno.serve(async (req) => {
@@ -2951,6 +3060,14 @@ Deno.serve(async (req) => {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await cancelActiveQueue(session, req, body.device || {}));
     }
+    if (action === "manual_youtube_upload_init") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await manualYoutubeUploadInit(body, req));
+    }
+    if (action === "manual_youtube_upload_complete") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await manualYoutubeUploadComplete(body));
+    }
     if (action === "manual_upload_signature") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await manualUploadSignature());
@@ -2961,13 +3078,20 @@ Deno.serve(async (req) => {
     }
     if (action === "overview") return json(await overview());
     if (action === "history") {
-      const [jobsRes, scheduleHistory, dispatchRecRow, settingRow] = await Promise.all([
+      const [jobsRes, scheduleHistory, dispatchRecRow, settingRow, usageRes] = await Promise.all([
         db.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
         getScheduleHistory(),
         db.from("state").select("value").eq("key", "dispatch_records").maybeSingle(),
         db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
+        db
+          .from("usage_events")
+          .select("provider,metric,job_id,details,created_at")
+          .in("metric", ["input_tokens", "output_tokens"])
+          .order("created_at", { ascending: false })
+          .limit(300),
       ]);
       const jobRows = jobsRes?.data || [];
+      const llmUsageRows = usageRes?.data || [];
 
       let dispatchRecords: Array<{ at: string; source_type: string; topic?: string }> = [];
       try {
@@ -2995,6 +3119,31 @@ Deno.serve(async (req) => {
         return Number(parts.hour || 0) * 60 + Number(parts.minute || 0);
       };
 
+      const resolveAiMeta = (j: any) => {
+        if (j.llm_provider && j.llm_model) return { llm_provider: j.llm_provider, llm_model: j.llm_model };
+        const byId = llmUsageRows.find((u: any) => u.job_id && u.job_id === j.id);
+        if (byId) {
+          return {
+            llm_provider: j.llm_provider || byId.provider || null,
+            llm_model: j.llm_model || byId.details || null,
+          };
+        }
+        const jt = new Date(j.created_at).getTime();
+        if (Number.isFinite(jt)) {
+          const byTime = llmUsageRows.find((u: any) => {
+            const ut = new Date(u.created_at).getTime();
+            return Number.isFinite(ut) && ut <= jt + 30_000 && ut >= jt - 12 * 60_000;
+          });
+          if (byTime) {
+            return {
+              llm_provider: j.llm_provider || byTime.provider || null,
+              llm_model: j.llm_model || byTime.details || null,
+            };
+          }
+        }
+        return { llm_provider: j.llm_provider || null, llm_model: j.llm_model || null };
+      };
+
       const enrichedJobs = jobRows.map((j: any) => {
         if (String(j.id || "").startsWith("ig-") || j.topic === "Synced from Instagram") {
           return { ...j, trigger_source: "instagram_sync" };
@@ -3005,22 +3154,23 @@ Deno.serve(async (req) => {
         if (String(j.id || "").startsWith("manual-") || j.visual_mode === "Manual upload") {
           return { ...j, trigger_source: "manual" };
         }
+        const aiMeta = resolveAiMeta(j);
         const jt = new Date(j.created_at).getTime();
         const matchedRec = dispatchRecords.find((r) => {
           const rt = new Date(r.at).getTime();
           return jt >= rt - 60_000 && jt <= rt + 22 * 60_000;
         });
         if (matchedRec?.source_type) {
-          return { ...j, trigger_source: matchedRec.source_type };
+          return { ...j, ...aiMeta, trigger_source: matchedRec.source_type };
         }
         const istMin = getIstMinuteOfDay(j.created_at);
         for (const sm of knownSchedMinutes) {
           const diff = (istMin - sm + 1440) % 1440;
           if (diff >= 0 && diff <= 15) {
-            return { ...j, trigger_source: "scheduled" };
+            return { ...j, ...aiMeta, trigger_source: "scheduled" };
           }
         }
-        return { ...j, trigger_source: j.trigger_source || "adhoc" };
+        return { ...j, ...aiMeta, trigger_source: j.trigger_source || "adhoc" };
       });
 
       const enrichedScheduleHistory = scheduleHistory.map((item: any, idx: number) => {
