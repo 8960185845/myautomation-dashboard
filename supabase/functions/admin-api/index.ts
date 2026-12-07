@@ -165,6 +165,46 @@ async function getAuditRetention(): Promise<AuditRetentionCfg> {
   }
 }
 
+async function getVaultOrEnv(keyName: string, fallback = ""): Promise<string> {
+  const stored = await getStoredApiKeys();
+  const v = String(stored[keyName] || "").trim();
+  if (v) return v;
+  const e = env(keyName).trim();
+  return e || fallback;
+}
+
+type JobOwnerMeta = { user_id: string; username: string; role: string; at?: string };
+async function getJobOwnershipMap(): Promise<Record<string, JobOwnerMeta>> {
+  const { data } = await db.from("state").select("value").eq("key", "job_ownership_map").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function recordJobOwner(jobId: string, user: any) {
+  if (!jobId || !user?.id) return;
+  const map = await getJobOwnershipMap();
+  map[String(jobId)] = {
+    user_id: String(user.id),
+    username: String(user.username || ""),
+    role: String(user.role || "operator"),
+    at: new Date().toISOString(),
+  };
+  const entries = Object.entries(map).slice(-500);
+  await db.from("state").upsert({ key: "job_ownership_map", value: JSON.stringify(Object.fromEntries(entries)) });
+}
+
+function isJobOwnedByUser(jobId: string, user: any, ownerMap: Record<string, JobOwnerMeta>): boolean {
+  if (!user) return false;
+  if (user.role === "superadmin") return true;
+  const owner = ownerMap[String(jobId)];
+  if (!owner) return false;
+  return owner.user_id === String(user.id) || (Boolean(owner.username) && owner.username === String(user.username));
+}
+
 async function purgeSecurityAuditLogs(days: number, clearAll = false): Promise<{ deleted: number; cutoff_iso: string }> {
   const cutoffIso = clearAll
     ? new Date(Date.now() + 60_000).toISOString()
@@ -174,7 +214,9 @@ async function purgeSecurityAuditLogs(days: number, clearAll = false): Promise<{
     .select("id", { count: "exact", head: true })
     .lt("created_at", cutoffIso);
   await db.from("admin_security_events").delete().lt("created_at", cutoffIso);
-  await db.from("admin_login_otps").delete().lt("created_at", cutoffIso).catch(() => {});
+  try {
+    await db.from("admin_login_otps").delete().lt("created_at", cutoffIso);
+  } catch {}
   const cur = await getAuditRetention();
   await db.from("state").upsert({
     key: "admin_audit_retention",
@@ -183,17 +225,62 @@ async function purgeSecurityAuditLogs(days: number, clearAll = false): Promise<{
   return { deleted: count || 0, cutoff_iso: cutoffIso };
 }
 
-async function sendWhatsappOtp(phoneRaw: string, messageText: string, codeOnly: string): Promise<{ ok: boolean; error?: string }> {
-  const cleanPhone = String(phoneRaw || "").replace(/[^\d]/g, "");
-  if (cleanPhone.length < 8) return { ok: false, error: "WhatsApp phone number missing or invalid" };
+async function sendWhatsappOtp(
+  phoneRaw: string,
+  messageText: string,
+  codeOnly: string
+): Promise<{ ok: boolean; mode?: string; error?: string }> {
   const stored = await getStoredApiKeys();
-  const waToken = (stored.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN")).trim();
-  const waPhoneId = (stored.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID")).trim();
-  if (!waToken || !waPhoneId) {
-    return { ok: false, error: "WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID not configured in Secrets" };
+  const getCfg = (k: string, def = "") => String(stored[k] || env(k) || def).trim();
+
+  const rawTarget = String(phoneRaw || "").trim() || getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE");
+  const cleanPhone = rawTarget.replace(/[^\d]/g, "").replace(/^00+/, "");
+  if (cleanPhone.length < 8) {
+    return {
+      ok: false,
+      error: "Recipient WhatsApp number missing. Add WhatsApp Phone on the user in Users & roles OR set WHATSAPP_DEFAULT_ADMIN_PHONE in Secrets (e.g. 9198XXXXXXXX).",
+    };
   }
-  const url = `https://graph.facebook.com/v22.0/${encodeURIComponent(waPhoneId)}/messages`;
+
+  const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
+  const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
+  let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
+  if (!waVer.startsWith("v")) waVer = "v22.0";
+  const tplName = getCfg("WHATSAPP_OTP_TEMPLATE_NAME");
+  const tplLang = getCfg("WHATSAPP_OTP_TEMPLATE_LANG", "en_US") || "en_US";
+
+  if (!waToken || !waPhoneId) {
+    return { ok: false, error: "WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID is missing in Studio → Secrets." };
+  }
+  if (waPhoneId.startsWith("+") || waPhoneId.length < 11) {
+    return {
+      ok: false,
+      error: `WHATSAPP_PHONE_NUMBER_ID ("${waPhoneId}") looks like a phone number instead of Meta's 15-digit Phone Number ID. Copy the "Phone number ID" under Step 1 (From) in Meta WhatsApp Setup.`,
+    };
+  }
+
+  const url = `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`;
   const headers = { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" };
+
+  if (tplName && tplName.toLowerCase() !== "hello_world") {
+    const rTpl = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: cleanPhone,
+        type: "template",
+        template: {
+          name: tplName,
+          language: { code: tplLang },
+          components: [
+            { type: "body", parameters: [{ type: "text", text: codeOnly }] },
+          ],
+        },
+      }),
+    });
+    if (rTpl.ok) return { ok: true, mode: `template:${tplName}` };
+  }
 
   const r1 = await fetch(url, {
     method: "POST",
@@ -206,31 +293,119 @@ async function sendWhatsappOtp(phoneRaw: string, messageText: string, codeOnly: 
       text: { preview_url: false, body: messageText },
     }),
   });
-  if (r1.ok) return { ok: true };
+  const d1 = await r1.json().catch(() => ({}));
+  if (r1.ok && d1?.messages?.[0]?.id) {
+    return { ok: true, mode: "direct_text" };
+  }
 
-  await fetch(url, {
+  const errCode = d1?.error?.code;
+  const errMsg = d1?.error?.error_data?.details || d1?.error?.message || `WhatsApp HTTP ${r1.status}`;
+
+  const rHello = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify({
       messaging_product: "whatsapp",
       to: cleanPhone,
       type: "template",
-      template: { name: "hello_world", language: { code: "en_US" } },
-    }),
-  }).catch(() => {});
-  const r2 = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      to: cleanPhone,
-      type: "text",
-      text: { body: `Arshad Media Studio OTP: ${codeOnly}\n\n${messageText}` },
+      template: { name: tplName || "hello_world", language: { code: tplLang } },
     }),
   });
-  if (r2.ok) return { ok: true };
-  const errJson = await r2.json().catch(() => ({}));
-  return { ok: false, error: errJson?.error?.message || `WhatsApp HTTP ${r2.status}` };
+  const dHello = await rHello.json().catch(() => ({}));
+
+  if (rHello.ok) {
+    const r2 = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: cleanPhone,
+        type: "text",
+        text: { body: `Arshad Media Studio OTP: ${codeOnly}\n\n${messageText}` },
+      }),
+    });
+    if (r2.ok) return { ok: true, mode: "text_after_template" };
+    return {
+      ok: false,
+      error: `Meta sent starter template "hello_world" to +${cleanPhone}, but blocked custom OTP text because the 24-hour free sandbox chat window is closed (${errMsg}). Reply "Hi" once on WhatsApp to Meta's test number—then full rich OTP texts arrive instantly for 24h!`,
+    };
+  }
+
+  const helloErr = dHello?.error?.error_data?.details || dHello?.error?.message || errMsg;
+  if (errCode === 131030 || /allowed list/i.test(helloErr)) {
+    return {
+      ok: false,
+      error: `Meta Sandbox blocked +${cleanPhone} (Error 131030: Recipient not in allowed list). In Meta Developers → WhatsApp → Step 1 (Try it out), add +${cleanPhone} under the "To" dropdown and verify it once.`,
+    };
+  }
+  return { ok: false, error: helloErr };
+}
+
+async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Response> {
+  const stored = await getStoredApiKeys();
+  const getCfg = (k: string, def = "") => String(stored[k] || env(k) || def).trim();
+
+  if (req.method === "GET") {
+    const mode = reqUrl.searchParams.get("hub.mode") || "";
+    const token = reqUrl.searchParams.get("hub.verify_token") || "";
+    const challenge = reqUrl.searchParams.get("hub.challenge") || "";
+    const expectedToken =
+      getCfg("WHATSAPP_WEBHOOK_VERIFY_TOKEN") ||
+      getCfg("TELEGRAM_WEBHOOK_SECRET") ||
+      "arshad_media_studio_wa_verify";
+    if (mode === "subscribe" && token && token === expectedToken) {
+      return new Response(challenge, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    return new Response("Forbidden: WHATSAPP_WEBHOOK_VERIFY_TOKEN mismatch.", { status: 403 });
+  }
+
+  const payload = await req.json().catch(() => ({}));
+  try {
+    const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+    for (const ent of entries) {
+      for (const chg of ent?.changes || []) {
+        const val = chg?.value || {};
+        const msgs = Array.isArray(val?.messages) ? val.messages : [];
+        for (const m of msgs) {
+          const sender = String(m?.from || "").replace(/[^\d]/g, "");
+          const bodyTxt = String(m?.text?.body || m?.button?.text || "").trim();
+          if (!sender) continue;
+          const { data: winRow } = await db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle();
+          let winMap: Record<string, string> = {};
+          try {
+            winMap = JSON.parse(winRow?.value || "{}");
+          } catch {}
+          winMap[sender] = new Date().toISOString();
+          await db.from("state").upsert({ key: "whatsapp_active_windows", value: JSON.stringify(winMap) });
+
+          if (/^(hi|hello|hey|start|otp|ping|test)\b/i.test(bodyTxt)) {
+            const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
+            const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
+            let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
+            if (!waVer.startsWith("v")) waVer = "v22.0";
+            if (waToken && waPhoneId) {
+              await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  messaging_product: "whatsapp",
+                  to: sender,
+                  type: "text",
+                  text: {
+                    body: "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp OTP channel is now active! Instant rich login OTPs are unlocked for the next 24 hours.",
+                  },
+                }),
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return json({ ok: true });
 }
 
 async function deliverFastOtp(opts: {
@@ -242,11 +417,12 @@ async function deliverFastOtp(opts: {
   activeSessionNote?: string;
 }): Promise<{ delivered_via: string }> {
   const { user, code, purpose, ip, metadata, activeSessionNote } = opts;
-  const [otpPrefs, userTz] = await Promise.all([getUserOtpPrefs(), getUserTimezone(user.id)]);
+  const [otpPrefs, userTz, stored] = await Promise.all([getUserOtpPrefs(), getUserTimezone(user.id), getStoredApiKeys()]);
   const pref = otpPrefs[String(user.id)] || {};
+  const defaultWaPhone = String(stored.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "").trim();
+  const waPhone = String(pref.whatsapp_phone || defaultWaPhone || "").trim();
   const channel = pref.otp_channel || (pref.whatsapp_phone && !user.telegram_chat_id ? "whatsapp" : "telegram");
-  const waPhone = String(pref.whatsapp_phone || "").trim();
-  const tgChat = String(user.telegram_chat_id || "").trim() || env("TELEGRAM_CHAT_ID");
+  const tgChat = String(user.telegram_chat_id || stored.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
 
   const formattedTime = new Intl.DateTimeFormat("en-IN", {
     timeZone: userTz,
@@ -321,8 +497,8 @@ async function getUserIdleSeconds(userId: string): Promise<{ seconds: number; mi
 }
 
 async function telegram(method: string, payload: Record<string, unknown>) {
-  const token = env("TELEGRAM_BOT_TOKEN");
-  if (!token) throw new Error("Telegram bot is not configured.");
+  const token = await getVaultOrEnv("TELEGRAM_BOT_TOKEN");
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is not configured in Studio → Secrets.");
   const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -789,7 +965,7 @@ async function updateInstagramMedia(body: any) {
   };
 }
 
-async function deleteInstagramMedia(body: any) {
+async function deleteInstagramMedia(body: any, session?: any) {
   const jobId = String(body.job_id || "").trim();
   const removeFromStudio = Boolean(body.remove_from_studio);
   const clearFromIgTab = Boolean(body.clear_from_ig_tab);
@@ -797,6 +973,15 @@ async function deleteInstagramMedia(body: any) {
 
   const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video record not found.");
+  if (session && session.user?.role !== "superadmin") {
+    const ownerMap = await getJobOwnershipMap();
+    if (!isJobOwnedByUser(jobId, session.user, ownerMap)) {
+      throw new Error("Permission denied: Operators can only remove their own videos.");
+    }
+    if (job.instagram_media_id) {
+      throw new Error("Superadmin permission is required to delete live published Reels from the Instagram account.");
+    }
+  }
 
   let igDeleted = false;
   let alreadyMissingOnIg = false;
@@ -1066,13 +1251,23 @@ async function deleteCloudinaryAsset(videoUrl?: string | null): Promise<boolean>
   }
 }
 
-async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false) {
+async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false, session?: any) {
   const { data: job } = await db
     .from("jobs")
     .select("id,title,video_path,youtube_url,status")
     .eq("id", jobId)
     .maybeSingle();
   if (!job) throw new Error("Video record not found.");
+
+  if (session && session.user?.role !== "superadmin") {
+    const ownerMap = await getJobOwnershipMap();
+    if (!isJobOwnedByUser(jobId, session.user, ownerMap)) {
+      throw new Error("Permission denied: You can only delete videos created under your own account.");
+    }
+    if (deleteFromYoutube) {
+      throw new Error("Dangerous action blocked: Only Superadmin can delete live videos from the YouTube channel.");
+    }
+  }
 
   let youtubeDeleted = false;
   if (deleteFromYoutube && job.youtube_url) {
@@ -1610,7 +1805,7 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
     getUserTimezone(user.id),
   ]);
   const expires = new Date(now.getTime() + userIdleSec * 1000).toISOString();
-  db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id).then(() => {});
+  try { await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id); } catch {}
   return { id: data.id, tokenHash, user: { ...user, timezone: userTz }, expires_at: expires, session_timeout_minutes: timeoutMinutes };
 }
 
@@ -1757,20 +1952,19 @@ async function listUsers() {
   });
 
   if (autoSuspendIds.length > 0) {
-    await db.from("admin_users").update({ active: false }).in("id", autoSuspendIds).catch(() => {});
-    await db.from("admin_sessions").delete().in("user_id", autoSuspendIds).catch(() => {});
-    await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).in("user_id", autoSuspendIds).catch(() => {});
-    await db
-      .from("admin_security_events")
-      .insert(
+    try { await db.from("admin_users").update({ active: false }).in("id", autoSuspendIds); } catch {}
+    try { await db.from("admin_sessions").delete().in("user_id", autoSuspendIds); } catch {}
+    try { await db.from("admin_login_otps").update({ consumed_at: new Date().toISOString() }).in("user_id", autoSuspendIds); } catch {}
+    try {
+      await db.from("admin_security_events").insert(
         autoSuspendUsers.map((uname) => ({
           username: uname,
           event_type: "auto_suspended_7d_inactive",
           success: false,
           details: "Automatically suspended after >7 days without login",
         }))
-      )
-      .catch(() => {});
+      );
+    } catch {}
   }
 
   return {
@@ -1874,6 +2068,11 @@ async function deleteUser(body: any, session: any, _req?: Request) {
   requireSuperadmin(session);
   const userId = String(body.user_id || "").trim();
   if (!userId) throw new Error("Missing user_id.");
+  const { data: targetUser } = await db.from("admin_users").select("id,role,username").eq("id", userId).maybeSingle();
+  if (!targetUser) throw new Error("User not found.");
+  if (targetUser.role === "superadmin" || String(userId) === String(session.user.id)) {
+    throw new Error("Superadmin or your own active superadmin account cannot be deleted.");
+  }
 
   await revokeAllUserAccess(userId);
 
@@ -2223,7 +2422,7 @@ function formatCoverageCity(s: any) {
   return cities.length ? cities.join(", ") : `Nationwide (${country})`;
 }
 
-async function overview() {
+async function overview(session?: any) {
   const { data: jobs = [] } = await db
     .from("jobs")
     .select("id,title,topic,status,created_at,expires_at,error,youtube_url,narration_language,subtitle_language,privacy_status,voice_label,visual_mode")
@@ -2241,10 +2440,15 @@ async function overview() {
     status = "stale";
     stage = "The last generation stopped reporting. Cancel the queue or start a new run.";
   }
-  const nonFailedJobs = jobs.filter((j: any) => !["failed", "upload_failed", "rejected", "expired"].includes(j.status));
+  let scopedJobs = jobs;
+  if (session?.user?.role === "operator") {
+    const ownerMap = await getJobOwnershipMap();
+    scopedJobs = jobs.filter((j: any) => isJobOwnedByUser(j.id, session.user, ownerMap));
+  }
+  const nonFailedJobs = scopedJobs.filter((j: any) => !["failed", "upload_failed", "rejected", "expired"].includes(j.status));
   const latest = nonFailedJobs[0] || null;
-  const active = jobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
-  const failure = jobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
+  const active = scopedJobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
+  const failure = scopedJobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
 
   if (status === "idle" && !active && latest?.status === "uploaded") {
     stage = "Latest video published on YouTube";
@@ -2264,10 +2468,10 @@ async function overview() {
     latest_job: latest,
     schedule: s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
     total: nonFailedJobs.length,
-    pending: jobs.filter((j: any) => j.status === "awaiting_approval").length,
-    approved: jobs.filter((j: any) => ["approved", "uploading"].includes(j.status)).length,
-    uploaded: jobs.filter((j: any) => j.status === "uploaded").length,
-    failed: jobs.filter((j: any) => ["failed", "upload_failed", "expired"].includes(j.status)).length,
+    pending: scopedJobs.filter((j: any) => j.status === "awaiting_approval").length,
+    approved: scopedJobs.filter((j: any) => ["approved", "uploading"].includes(j.status)).length,
+    uploaded: scopedJobs.filter((j: any) => j.status === "uploaded").length,
+    failed: scopedJobs.filter((j: any) => ["failed", "upload_failed", "expired"].includes(j.status)).length,
     selection: {
       audio: s.audio_language || state.requested_language || "English",
       subtitles: s.subtitle_language || state.requested_subtitles || "Hindi",
@@ -2473,7 +2677,7 @@ async function analytics(body: any) {
   };
 }
 
-async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
+async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser?: any) {
   const saved = await getSettings();
 
   const modelUpdates: Record<string, any> = {};
@@ -2605,7 +2809,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   try {
     records = JSON.parse(prevRecordsRow.data?.value || "[]");
   } catch {}
-  records = [{ at: now, source_type: sourceType, topic: effectiveManualTopic }, ...records].slice(0, 200);
+  records = [{ at: now, source_type: sourceType, topic: effectiveManualTopic, user_id: actorUser?.id || null, username: actorUser?.username || null }, ...records].slice(0, 250);
 
   await db.from("state").upsert([
     { key: "dispatch_records", value: JSON.stringify(records) },
@@ -2766,19 +2970,22 @@ async function retryUpload(jobId: string) {
 }
 
 async function configureTelegramWebhook() {
-  const source = env("TELEGRAM_WEBHOOK_SECRET") || env("SESSION_SIGNING_SECRET");
-  if (!source) throw new Error("Session signing secret is not configured.");
+  const source =
+    (await getVaultOrEnv("TELEGRAM_WEBHOOK_SECRET")) ||
+    (await getVaultOrEnv("SESSION_SIGNING_SECRET"));
+  if (!source) throw new Error("Configure TELEGRAM_WEBHOOK_SECRET or SESSION_SIGNING_SECRET in Secrets.");
   const secret = await digest(source);
-  const url = `${env("SUPABASE_URL")}/functions/v1/telegram-webhook`;
+  const customUrl = await getVaultOrEnv("TELEGRAM_WEBHOOK_URL");
+  const url = customUrl || `${env("SUPABASE_URL")}/functions/v1/telegram-webhook`;
   await telegram("setWebhook", { url, secret_token: secret, allowed_updates: ["callback_query"], drop_pending_updates: false });
-  return { ok: true, url };
+  return { ok: true, url, message: `Telegram webhook registered to ${url}` };
 }
 
 async function resend(jobId: string) {
   const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video was not found.");
   if (job.thumbnail_path?.startsWith("http")) {
-    await telegram("sendPhoto", { chat_id: env("TELEGRAM_CHAT_ID"), photo: job.thumbnail_path, caption: `YouTube thumbnail preview: ${job.title} · ${job.id}` });
+    await telegram("sendPhoto", { chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"), photo: job.thumbnail_path, caption: `YouTube thumbnail preview: ${job.title} · ${job.id}` });
   }
   const sources = (() => {
     try {
@@ -2799,7 +3006,7 @@ async function resend(jobId: string) {
   ]);
   const nextExpires = new Date(Date.now() + 24 * 3600_000).toISOString();
   await telegram("sendMessage", {
-    chat_id: env("TELEGRAM_CHAT_ID"),
+    chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"),
     text: `${job.title}\n\nPrivacy after approval: ${job.privacy_status}\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
     reply_markup: { inline_keyboard: keyboard },
   });
@@ -3503,7 +3710,7 @@ async function manualYoutubeUploadInit(body: any, req: Request) {
   return { ok: true, upload_url: uploadUrl };
 }
 
-async function manualYoutubeUploadComplete(body: any) {
+async function manualYoutubeUploadComplete(body: any, actorUser?: any) {
   const videoId = String(body.video_id || "").trim();
   if (!videoId) throw new Error("Missing YouTube video_id.");
   const title = String(body.title || "Manual YouTube Upload").trim().slice(0, 120);
@@ -3538,14 +3745,15 @@ async function manualYoutubeUploadComplete(body: any) {
   });
 
   await telegram("sendMessage", {
-    chat_id: env("TELEGRAM_CHAT_ID"),
+    chat_id: await getVaultOrEnv("TELEGRAM_CHAT_ID"),
     text: `Manual video uploaded directly to YouTube (${privacy}):\n${title}\n${ytUrl}`,
   }).catch(() => {});
 
+  if (actorUser) await recordJobOwner(id, actorUser);
   return { ok: true, job_id: id, youtube_url: ytUrl };
 }
 
-async function completeManualUpload(body: any) {
+async function completeManualUpload(body: any, actorUser?: any) {
   const url = String(body.video_url || "");
   const publicId = String(body.public_id || "");
   if (!/^https:\/\/res\.cloudinary\.com\//.test(url) || !publicId.startsWith("arshad-media/manual/manual-")) {
@@ -3596,6 +3804,7 @@ async function completeManualUpload(body: any) {
   };
   const { error } = await db.from("jobs").insert(job);
   if (error) throw error;
+  if (actorUser) await recordJobOwner(id, actorUser);
 
   if (skipApproval) {
     const dispatchPlatform = wantYt && wantIg ? "all" : wantIg ? "instagram" : "youtube";
@@ -3618,10 +3827,22 @@ async function completeManualUpload(body: any) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const reqUrl = new URL(req.url);
+
+  if (reqUrl.searchParams.get("webhook") === "whatsapp") {
+    return await handleWhatsappWebhook(req, reqUrl);
+  }
+
   if (req.method !== "POST") return json({ error: "Not allowed." }, 403);
 
   try {
     const body = await req.json();
+    if (body?.object === "whatsapp_business_account") {
+      return await handleWhatsappWebhook(
+        new Request(req.url, { method: "POST", body: JSON.stringify(body) }),
+        reqUrl
+      );
+    }
     const action = String(body.action || "");
 
     if (action === "cron_tick") {
@@ -3663,11 +3884,11 @@ Deno.serve(async (req) => {
       return json(await generateIdea(body));
     }
     if (action === "sync_youtube_channel") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       return json(await syncYoutubeChannel());
     }
     if (action === "clear_failed_jobs") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       return json(await clearFailedJobs());
     }
     if (action === "list_users") {
@@ -3813,7 +4034,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "cancel_queue") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       return json(await cancelActiveQueue(session, req, body.device || {}));
     }
     if (action === "manual_youtube_upload_init") {
@@ -3822,7 +4043,7 @@ Deno.serve(async (req) => {
     }
     if (action === "manual_youtube_upload_complete") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
-      return json(await manualYoutubeUploadComplete(body));
+      return json(await manualYoutubeUploadComplete(body, session.user));
     }
     if (action === "manual_upload_signature") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -3830,9 +4051,9 @@ Deno.serve(async (req) => {
     }
     if (action === "manual_upload_complete") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
-      return json(await completeManualUpload(body));
+      return json(await completeManualUpload(body, session.user));
     }
-    if (action === "overview") return json(await overview());
+    if (action === "overview") return json(await overview(session));
     if (action === "history") {
       const [jobsRes, scheduleHistory, dispatchRecRow, settingRow, usageRes] = await Promise.all([
         db.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
@@ -3849,10 +4070,12 @@ Deno.serve(async (req) => {
       const jobRows = jobsRes?.data || [];
       const llmUsageRows = usageRes?.data || [];
 
-      let dispatchRecords: Array<{ at: string; source_type: string; topic?: string }> = [];
+      let dispatchRecords: Array<{ at: string; source_type: string; topic?: string; user_id?: string; username?: string }> = [];
       try {
         dispatchRecords = JSON.parse(dispatchRecRow?.data?.value || "[]");
       } catch {}
+      const ownerMap = await getJobOwnershipMap();
+      let ownerMapChanged = false;
 
       const knownSchedMinutes = new Set<number>();
       const activeTime = settingRow?.data?.settings?.schedule?.time;
@@ -3916,8 +4139,24 @@ Deno.serve(async (req) => {
           const rt = new Date(r.at).getTime();
           return jt >= rt - 60_000 && jt <= rt + 22 * 60_000;
         });
+        if (matchedRec?.user_id && !ownerMap[String(j.id)]) {
+          ownerMap[String(j.id)] = {
+            user_id: String(matchedRec.user_id),
+            username: String(matchedRec.username || ""),
+            role: "operator",
+            at: matchedRec.at,
+          };
+          ownerMapChanged = true;
+        }
+        const ownerInfo = ownerMap[String(j.id)];
         if (matchedRec?.source_type) {
-          return { ...j, ...aiMeta, trigger_source: matchedRec.source_type };
+          return {
+            ...j,
+            ...aiMeta,
+            created_by_id: ownerInfo?.user_id || matchedRec.user_id || null,
+            created_by_username: ownerInfo?.username || matchedRec.username || null,
+            trigger_source: matchedRec.source_type,
+          };
         }
         const istMin = getIstMinuteOfDay(j.created_at);
         for (const sm of knownSchedMinutes) {
@@ -3949,7 +4188,19 @@ Deno.serve(async (req) => {
         };
       });
 
-      return json({ jobs: enrichedJobs, schedule_history: enrichedScheduleHistory });
+      if (ownerMapChanged) {
+        await db.from("state").upsert({
+          key: "job_ownership_map",
+          value: JSON.stringify(Object.fromEntries(Object.entries(ownerMap).slice(-500))),
+        });
+      }
+      const visibleJobsForUser =
+        session.user.role === "operator"
+          ? enrichedJobs.filter((j: any) => isJobOwnedByUser(j.id, session.user, ownerMap))
+          : enrichedJobs;
+      const visibleSchedForUser = session.user.role === "superadmin" ? enrichedScheduleHistory : [];
+
+      return json({ jobs: visibleJobsForUser, schedule_history: visibleSchedForUser });
     }
 
     if (action === "sync_all_secrets") {
@@ -4035,7 +4286,7 @@ Deno.serve(async (req) => {
     if (action === "youtube_analytics") return json(await youtubeAnalytics());
     if (action === "instagram_analytics") return json(await instagramAnalytics());
     if (action === "sync_instagram_account") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       return json(await syncInstagramAccount());
     }
     if (action === "update_instagram_media") {
@@ -4044,7 +4295,7 @@ Deno.serve(async (req) => {
     }
     if (action === "delete_instagram_media") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
-      return json(await deleteInstagramMedia(body));
+      return json(await deleteInstagramMedia(body, session));
     }
     if (action === "publish_instagram") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
@@ -4095,7 +4346,7 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
     if (action === "delete_voice") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       const id = Number(body.id);
       const { error } = await db.from("voice_profiles").delete().eq("id", id);
       if (error) throw error;
@@ -4107,7 +4358,7 @@ Deno.serve(async (req) => {
       return json({ settings: s });
     }
     if (action === "save_settings") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      requireSuperadmin(session);
       const existing = await getSettings();
       const cities = Array.isArray(body.settings?.cities)
         ? body.settings.cities.map((c: any) => String(c).trim()).filter(Boolean)
@@ -4138,6 +4389,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "secrets_status") {
+      requireSuperadmin(session);
       let webhook = false;
       let telegramBotOk = false;
       try {
@@ -4157,7 +4409,7 @@ Deno.serve(async (req) => {
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
         github: gh.repoLive,
-        telegram: telegramBotOk && Boolean(env("TELEGRAM_CHAT_ID")),
+        telegram: telegramBotOk && Boolean(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID")),
         cloudinary: Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL"),
         database: true,
         groq: gh.secretNames.has("GROQ_API_KEY") || Boolean(storedKeys.GROQ_API_KEY),
@@ -4203,10 +4455,22 @@ Deno.serve(async (req) => {
         INSTAGRAM_ACCOUNT_ID: { title: "Instagram Professional Account ID", category: "essential_api" },
         INSTAGRAM_ACCESS_TOKEN: { title: "Instagram Graph API Access Token", category: "essential_api" },
         INSTAGRAM_GRAPH_VERSION: { title: "Meta Graph API Version (Optional, default v22.0)", category: "essential_api" },
-        TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
-        TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
-        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Token (Free Meta Dev OTP · Optional)", category: "essential_api" },
-        WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID (Free Meta Dev OTP · Optional)", category: "essential_api" },
+        TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token (BotFather)", category: "essential_api" },
+        TELEGRAM_CHAT_ID: { title: "Telegram Default Admin Chat ID", category: "essential_api" },
+        TELEGRAM_WEBHOOK_SECRET: { title: "Telegram Webhook Signing Secret (Optional)", category: "essential_api" },
+        TELEGRAM_WEBHOOK_URL: { title: "Telegram Custom Webhook URL Override (Optional)", category: "essential_api" },
+        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Access Token (EAA...)", category: "essential_api" },
+        WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID (15-digit ID under From in Step 1)", category: "essential_api" },
+        WHATSAPP_BUSINESS_ACCOUNT_ID: { title: "WhatsApp Business Account ID / WABA ID (Optional)", category: "essential_api" },
+        WHATSAPP_WEBHOOK_VERIFY_TOKEN: { title: "WhatsApp Webhook Verify Token (For Meta Step 2 Callback Verification)", category: "essential_api" },
+        WHATSAPP_DEFAULT_ADMIN_PHONE: { title: "WhatsApp Default Admin Phone (Country code + digits, e.g. 9198XXXXXXXX)", category: "essential_api" },
+        WHATSAPP_OTP_TEMPLATE_NAME: { title: "WhatsApp OTP Template Name (Optional, e.g. hello_world or custom auth template)", category: "essential_api" },
+        WHATSAPP_OTP_TEMPLATE_LANG: { title: "WhatsApp Template Language Code (Optional, default en_US)", category: "essential_api" },
+        WHATSAPP_GRAPH_VERSION: { title: "WhatsApp Meta Graph Version (Optional, default v22.0)", category: "essential_api" },
+        WHATSAPP_NOTIFY_APPROVALS: { title: "Mirror Video Previews & Alerts to Admin WhatsApp (true/false · Optional)", category: "essential_api" },
+        ELEVENLABS_VOICE_ID_HI: { title: "ElevenLabs Dedicated Hindi Voice ID (Optional)", category: "essential_api" },
+        ELEVENLABS_VOICE_ID_EN: { title: "ElevenLabs Dedicated English Voice ID (Optional)", category: "essential_api" },
+        BRAND_WATERMARK: { title: "Video Watermark Handle (Optional, default @arshadMediaStudio)", category: "essential_api" },
         SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Access Token (sbp_... for Edge Secrets Sync)", category: "supabase" },
         SUPABASE_URL: { title: "Supabase Project URL", category: "supabase" },
         SUPABASE_SERVICE_ROLE_KEY: { title: "Supabase Service Role Key", category: "supabase" },
@@ -4229,7 +4493,7 @@ Deno.serve(async (req) => {
       const classifyKey = (k: string): string => {
         if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
         if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN|VIDEO/i.test(k)) return "ai_provider";
-        if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|INSTAGRAM|TELEGRAM/i.test(k)) return "essential_api";
+        if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|INSTAGRAM|TELEGRAM|WHATSAPP|BRAND_WATERMARK/i.test(k)) return "essential_api";
         if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
         return "github";
       };
@@ -4245,8 +4509,20 @@ Deno.serve(async (req) => {
         "INSTAGRAM_GRAPH_VERSION",
         "SUPABASE_ACCESS_TOKEN",
         "TAVILY_API_KEY",
+        "TELEGRAM_WEBHOOK_SECRET",
+        "TELEGRAM_WEBHOOK_URL",
         "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_BUSINESS_ACCOUNT_ID",
+        "WHATSAPP_WEBHOOK_VERIFY_TOKEN",
+        "WHATSAPP_DEFAULT_ADMIN_PHONE",
+        "WHATSAPP_OTP_TEMPLATE_NAME",
+        "WHATSAPP_OTP_TEMPLATE_LANG",
+        "WHATSAPP_GRAPH_VERSION",
+        "WHATSAPP_NOTIFY_APPROVALS",
+        "ELEVENLABS_VOICE_ID_HI",
+        "ELEVENLABS_VOICE_ID_EN",
+        "BRAND_WATERMARK",
       ]);
 
       const allSecretKeys = new Set<string>([
@@ -4293,6 +4569,16 @@ Deno.serve(async (req) => {
         details: {
           __catalog: catalog,
           __edge_sync_connected: liveEdge.apiConnected,
+          __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
+          __whatsapp_verify_token_hint:
+            storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
+            env("WHATSAPP_WEBHOOK_VERIFY_TOKEN") ||
+            "arshad_media_studio_wa_verify",
+          __telegram_webhook_url:
+            storedKeys.TELEGRAM_WEBHOOK_URL ||
+            env("TELEGRAM_WEBHOOK_URL") ||
+            `${env("SUPABASE_URL")}/functions/v1/telegram-webhook`,
+          __telegram_webhook_active: webhook,
         },
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
@@ -4303,15 +4589,44 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       return json(await configureTelegramWebhook());
     }
+    if (action === "test_telegram_config") {
+      requireSuperadmin(session);
+      const chatId = String(body.chat_id || "").trim() || (await getVaultOrEnv("TELEGRAM_CHAT_ID"));
+      if (!chatId) throw new Error("Set TELEGRAM_CHAT_ID in Secrets or enter a Chat ID to test.");
+      const me = await telegram("getMe", {});
+      await telegram("sendMessage", {
+        chat_id: chatId,
+        text: `✅ Arshad Media Studio Telegram test succeeded!\nBot: @${me?.result?.username || "connected"}\nChat ID: ${chatId}\nTime: ${new Date().toISOString()}`,
+      });
+      return json({ ok: true, message: `Telegram test message delivered to Chat ID ${chatId} via @${me?.result?.username || "bot"}!` });
+    }
+    if (action === "test_whatsapp_config") {
+      requireSuperadmin(session);
+      const testPhone = String(body.phone || "").trim();
+      const testCode = String(Math.floor(100000 + Math.random() * 900000));
+      const res = await sendWhatsappOtp(
+        testPhone,
+        `✅ Arshad Media Studio WhatsApp Cloud API Test\nTest OTP Code: ${testCode}\nTime: ${new Date().toISOString()}\nYour WhatsApp integration is live!`,
+        testCode
+      );
+      if (!res.ok) {
+        return json({ ok: false, error: res.error || "WhatsApp test failed." }, 400);
+      }
+      return json({
+        ok: true,
+        mode: res.mode,
+        message: `WhatsApp test OTP (${testCode}) delivered directly via ${res.mode}!`,
+      });
+    }
 
     if (["generate", "resend_approval", "retry_upload", "delete_job"].includes(action) && !canWrite(session.user.role)) {
       return json({ error: "Viewer accounts are read-only." }, 403);
     }
-    if (action === "generate") return json(await dispatch(body.inputs || {}));
+    if (action === "generate") return json(await dispatch(body.inputs || {}, "Admin dashboard", session.user));
     if (action === "retry_upload") return json(await retryUpload(String(body.job_id || "")));
     if (action === "resend_approval") return json(await resend(String(body.job_id || "")));
     if (action === "delete_job") {
-      return json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube)));
+      return json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube), session));
     }
 
     return json({ error: "Unknown action." }, 400);
