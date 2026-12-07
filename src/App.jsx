@@ -5109,15 +5109,16 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const generateScheduleIdea = async () => {
     setIdeaBusy(true);
     try {
+      const bg = runPrefs.story_background.trim();
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           ai_film_mode: isFilm,
-          story_background: runPrefs.story_background.trim(),
-          manual_topic: runPrefs.manual_topic.trim(),
-          current_guidance: runPrefs.guidance.trim(),
-          cities: isFilm || runPrefs.story_background.trim() ? [] : parseCities(settings),
+          story_background: bg,
+          manual_topic: bg ? "" : runPrefs.manual_topic.trim(),
+          current_guidance: bg ? "" : runPrefs.guidance.trim(),
+          cities: isFilm || bg ? [] : parseCities(settings),
           country: settings?.country || "IN",
           duration: runPrefs.duration,
           audio_language: runPrefs.audio_language,
