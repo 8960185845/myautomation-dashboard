@@ -389,7 +389,8 @@ async function getInstagramCreds(): Promise<{ accountId: string; accessToken: st
       "Add INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN in Studio → Secrets (+ Add Secret / API) to enable Instagram."
     );
   }
-  return { accountId, accessToken, graphBase: `https://graph.facebook.com/${version}` };
+  const host = accessToken.startsWith("IG") ? "https://graph.instagram.com" : "https://graph.facebook.com";
+  return { accountId, accessToken, graphBase: `${host}/${version}` };
 }
 
 async function igFetch(url: string, init?: RequestInit) {
@@ -627,7 +628,16 @@ async function publishInstagramJob(jobId: string) {
     })
     .eq("id", jobId);
 
-  await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId });
+  try {
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId });
+  } catch (err) {
+    const msg = safeError(err);
+    await db
+      .from("jobs")
+      .update({ instagram_status: "failed", instagram_error: msg })
+      .eq("id", jobId);
+    throw err;
+  }
   await db.from("state").upsert([
     { key: "generation_status", value: "uploading" },
     { key: "generation_stage", value: `Instagram Reel publish dispatched for "${job.title}"` },
@@ -2127,6 +2137,120 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
   };
 }
 
+async function approveAndUploadJob(jobId: string) {
+  const { data: job } = await db
+    .from("jobs")
+    .select("id,title,status,publish_to_youtube,publish_to_instagram")
+    .eq("id", jobId)
+    .maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+  if (!["awaiting_approval", "approved", "upload_failed"].includes(job.status)) {
+    throw new Error(`Cannot approve/upload a job in status "${job.status}".`);
+  }
+  const now = new Date().toISOString();
+  await db
+    .from("jobs")
+    .update({ status: "approved", error: null })
+    .eq("id", job.id);
+  try {
+    await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: job.id });
+  } catch (err) {
+    const msg = safeError(err);
+    await db.from("jobs").update({ status: "upload_failed", error: msg }).eq("id", job.id);
+    throw err;
+  }
+  await db.from("state").upsert([
+    { key: "generation_status", value: "approved" },
+    { key: "generation_stage", value: `Approved in Studio; upload dispatched for "${job.title}"` },
+    { key: "generation_updated_at", value: now },
+    { key: "current_job_id", value: job.id },
+  ]);
+  const targets = [
+    job.publish_to_youtube !== false ? "YouTube" : "",
+    job.publish_to_instagram ? "Instagram Reels" : "",
+  ]
+    .filter(Boolean)
+    .join(" + ");
+  return { ok: true, message: `Approved! Started upload to ${targets || "selected platforms"} for "${job.title}".` };
+}
+
+async function testInstagramToken() {
+  const { accountId, accessToken, graphBase } = await getInstagramCreds();
+  const isIgLogin = accessToken.startsWith("IG");
+  let owner = "Unknown";
+  let granted: string[] = [];
+  let linkedIds: string[] = [];
+  let profileUser = "";
+  const issues: string[] = [];
+
+  try {
+    const me = await igFetch(`${graphBase}/me?fields=id,name&access_token=${encodeURIComponent(accessToken)}`);
+    owner = `${me.name || "Unknown"} (${me.id || "?"})`;
+  } catch (e) {
+    issues.push(`Token /me check failed: ${safeError(e)}`);
+  }
+
+  if (!isIgLogin) {
+    try {
+      const perms = await igFetch(`${graphBase}/me/permissions?access_token=${encodeURIComponent(accessToken)}`);
+      granted = (perms?.data || [])
+        .filter((p: any) => p.status === "granted")
+        .map((p: any) => String(p.permission || ""));
+      if (!granted.includes("instagram_content_publish")) {
+        issues.push("Missing permission: instagram_content_publish (required to publish Reels).");
+      }
+      if (!granted.includes("instagram_basic")) {
+        issues.push("Missing permission: instagram_basic.");
+      }
+    } catch (e) {
+      issues.push(`Permissions check failed (token may be a Page Token instead of a User Token): ${safeError(e)}`);
+    }
+
+    try {
+      const accs = await igFetch(
+        `${graphBase}/me/accounts?fields=id,name,instagram_business_account{id,username}&access_token=${encodeURIComponent(
+          accessToken
+        )}`
+      );
+      for (const pg of accs?.data || []) {
+        const ig = pg?.instagram_business_account;
+        if (ig?.id) linkedIds.push(`${ig.id} (@${ig.username || "?"})`);
+      }
+      if (!linkedIds.some((x) => x.startsWith(accountId))) {
+        issues.push(
+          `Account ID ${accountId} is NOT authorized under this token's /me/accounts (found: ${
+            linkedIds.join(", ") || "none"
+          }). Regenerate token in Graph API Explorer and check BOTH your Page AND @arshadmediastudio.`
+        );
+      }
+    } catch (e) {
+      issues.push(`/me/accounts lookup failed: ${safeError(e)}`);
+    }
+  }
+
+  try {
+    const prof = await igFetch(
+      `${graphBase}/${accountId}?fields=id,username,followers_count&access_token=${encodeURIComponent(accessToken)}`
+    );
+    profileUser = prof.username ? `@${prof.username}` : String(prof.id || "");
+  } catch (e) {
+    issues.push(`Cannot read IG account ${accountId}: ${safeError(e)}`);
+  }
+
+  return {
+    ok: issues.length === 0,
+    owner,
+    profile: profileUser,
+    granted_permissions: granted,
+    linked_accounts: linkedIds,
+    issues,
+    message:
+      issues.length === 0
+        ? `Instagram token OK for ${profileUser || accountId} (owner: ${owner}, publish permission granted).`
+        : issues.join(" | "),
+  };
+}
+
 async function retryUpload(jobId: string) {
   const { data: job } = await db.from("jobs").select("id,title,status").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video record was not found.");
@@ -3326,6 +3450,13 @@ Deno.serve(async (req) => {
     if (action === "publish_instagram") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       return json(await publishInstagramJob(String(body.job_id || "")));
+    }
+    if (action === "approve_and_upload") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await approveAndUploadJob(String(body.job_id || "")));
+    }
+    if (action === "test_instagram_token") {
+      return json(await testInstagramToken());
     }
 
     if (action === "voices") {
