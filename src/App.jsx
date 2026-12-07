@@ -2523,6 +2523,18 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     `${j.title || ""} ${j.instagram_caption || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
+  const testInstagramToken = async () => {
+    setWorking("test_ig_token");
+    try {
+      const res = await callApi("test_instagram_token", {}, session);
+      notify(res.message || "Instagram token checked.", res.ok ? "success" : "error");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
   const syncInstagram = async () => {
     setSyncingIg(true);
     try {
@@ -2720,6 +2732,8 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               </span>
             )}
           </div>
+          {job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.instagram_error}</p>}
+          {job.error && !job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.error}</p>}
           {job.description && (
             <details className="dropdown-details">
               <summary>Description and sources</summary>
@@ -2742,6 +2756,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               {!job.instagram_media_id && job.video_path?.startsWith("https://") && src !== "youtube_sync" && user?.role !== "viewer" && (
                 <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => publishToInstagram(job)}>
                   📸 Post to IG
+                </button>
+              )}
+              {job.status === "awaiting_approval" && user?.role !== "viewer" && (
+                <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("approve_and_upload", job)}>
+                  ✓ Approve & Upload
                 </button>
               )}
               {["approved", "upload_failed"].includes(job.status) && (
@@ -2805,9 +2824,19 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             </button>
           )}
           {tab === "instagram" && user?.role !== "viewer" && (
-            <button type="button" className="secondary compact-btn" disabled={syncingIg} onClick={syncInstagram}>
-              {syncingIg ? "Syncing Instagram…" : "↻ Sync Instagram Account"}
-            </button>
+            <>
+              <button
+                type="button"
+                className="secondary compact-btn"
+                disabled={working === "test_ig_token"}
+                onClick={testInstagramToken}
+              >
+                {working === "test_ig_token" ? "Checking Token…" : "🔍 Test IG Token"}
+              </button>
+              <button type="button" className="secondary compact-btn" disabled={syncingIg} onClick={syncInstagram}>
+                {syncingIg ? "Syncing Instagram…" : "↻ Sync Instagram Account"}
+              </button>
+            </>
           )}
           {tab === "failed" && failedList.length > 0 && user?.role !== "viewer" && (
             <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={clearAllFailed}>
