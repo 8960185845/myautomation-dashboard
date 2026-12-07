@@ -1870,12 +1870,16 @@ function Generate({ data, voices, session, onDone, notify }) {
     }
     setBusy(true);
     try {
+      const hasPromptInput =
+        hasBackgroundOverride ||
+        Boolean((form.manual_topic || "").trim()) ||
+        (form.guidance || "").trim().length >= 24;
       const payload = {
         ...form,
-        topic_mode: isFilm ? "manual" : form.topic_mode,
-        manual_topic: form.topic_mode === "auto" && !hasBackgroundOverride ? "" : form.manual_topic,
-        cities: hasBackgroundOverride ? [] : form.cities,
-        city: hasBackgroundOverride ? "" : form.cities.join(", "),
+        topic_mode: hasPromptInput ? "manual" : form.topic_mode,
+        manual_topic: hasPromptInput ? (form.manual_topic || "").trim() : "",
+        cities: hasPromptInput ? [] : form.cities,
+        city: hasPromptInput ? "" : form.cities.join(", "),
         ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
       };
       const result = await callApi("generate", { inputs: payload }, session);
