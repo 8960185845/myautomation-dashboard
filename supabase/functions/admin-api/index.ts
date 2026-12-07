@@ -378,6 +378,354 @@ async function youtubeAnalytics() {
   };
 }
 
+
+async function getInstagramCreds(): Promise<{ accountId: string; accessToken: string; graphBase: string }> {
+  const stored = await getStoredApiKeys();
+  const accountId = (stored.INSTAGRAM_ACCOUNT_ID || env("INSTAGRAM_ACCOUNT_ID")).trim();
+  const accessToken = (stored.INSTAGRAM_ACCESS_TOKEN || env("INSTAGRAM_ACCESS_TOKEN")).trim();
+  const version = (stored.INSTAGRAM_GRAPH_VERSION || env("INSTAGRAM_GRAPH_VERSION", "v22.0")).trim() || "v22.0";
+  if (!accountId || !accessToken) {
+    throw new Error(
+      "Add INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN in Studio → Secrets (+ Add Secret / API) to enable Instagram."
+    );
+  }
+  return { accountId, accessToken, graphBase: `https://graph.facebook.com/${version}` };
+}
+
+async function igFetch(url: string, init?: RequestInit) {
+  const res = await fetch(url, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.error) {
+    const err = data?.error || {};
+    const msg = err.error_user_msg || err.message || `Instagram API failed (${res.status})`;
+    throw new Error(String(msg).slice(0, 260));
+  }
+  return data;
+}
+
+async function syncInstagramAccount() {
+  const { accountId, accessToken, graphBase } = await getInstagramCreds();
+  const profile = await igFetch(
+    `${graphBase}/${accountId}?fields=id,username,name&access_token=${encodeURIComponent(accessToken)}`
+  );
+  const listData = await igFetch(
+    `${graphBase}/${accountId}/media?fields=id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count,is_comment_enabled&limit=50&access_token=${encodeURIComponent(
+      accessToken
+    )}`
+  );
+  const items = Array.isArray(listData?.data) ? listData.data : [];
+
+  const { data: existingJobs = [] } = await db.from("jobs").select("id,instagram_media_id");
+  const knownIds = new Set<string>(
+    existingJobs.map((j: any) => String(j.instagram_media_id || "")).filter(Boolean)
+  );
+
+  let imported = 0;
+  let updated = 0;
+  for (const item of items) {
+    const mediaId = String(item.id || "");
+    if (!mediaId) continue;
+    const caption = String(item.caption || "").slice(0, 2200);
+    const title = (caption.split("\n")[0] || `Instagram ${item.media_product_type || item.media_type || "Post"}`).slice(0, 120);
+    const ts = item.timestamp || new Date().toISOString();
+    const thumb = item.thumbnail_url || item.media_url || "";
+    const permalink = item.permalink || `https://www.instagram.com/reel/${mediaId}/`;
+    const commentEnabled = item.is_comment_enabled !== false;
+
+    if (knownIds.has(mediaId)) {
+      await db
+        .from("jobs")
+        .update({
+          instagram_url: permalink,
+          instagram_caption: caption,
+          instagram_status: "published",
+          instagram_comment_enabled: commentEnabled,
+        })
+        .eq("instagram_media_id", mediaId);
+      updated++;
+      continue;
+    }
+
+    const jobId = `ig-${mediaId}`;
+    const { error } = await db.from("jobs").upsert({
+      id: jobId,
+      run_date: `${String(ts).slice(0, 10)}-${jobId}`,
+      topic: "Synced from Instagram",
+      title,
+      description: caption,
+      script: "",
+      upload_target: `@${profile.username || "instagram"}`,
+      sources_json: "[]",
+      video_path: item.media_url || permalink,
+      thumbnail_path: thumb,
+      youtube_url: null,
+      status: "uploaded",
+      created_at: ts,
+      expires_at: ts,
+      privacy_status: "public",
+      narration_language: "Instagram Sync",
+      subtitle_language: "—",
+      voice_label: `@${profile.username || "instagram"}`,
+      visual_mode: item.media_product_type || item.media_type || "REELS",
+      publish_to_youtube: false,
+      publish_to_instagram: true,
+      instagram_media_id: mediaId,
+      instagram_url: permalink,
+      instagram_status: "published",
+      instagram_caption: caption,
+      instagram_share_to_feed: true,
+      instagram_comment_enabled: commentEnabled,
+    });
+    if (!error) {
+      imported++;
+      knownIds.add(mediaId);
+    }
+  }
+
+  return {
+    ok: true,
+    imported,
+    updated,
+    username: profile.username || "",
+    message:
+      imported > 0
+        ? `Synced ${imported} new Instagram post(s) from @${profile.username} (refreshed ${updated} existing).`
+        : `Refreshed ${updated} Instagram post(s) from @${profile.username}.`,
+  };
+}
+
+async function updateInstagramMedia(body: any) {
+  const jobId = String(body.job_id || "").trim();
+  if (!jobId) throw new Error("Missing job_id.");
+  const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+
+  const caption =
+    body.instagram_caption !== undefined ? String(body.instagram_caption).slice(0, 2200) : job.instagram_caption;
+  const shareToFeed =
+    body.instagram_share_to_feed !== undefined
+      ? Boolean(body.instagram_share_to_feed)
+      : Boolean(job.instagram_share_to_feed ?? true);
+  const commentEnabled =
+    body.instagram_comment_enabled !== undefined
+      ? Boolean(body.instagram_comment_enabled)
+      : Boolean(job.instagram_comment_enabled ?? true);
+
+  let apiCommentUpdated = false;
+  if (job.instagram_media_id && body.instagram_comment_enabled !== undefined) {
+    const { accessToken, graphBase } = await getInstagramCreds();
+    await igFetch(
+      `${graphBase}/${job.instagram_media_id}?comment_enabled=${commentEnabled ? "true" : "false"}&access_token=${encodeURIComponent(
+        accessToken
+      )}`,
+      { method: "POST" }
+    );
+    apiCommentUpdated = true;
+  }
+
+  const updates: Record<string, any> = {
+    instagram_caption: caption,
+    instagram_share_to_feed: shareToFeed,
+    instagram_comment_enabled: commentEnabled,
+  };
+  if (body.publish_to_instagram !== undefined && !job.instagram_media_id) {
+    updates.publish_to_instagram = Boolean(body.publish_to_instagram);
+    updates.instagram_status = Boolean(body.publish_to_instagram) ? "pending" : null;
+  }
+
+  const { error } = await db.from("jobs").update(updates).eq("id", jobId);
+  if (error) throw error;
+
+  return {
+    ok: true,
+    api_comment_updated: apiCommentUpdated,
+    message: job.instagram_media_id
+      ? apiCommentUpdated
+        ? "Updated Instagram comment settings live via Meta API and saved local caption notes."
+        : "Saved local Instagram notes (Meta API does not allow remote caption edits—open the Reel on Instagram to change text)."
+      : "Updated Instagram caption & Reel settings for upcoming publish.",
+  };
+}
+
+async function deleteInstagramMedia(body: any) {
+  const jobId = String(body.job_id || "").trim();
+  const removeFromStudio = Boolean(body.remove_from_studio);
+  if (!jobId) throw new Error("Missing job_id.");
+
+  const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+
+  let igDeleted = false;
+  if (job.instagram_media_id) {
+    const { accessToken, graphBase } = await getInstagramCreds();
+    const res = await fetch(
+      `${graphBase}/${job.instagram_media_id}?access_token=${encodeURIComponent(accessToken)}`,
+      { method: "DELETE" }
+    );
+    if (!res.ok && res.status !== 404) {
+      const errBody = await res.json().catch(() => ({}));
+      const msg = errBody?.error?.error_user_msg || errBody?.error?.message || `HTTP ${res.status}`;
+      throw new Error(
+        `Instagram API delete failed (${msg}). Ensure your Meta token includes instagram_manage_contents on a Facebook-linked Business account.`
+      );
+    }
+    igDeleted = true;
+  }
+
+  const isPureIgSync = String(job.id).startsWith("ig-") || job.topic === "Synced from Instagram";
+  if (removeFromStudio || isPureIgSync) {
+    await db.from("jobs").delete().eq("id", jobId);
+    return {
+      ok: true,
+      instagram_deleted: igDeleted,
+      message: igDeleted
+        ? `Deleted "${job.title}" from Instagram and Dashboard History.`
+        : `Removed "${job.title}" from Dashboard History.`,
+    };
+  }
+
+  await db
+    .from("jobs")
+    .update({
+      instagram_media_id: null,
+      instagram_url: null,
+      instagram_status: "deleted",
+      instagram_error: null,
+    })
+    .eq("id", jobId);
+
+  return {
+    ok: true,
+    instagram_deleted: igDeleted,
+    message: igDeleted
+      ? `Deleted "${job.title}" from Instagram (kept Studio/YouTube record).`
+      : `Cleared Instagram status for "${job.title}".`,
+  };
+}
+
+async function publishInstagramJob(jobId: string) {
+  const { data: job } = await db.from("jobs").select("id,title,video_path,status").eq("id", jobId).maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+  if (!String(job.video_path || "").startsWith("https://")) {
+    throw new Error("A public HTTPS Cloudinary video URL is required to publish to Instagram Reels.");
+  }
+  await db
+    .from("jobs")
+    .update({
+      publish_to_instagram: true,
+      instagram_status: "pending",
+      instagram_error: null,
+      status: job.status === "awaiting_approval" ? "approved" : job.status,
+    })
+    .eq("id", jobId);
+
+  await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId });
+  await db.from("state").upsert([
+    { key: "generation_status", value: "uploading" },
+    { key: "generation_stage", value: `Instagram Reel publish dispatched for "${job.title}"` },
+    { key: "generation_updated_at", value: new Date().toISOString() },
+    { key: "current_job_id", value: jobId },
+  ]);
+  return { ok: true, message: `Instagram Reel publish started for "${job.title}".` };
+}
+
+async function instagramAnalytics() {
+  const { accountId, accessToken, graphBase } = await getInstagramCreds();
+
+  const profile = await igFetch(
+    `${graphBase}/${accountId}?fields=id,username,name,profile_picture_url,followers_count,follows_count,media_count&access_token=${encodeURIComponent(
+      accessToken
+    )}`
+  );
+
+  const rawMedia: any[] = [];
+  let nextUrl = `${graphBase}/${accountId}/media?fields=id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count,is_comment_enabled&limit=30&access_token=${encodeURIComponent(
+    accessToken
+  )}`;
+  for (let page = 0; page < 2 && nextUrl; page++) {
+    const pageData = await igFetch(nextUrl);
+    rawMedia.push(...(pageData?.data || []));
+    nextUrl = pageData?.paging?.next || "";
+  }
+
+  const { data: studioRows = [] } = await db.from("jobs").select("id,instagram_media_id");
+  const studioMediaIds = new Set<string>();
+  for (const r of studioRows) {
+    if (!String(r.id || "").startsWith("ig-") && r.instagram_media_id) {
+      studioMediaIds.add(String(r.instagram_media_id));
+    }
+  }
+
+  const fetchInsights = async (m: any) => {
+    const metrics: Record<string, number> = {
+      views: 0,
+      reach: 0,
+      likes: Number(m.like_count || 0),
+      comments: Number(m.comments_count || 0),
+      shares: 0,
+      saved: 0,
+      total_interactions: 0,
+    };
+    const metricSets = [
+      "views,reach,likes,comments,shares,saved,total_interactions",
+      "reach,saved,shares,total_interactions",
+    ];
+    for (const metricList of metricSets) {
+      try {
+        const ins = await igFetch(
+          `${graphBase}/${m.id}/insights?metric=${metricList}&access_token=${encodeURIComponent(accessToken)}`
+        );
+        for (const row of ins?.data || []) {
+          const val = Number(row?.values?.[0]?.value ?? 0);
+          if (row.name in metrics) metrics[row.name] = val;
+        }
+        break;
+      } catch {
+        // Fallback to reduced metric set for older/non-Reel posts
+      }
+    }
+    const caption = String(m.caption || "").trim();
+    return {
+      media_id: String(m.id),
+      title: (caption.split("\n")[0] || `Instagram ${m.media_product_type || m.media_type || "Post"}`).slice(0, 120),
+      caption,
+      media_type: String(m.media_product_type || m.media_type || "REELS"),
+      published_at: m.timestamp || "",
+      thumbnail: m.thumbnail_url || m.media_url || "",
+      url: m.permalink || `https://www.instagram.com/reel/${m.id}/`,
+      comment_enabled: m.is_comment_enabled !== false,
+      source: studioMediaIds.has(String(m.id)) ? "studio" : "external",
+      ...metrics,
+    };
+  };
+
+  const media: any[] = [];
+  for (let i = 0; i < rawMedia.length; i += 6) {
+    const chunk = await Promise.all(rawMedia.slice(i, i + 6).map(fetchInsights));
+    media.push(...chunk);
+  }
+
+  return {
+    ok: true,
+    account: {
+      id: profile.id,
+      username: profile.username || "instagram",
+      name: profile.name || profile.username || "Instagram Professional",
+      profile_picture_url: profile.profile_picture_url || "",
+      followers: Number(profile.followers_count || 0),
+      follows: Number(profile.follows_count || 0),
+      media_count: Number(profile.media_count || media.length),
+      all_views: media.reduce((s, x) => s + x.views, 0),
+      all_reach: media.reduce((s, x) => s + x.reach, 0),
+      total_likes: media.reduce((s, x) => s + x.likes, 0),
+      total_comments: media.reduce((s, x) => s + x.comments, 0),
+      total_shares: media.reduce((s, x) => s + x.shares, 0),
+      total_saves: media.reduce((s, x) => s + x.saved, 0),
+    },
+    media: media.sort((a, b) => b.views - a.views),
+  };
+}
+
 async function sha1Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(input));
   return Array.from(new Uint8Array(buf))
@@ -1720,6 +2068,10 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard") {
     ai_savings_percent: String(aiSavings),
     ai_film_mode: String(aiFilmMode),
     cinematic_model: cinematicModel,
+    publish_to_youtube: String(inputs.publish_to_youtube !== false),
+    publish_to_instagram: String(Boolean(inputs.publish_to_instagram)),
+    instagram_share_to_feed: String(inputs.instagram_share_to_feed !== false),
+    instagram_caption: String(inputs.instagram_caption || "").trim().slice(0, 500),
   });
 
   const now = new Date().toISOString();
@@ -1909,6 +2261,10 @@ async function saveSchedule(body: any, session: any) {
     cinematic_model: String(body.cinematic_model || existingSettings.cinematic_model || "free-flux-cinema"),
     story_background: String(body.story_background || "").trim().slice(0, 600),
     guidance: String(body.guidance || "").trim().slice(0, 650),
+    publish_to_youtube: body.publish_to_youtube !== undefined ? Boolean(body.publish_to_youtube) : existingSettings.publish_to_youtube !== false,
+    publish_to_instagram: body.publish_to_instagram !== undefined ? Boolean(body.publish_to_instagram) : Boolean(existingSettings.publish_to_instagram),
+    instagram_share_to_feed: body.instagram_share_to_feed !== undefined ? Boolean(body.instagram_share_to_feed) : existingSettings.instagram_share_to_feed !== false,
+    instagram_caption: String(body.instagram_caption || "").trim().slice(0, 500),
   };
 
   const settings = {
@@ -2029,6 +2385,10 @@ async function handleCronTick() {
       cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
       story_background: sched.story_background || "",
       guidance: sched.guidance || "",
+      publish_to_youtube: sched.publish_to_youtube !== undefined ? Boolean(sched.publish_to_youtube) : s.publish_to_youtube !== false,
+      publish_to_instagram: sched.publish_to_instagram !== undefined ? Boolean(sched.publish_to_instagram) : Boolean(s.publish_to_instagram),
+      instagram_share_to_feed: sched.instagram_share_to_feed !== undefined ? Boolean(sched.instagram_share_to_feed) : s.instagram_share_to_feed !== false,
+      instagram_caption: sched.instagram_caption || "",
     },
     "Scheduled daily run"
   );
@@ -2421,14 +2781,15 @@ async function completeManualUpload(body: any) {
   const description = String(body.description || "").trim().slice(0, 4000);
   const privacy = ["private", "unlisted", "public"].includes(body.privacy) ? body.privacy : "private";
   if (!title || !description) throw new Error("Title and description are required.");
-  const job = {
+  const wantIg = Boolean(body.publish_to_instagram);
+  const job: Record<string, any> = {
     id,
     run_date: `${now.toISOString().slice(0, 10)}-${id}`,
     topic: "Manual upload",
     title,
     description,
     script: "",
-    upload_target: "Configured YouTube channel",
+    upload_target: wantIg ? "YouTube + Instagram Reels" : "Configured YouTube channel",
     sources_json: "[]",
     video_path: url,
     thumbnail_path: "",
@@ -2440,6 +2801,16 @@ async function completeManualUpload(body: any) {
     subtitle_language: "Existing video",
     voice_label: "Existing video",
     visual_mode: "Manual upload",
+    ...(wantIg
+      ? {
+          publish_to_youtube: body.publish_to_youtube !== false,
+          publish_to_instagram: true,
+          instagram_status: "pending",
+          instagram_share_to_feed: body.instagram_share_to_feed !== false,
+          instagram_caption: String(body.instagram_caption || "").trim().slice(0, 2200) || null,
+          instagram_comment_enabled: true,
+        }
+      : {}),
   };
   const { error } = await db.from("jobs").insert(job);
   if (error) throw error;
@@ -2566,6 +2937,10 @@ Deno.serve(async (req) => {
             visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
             ai_savings_percent: aiFilm ? 0 : sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
             allow_another_today: true,
+            publish_to_youtube: sched.publish_to_youtube !== undefined ? Boolean(sched.publish_to_youtube) : s.publish_to_youtube !== false,
+            publish_to_instagram: sched.publish_to_instagram !== undefined ? Boolean(sched.publish_to_instagram) : Boolean(s.publish_to_instagram),
+            instagram_share_to_feed: sched.instagram_share_to_feed !== undefined ? Boolean(sched.instagram_share_to_feed) : s.instagram_share_to_feed !== false,
+            instagram_caption: sched.instagram_caption || "",
           },
           "Scheduled daily run"
         )
@@ -2621,6 +2996,9 @@ Deno.serve(async (req) => {
       };
 
       const enrichedJobs = jobRows.map((j: any) => {
+        if (String(j.id || "").startsWith("ig-") || j.topic === "Synced from Instagram") {
+          return { ...j, trigger_source: "instagram_sync" };
+        }
         if (String(j.id || "").startsWith("yt-") || j.topic === "Synced from YouTube") {
           return { ...j, trigger_source: "youtube_sync" };
         }
@@ -2736,6 +3114,23 @@ Deno.serve(async (req) => {
 
     if (action === "analytics") return json(await analytics(body));
     if (action === "youtube_analytics") return json(await youtubeAnalytics());
+    if (action === "instagram_analytics") return json(await instagramAnalytics());
+    if (action === "sync_instagram_account") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await syncInstagramAccount());
+    }
+    if (action === "update_instagram_media") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await updateInstagramMedia(body));
+    }
+    if (action === "delete_instagram_media") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await deleteInstagramMedia(body));
+    }
+    if (action === "publish_instagram") {
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await publishInstagramJob(String(body.job_id || "")));
+    }
 
     if (action === "voices") {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
@@ -2844,6 +3239,9 @@ Deno.serve(async (req) => {
         tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
         elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
         youtube: youtubeStudioOk || youtubeGhOk || (uploadedCount || 0) > 0,
+        instagram:
+          Boolean(storedKeys.INSTAGRAM_ACCOUNT_ID || gh.secretNames.has("INSTAGRAM_ACCOUNT_ID")) &&
+          Boolean(storedKeys.INSTAGRAM_ACCESS_TOKEN || gh.secretNames.has("INSTAGRAM_ACCESS_TOKEN")),
         approval_webhook: webhook,
       };
 
@@ -2873,6 +3271,9 @@ Deno.serve(async (req) => {
         CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
         YOUTUBE_TOKEN_JSON: { title: "YouTube OAuth Token JSON", category: "essential_api" },
         YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets JSON", category: "essential_api" },
+        INSTAGRAM_ACCOUNT_ID: { title: "Instagram Professional Account ID", category: "essential_api" },
+        INSTAGRAM_ACCESS_TOKEN: { title: "Instagram Graph API Access Token", category: "essential_api" },
+        INSTAGRAM_GRAPH_VERSION: { title: "Meta Graph API Version (Optional, default v22.0)", category: "essential_api" },
         TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
         TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
         SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Access Token (sbp_... for Edge Secrets Sync)", category: "supabase" },
@@ -2897,7 +3298,7 @@ Deno.serve(async (req) => {
       const classifyKey = (k: string): string => {
         if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
         if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN|VIDEO/i.test(k)) return "ai_provider";
-        if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|TELEGRAM/i.test(k)) return "essential_api";
+        if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|INSTAGRAM|TELEGRAM/i.test(k)) return "essential_api";
         if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
         return "github";
       };
