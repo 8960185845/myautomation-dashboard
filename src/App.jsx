@@ -5512,14 +5512,18 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const [tzChoice, setTzChoice] = useState(() => readPrefs().timezone || "Asia/Kolkata");
   const [auditDays, setAuditDays] = useState(3);
   const [auditAuto, setAuditAuto] = useState(true);
-  const [govBusy, setGovBusy] = useState(false);
+
+  // Strict per-button busy state — clicking a button on WhatsApp NEVER triggers or disables Telegram (and vice versa)
+  const [busyAction, setBusyAction] = useState("");
+
   const [testWaPhone, setTestWaPhone] = useState("");
   const [testTgChat, setTestTgChat] = useState("");
   const [verifyTokenDraft, setVerifyTokenDraft] = useState("");
   const [waResult, setWaResult] = useState(null);
   const [tgResult, setTgResult] = useState(null);
+  const [showTgSwitcher, setShowTgSwitcher] = useState(false);
+  const [showWaWebhookBox, setShowWaWebhookBox] = useState(false);
 
-  // Quick-configure drafts for switching to a NEW Telegram Bot or updating WhatsApp Cloud API in 1 click
   const [tgSetup, setTgSetup] = useState({
     bot_token: "",
     chat_id: "",
@@ -5535,251 +5539,10 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     show_token: false,
   });
 
-  useEffect(() => {
-    if (details?.__whatsapp_verify_token_hint) {
-      setVerifyTokenDraft((prev) => prev || details.__whatsapp_verify_token_hint);
-    }
-  }, [details?.__whatsapp_verify_token_hint]);
-
-  const formatPhonePreview = (raw) => {
-    const digits = String(raw || "").replace(/[^\d]/g, "").replace(/^00+/, "");
-    if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
-    return digits;
-  };
-
-  const saveNewTelegramConfig = async (e) => {
-    e?.preventDefault?.();
-    const keysToSave = {};
-    if (tgSetup.bot_token.trim()) keysToSave.TELEGRAM_BOT_TOKEN = tgSetup.bot_token.trim();
-    if (tgSetup.chat_id.trim()) keysToSave.TELEGRAM_CHAT_ID = tgSetup.chat_id.trim();
-    if (tgSetup.webhook_secret.trim()) keysToSave.TELEGRAM_WEBHOOK_SECRET = tgSetup.webhook_secret.trim();
-    if (tgSetup.webhook_url.trim()) keysToSave.TELEGRAM_WEBHOOK_URL = tgSetup.webhook_url.trim();
-
-    if (!Object.keys(keysToSave).length) {
-      notify("Enter a new Telegram Bot Token or Chat ID to save (or click Re-Register Webhook below).", "error");
-      return;
-    }
-    setGovBusy(true);
-    setTgResult(null);
-    try {
-      await callApi(
-        "save_provider_keys",
-        {
-          keys: keysToSave,
-          sync_github_secrets: syncToGitHub,
-          update_github_secrets: syncToGitHub,
-        },
-        session
-      );
-      let whMsg = "";
-      try {
-        const wh = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
-        whMsg = wh?.bot_username ? ` · Webhook registered on @${wh.bot_username}` : " · Approval webhook registered";
-      } catch (whErr) {
-        whMsg = ` (Note: ${whErr.message})`;
-      }
-      setTgSetup((p) => ({ ...p, bot_token: "", chat_id: "", webhook_secret: "" }));
-      await runLiveCheck(false);
-      const okMsg = `Saved Telegram configuration (${Object.keys(keysToSave).join(", ")})${whMsg}!`;
-      setTgResult({ ok: true, text: okMsg });
-      notify(okMsg);
-    } catch (err) {
-      setTgResult({ ok: false, text: err.message });
-      notify(err.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const handleAutoDetectTgChatId = async () => {
-    setGovBusy(true);
-    setTgResult(null);
-    try {
-      const res = await callApi("detect_telegram_chat_id", { bot_token: tgSetup.bot_token.trim() }, session);
-      if (res.chat_id) {
-        setTgSetup((p) => ({ ...p, chat_id: String(res.chat_id) }));
-        setTestTgChat(String(res.chat_id));
-      }
-      setTgResult({ ok: true, text: res.message || `Detected Chat ID: ${res.chat_id}` });
-      notify(res.message || `Detected Chat ID: ${res.chat_id}`);
-    } catch (err) {
-      setTgResult({ ok: false, text: err.message });
-      notify(err.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const saveWhatsappQuickConfig = async (e) => {
-    e?.preventDefault?.();
-    const keysToSave = {};
-    if (waSetup.access_token.trim()) keysToSave.WHATSAPP_ACCESS_TOKEN = waSetup.access_token.trim();
-    if (waSetup.phone_number_id.trim()) keysToSave.WHATSAPP_PHONE_NUMBER_ID = waSetup.phone_number_id.trim();
-    if (waSetup.default_admin_phone.trim()) {
-      keysToSave.WHATSAPP_DEFAULT_ADMIN_PHONE = formatPhonePreview(waSetup.default_admin_phone);
-    }
-    if (!Object.keys(keysToSave).length) {
-      notify("Paste at least one WhatsApp field (Access Token, Phone Number ID, or Default Phone) to save.", "error");
-      return;
-    }
-    setGovBusy(true);
-    setWaResult(null);
-    try {
-      await callApi(
-        "save_provider_keys",
-        {
-          keys: keysToSave,
-          sync_github_secrets: syncToGitHub,
-          update_github_secrets: syncToGitHub,
-        },
-        session
-      );
-      setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "" }));
-      await runLiveCheck(false);
-      const okMsg = `Saved WhatsApp credentials (${Object.keys(keysToSave).join(", ")}) and verified live status!`;
-      setWaResult({ ok: true, text: okMsg });
-      notify(okMsg);
-    } catch (err) {
-      setWaResult({ ok: false, text: err.message });
-      notify(err.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const sendTestWhatsapp = async () => {
-    setGovBusy(true);
-    setWaResult(null);
-    try {
-      const normalizedPhone = testWaPhone.trim() ? formatPhonePreview(testWaPhone) : "";
-      const res = await callApi("test_whatsapp_config", { phone: normalizedPhone }, session);
-      setWaResult({ ok: true, text: res.message || "WhatsApp test succeeded!" });
-      notify(res.message || "WhatsApp test delivered!");
-      await runLiveCheck(false);
-    } catch (e) {
-      setWaResult({ ok: false, text: e.message });
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const sendTestTelegram = async () => {
-    setGovBusy(true);
-    setTgResult(null);
-    try {
-      const res = await callApi("test_telegram_config", { chat_id: testTgChat.trim() }, session);
-      setTgResult({ ok: true, text: res.message || "Telegram test succeeded!" });
-      notify(res.message || "Telegram test delivered!");
-      await runLiveCheck(false);
-    } catch (e) {
-      setTgResult({ ok: false, text: e.message });
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const registerTgWebhook = async () => {
-    setGovBusy(true);
-    setTgResult(null);
-    try {
-      const res = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
-      setTgResult({ ok: true, text: res.message || `Telegram webhook registered: ${res.url}` });
-      notify(res.message || `Telegram webhook registered: ${res.url}`);
-      await runLiveCheck(false);
-    } catch (e) {
-      setTgResult({ ok: false, text: e.message });
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const saveWhatsappVerifyToken = async () => {
-    const val = (verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify").trim();
-    setGovBusy(true);
-    setWaResult(null);
-    try {
-      await callApi(
-        "save_provider_keys",
-        {
-          keys: { WHATSAPP_WEBHOOK_VERIFY_TOKEN: val },
-          sync_github_secrets: syncToGitHub,
-          update_github_secrets: syncToGitHub,
-        },
-        session
-      );
-      await runLiveCheck(false);
-      const msg = "Saved WHATSAPP_WEBHOOK_VERIFY_TOKEN! Now click 'Verify and save' in Meta Step 2 Webhooks.";
-      setWaResult({ ok: true, text: msg });
-      notify(msg);
-    } catch (e) {
-      setWaResult({ ok: false, text: e.message });
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const saveTimezonePolicy = async () => {
-    setGovBusy(true);
-    try {
-      const payload =
-        tzScope === "all"
-          ? { scope: "all", timezone: tzChoice }
-          : tzScope === "self"
-          ? { scope: "self", timezone: tzChoice }
-          : { scope: "role", role: tzScope, timezone: tzChoice };
-      const res = await callApi("set_user_timezone", payload, session);
-      if (tzScope === "all" || tzScope === "self") {
-        const cur = readPrefs();
-        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzChoice }));
-      }
-      notify(res.message || `Timezone updated to ${tzChoice}.`);
-      onSettingsUpdated?.();
-    } catch (e) {
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const saveAuditPolicy = async () => {
-    setGovBusy(true);
-    try {
-      const res = await callApi(
-        "set_audit_retention",
-        { retention_days: Number(auditDays || 3), auto_purge: Boolean(auditAuto) },
-        session
-      );
-      notify(res.message || "Security audit retention updated.");
-    } catch (e) {
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
-
-  const purgeAuditNow = async (clearAll = false) => {
-    if (clearAll && !confirm("Clear ALL security audit log entries right now?")) return;
-    setGovBusy(true);
-    try {
-      const res = await callApi(
-        "purge_security_audit",
-        { days: Number(auditDays || 3), clear_all: clearAll },
-        session
-      );
-      notify(res.message || "Security audit cleaned.");
-    } catch (e) {
-      notify(e.message, "error");
-    } finally {
-      setGovBusy(false);
-    }
-  };
   const [search, setSearch] = useState("");
-  const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(() => localStorage.getItem("dismissed_edge_pat_notice") === "1");
-
+  const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(
+    () => localStorage.getItem("dismissed_edge_pat_notice") === "1"
+  );
   const [showVideoApiModal, setShowVideoApiModal] = useState(false);
   const [videoApiForm, setVideoApiForm] = useState({
     display_name: "",
@@ -5791,6 +5554,18 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     default_model: "",
     register_custom_ai: false,
   });
+
+  useEffect(() => {
+    if (details?.__whatsapp_verify_token_hint) {
+      setVerifyTokenDraft((prev) => prev || details.__whatsapp_verify_token_hint);
+    }
+  }, [details?.__whatsapp_verify_token_hint]);
+
+  const formatPhonePreview = (raw) => {
+    const digits = String(raw || "").replace(/[^\d]/g, "").replace(/^00+/, "");
+    if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
+    return digits;
+  };
 
   const runLiveCheck = useCallback(
     async (showToast = false) => {
@@ -5832,6 +5607,238 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
       runLiveCheck(true);
     }
   }, [checkedAt, details?.__catalog, refreshTick, runLiveCheck]);
+
+  const saveWhatsappQuickConfig = async (e) => {
+    e?.preventDefault?.();
+    const keysToSave = {};
+    if (waSetup.access_token.trim()) keysToSave.WHATSAPP_ACCESS_TOKEN = waSetup.access_token.trim();
+    if (waSetup.phone_number_id.trim()) keysToSave.WHATSAPP_PHONE_NUMBER_ID = waSetup.phone_number_id.trim();
+    if (waSetup.default_admin_phone.trim()) {
+      keysToSave.WHATSAPP_DEFAULT_ADMIN_PHONE = formatPhonePreview(waSetup.default_admin_phone);
+    }
+    if (!Object.keys(keysToSave).length) {
+      notify("Paste at least one WhatsApp field (Token, 15-Digit Phone ID, or Your Number) before clicking Save.", "error");
+      return;
+    }
+    setBusyAction("wa_save");
+    setWaResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: keysToSave,
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "" }));
+      await runLiveCheck(false);
+      const okMsg = `Saved WhatsApp settings (${Object.keys(keysToSave).join(", ")})! Now click "Test WhatsApp" below.`;
+      setWaResult({ ok: true, text: okMsg });
+      notify(okMsg);
+    } catch (err) {
+      setWaResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveWhatsappVerifyToken = async () => {
+    const val = (verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify").trim();
+    setBusyAction("wa_token");
+    setWaResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: { WHATSAPP_WEBHOOK_VERIFY_TOKEN: val },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      await runLiveCheck(false);
+      const msg = "Saved WHATSAPP_WEBHOOK_VERIFY_TOKEN!";
+      setWaResult({ ok: true, text: msg });
+      notify(msg);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const sendTestWhatsapp = async () => {
+    setBusyAction("wa_test");
+    setWaResult(null);
+    try {
+      const normalizedPhone = testWaPhone.trim() ? formatPhonePreview(testWaPhone) : "";
+      const res = await callApi("test_whatsapp_config", { phone: normalizedPhone }, session);
+      setWaResult({ ok: true, text: res.message || "WhatsApp test OTP delivered!" });
+      notify(res.message || "WhatsApp test OTP delivered!");
+      await runLiveCheck(false);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveNewTelegramConfig = async (e) => {
+    e?.preventDefault?.();
+    const keysToSave = {};
+    if (tgSetup.bot_token.trim()) keysToSave.TELEGRAM_BOT_TOKEN = tgSetup.bot_token.trim();
+    if (tgSetup.chat_id.trim()) keysToSave.TELEGRAM_CHAT_ID = tgSetup.chat_id.trim();
+    if (tgSetup.webhook_secret.trim()) keysToSave.TELEGRAM_WEBHOOK_SECRET = tgSetup.webhook_secret.trim();
+    if (tgSetup.webhook_url.trim()) keysToSave.TELEGRAM_WEBHOOK_URL = tgSetup.webhook_url.trim();
+
+    if (!Object.keys(keysToSave).length) {
+      notify("Paste a new Telegram Bot Token or Chat ID first.", "error");
+      return;
+    }
+    setBusyAction("tg_save");
+    setTgResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: keysToSave,
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      let whMsg = "";
+      try {
+        const wh = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
+        whMsg = wh?.bot_username ? ` · Webhook active on @${wh.bot_username}` : " · Webhook active";
+      } catch (whErr) {
+        whMsg = ` (${whErr.message})`;
+      }
+      setTgSetup((p) => ({ ...p, bot_token: "", chat_id: "", webhook_secret: "" }));
+      setShowTgSwitcher(false);
+      await runLiveCheck(false);
+      const okMsg = `Saved Telegram configuration (${Object.keys(keysToSave).join(", ")})${whMsg}!`;
+      setTgResult({ ok: true, text: okMsg });
+      notify(okMsg);
+    } catch (err) {
+      setTgResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleAutoDetectTgChatId = async () => {
+    setBusyAction("tg_detect");
+    setTgResult(null);
+    try {
+      const res = await callApi("detect_telegram_chat_id", { bot_token: tgSetup.bot_token.trim() }, session);
+      if (res.chat_id) {
+        setTgSetup((p) => ({ ...p, chat_id: String(res.chat_id) }));
+        setTestTgChat(String(res.chat_id));
+      }
+      setTgResult({ ok: true, text: res.message || `Detected Chat ID: ${res.chat_id}` });
+      notify(res.message || `Detected Chat ID: ${res.chat_id}`);
+    } catch (err) {
+      setTgResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const registerTgWebhook = async () => {
+    setBusyAction("tg_webhook");
+    setTgResult(null);
+    try {
+      const res = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
+      setTgResult({ ok: true, text: res.message || `Telegram webhook registered: ${res.url}` });
+      notify(res.message || `Telegram webhook registered: ${res.url}`);
+      await runLiveCheck(false);
+    } catch (e) {
+      setTgResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const sendTestTelegram = async () => {
+    setBusyAction("tg_test");
+    setTgResult(null);
+    try {
+      const res = await callApi("test_telegram_config", { chat_id: testTgChat.trim() }, session);
+      setTgResult({ ok: true, text: res.message || "Telegram test message delivered!" });
+      notify(res.message || "Telegram test message delivered!");
+      await runLiveCheck(false);
+    } catch (e) {
+      setTgResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveTimezonePolicy = async () => {
+    setBusyAction("tz_save");
+    try {
+      const payload =
+        tzScope === "all"
+          ? { scope: "all", timezone: tzChoice }
+          : tzScope === "self"
+          ? { scope: "self", timezone: tzChoice }
+          : { scope: "role", role: tzScope, timezone: tzChoice };
+      const res = await callApi("set_user_timezone", payload, session);
+      if (tzScope === "all" || tzScope === "self") {
+        const cur = readPrefs();
+        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzChoice }));
+      }
+      notify(res.message || `Timezone updated to ${tzChoice}.`);
+      onSettingsUpdated?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveAuditPolicy = async () => {
+    setBusyAction("audit_save");
+    try {
+      const res = await callApi(
+        "set_audit_retention",
+        { retention_days: Number(auditDays || 3), auto_purge: Boolean(auditAuto) },
+        session
+      );
+      notify(res.message || "Security audit retention updated.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const purgeAuditNow = async (clearAll = false) => {
+    if (clearAll && !confirm("Clear ALL security audit log entries right now?")) return;
+    setBusyAction(clearAll ? "audit_clear" : "audit_purge");
+    try {
+      const res = await callApi(
+        "purge_security_audit",
+        { days: Number(auditDays || 3), clear_all: clearAll },
+        session
+      );
+      notify(res.message || "Security audit cleaned.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
 
   const handleSyncBothWays = async () => {
     setSyncingBoth(true);
@@ -6014,13 +6021,6 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     }
   };
 
-  const CATEGORY_LABELS = {
-    essential_api: "Essential API",
-    ai_provider: "AI Provider",
-    supabase: "Supabase Secret",
-    github: "GitHub / Repo Secret",
-  };
-
   const catalog = Array.isArray(details?.__catalog) ? details.__catalog : [];
   const edgeSyncConnected = Boolean(details?.__edge_sync_connected);
   const hasSupabasePat = catalog.some((x) => x.keyName === "SUPABASE_ACCESS_TOKEN" && x.ok);
@@ -6057,6 +6057,99 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
       : c === "github_all"
       ? catalog.filter((x) => x.inGithub || x.category === "github").length
       : catalog.filter((x) => x.category === c).length;
+
+  // CSP-safe inline styles (renders identically on GitHub Pages even when Content-Security-Policy blocks inline style tags)
+  const cardBoxStyle = {
+    padding: "20px",
+    borderRadius: "14px",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface, #ffffff)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+    minWidth: 0,
+    boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
+  };
+  const innerBoxStyle = {
+    padding: "15px",
+    borderRadius: "12px",
+    border: "1px solid rgba(37, 99, 235, 0.22)",
+    background: "rgba(37, 99, 235, 0.035)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+  };
+  const fieldBlockStyle = {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+  };
+  const fieldTitleStyle = {
+    fontSize: "0.83rem",
+    fontWeight: 600,
+    color: "inherit",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "8px",
+  };
+  const textInputStyle = {
+    width: "100%",
+    minWidth: 0,
+    height: "40px",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    border: "1px solid var(--input-border, #cbd5e1)",
+    background: "var(--surface, #ffffff)",
+    color: "inherit",
+    fontSize: "0.87rem",
+    boxSizing: "border-box",
+  };
+  const monoReadonlyStyle = {
+    ...textInputStyle,
+    background: "var(--surface-subtle, #f8fafc)",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontSize: "0.8rem",
+  };
+  const rowWithBtnStyle = {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    width: "100%",
+    minWidth: 0,
+  };
+  const badgePill = (kind) => ({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    padding: "4px 11px",
+    borderRadius: "999px",
+    fontSize: "0.76rem",
+    fontWeight: 700,
+    background:
+      kind === "ok"
+        ? "rgba(15, 159, 110, 0.14)"
+        : kind === "warn"
+        ? "rgba(245, 158, 11, 0.16)"
+        : kind === "err"
+        ? "rgba(220, 38, 38, 0.13)"
+        : "rgba(148, 163, 184, 0.16)",
+    color:
+      kind === "ok"
+        ? "#0f766e"
+        : kind === "warn"
+        ? "#b45309"
+        : kind === "err"
+        ? "#b91c1c"
+        : "#475569",
+  });
+
+  const waTokenSaved = catalog.some((x) => x.keyName === "WHATSAPP_ACCESS_TOKEN" && x.ok);
+  const waPhoneIdSaved = catalog.some((x) => x.keyName === "WHATSAPP_PHONE_NUMBER_ID" && x.ok);
+  const tgTokenSaved = catalog.some((x) => x.keyName === "TELEGRAM_BOT_TOKEN" && x.ok);
+  const tgChatIdSaved = catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok);
+  const tgNeedsInitialSetup = !details?.__telegram_bot_ok && !tgTokenSaved;
 
   return (
     <>
@@ -6179,7 +6272,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
         )}
 
         {catFilter === "messaging" ? (
-          <div style={{ display: "grid", gap: "14px", marginTop: "12px" }}>
+          <div style={{ display: "grid", gap: "16px", marginTop: "12px" }}>
             <div
               style={{
                 display: "flex",
@@ -6196,10 +6289,10 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.83rem" }}>
                 <strong>Live Messaging Status (WhatsApp &amp; Telegram)</strong>
                 <span className="muted">
-                  {checking ? "Probing Meta Graph & Telegram Bot API…" : checkedAt ? `Synced ${formatDate(checkedAt)}` : "Ready"}
+                  {checking ? "Checking Meta & Telegram APIs…" : checkedAt ? `Last checked ${formatDate(checkedAt)}` : "Ready"}
                 </span>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                 <label className="check" style={{ margin: 0, minHeight: "30px", fontSize: "0.81rem" }}>
                   <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
                   <span>Auto-sync saved keys to GitHub &amp; Edge</span>
@@ -6207,61 +6300,55 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                 <button
                   type="button"
                   className="secondary compact-btn"
-                  disabled={checking || govBusy}
+                  disabled={checking}
                   onClick={() => runLiveCheck(true)}
                 >
-                  {checking ? "↻ Refreshing WA & TG…" : "↻ Refresh Both (WA + TG)"}
+                  {checking ? "↻ Refreshing Both…" : "↻ Refresh Both (WA + TG)"}
                 </button>
               </div>
             </div>
 
-            <div className="two-col" style={{ gap: "16px", alignItems: "start" }}>
-              {/* ================= LEFT CARD: WHATSAPP CLOUD API ================= */}
-              <div className="secret-setup-card">
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+                gap: "18px",
+                alignItems: "start",
+              }}
+            >
+              {/* ================= LEFT CARD: WHATSAPP SETUP ================= */}
+              <div style={cardBoxStyle}>
                 <div>
-                  <span className="section-label">META WHATSAPP CLOUD API · STEP 1 &amp; STEP 2</span>
-                  <h3 style={{ margin: "4px 0 8px" }}>WhatsApp Webhook &amp; Free Dev Number Setup</h3>
-                  <div className="secret-status-strip">
+                  <span className="section-label">WHATSAPP CLOUD API (FREE META TEST NUMBER)</span>
+                  <h3 style={{ margin: "4px 0 10px" }}>1. WhatsApp OTP Setup</h3>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
                     {checking ? (
-                      <span className="secret-pill neutral">↻ Checking Meta WhatsApp API…</span>
+                      <span style={badgePill("neutral")}>↻ Checking WhatsApp API…</span>
                     ) : (
                       <>
-                        <span
-                          className={`secret-pill ${
-                            details?.__whatsapp_live_ok
-                              ? "ok"
-                              : catalog.some((x) => x.keyName === "WHATSAPP_ACCESS_TOKEN" && x.ok)
-                              ? "warn"
-                              : "neutral"
-                          }`}
-                        >
+                        <span style={badgePill(details?.__whatsapp_live_ok ? "ok" : waTokenSaved ? "warn" : "err")}>
                           {details?.__whatsapp_live_ok
-                            ? `✓ Meta API Verified${details.__whatsapp_display_phone ? ` (${details.__whatsapp_display_phone})` : ""}`
-                            : catalog.some((x) => x.keyName === "WHATSAPP_ACCESS_TOKEN" && x.ok)
-                            ? "Token Saved (Click Refresh to verify)"
-                            : "Token Not Set"}
+                            ? `✓ Token Verified${details.__whatsapp_display_phone ? ` (${details.__whatsapp_display_phone})` : ""}`
+                            : waTokenSaved
+                            ? "Token Saved"
+                            : "1. Token Missing"}
                         </span>
-                        <span
-                          className={`secret-pill ${
-                            catalog.some((x) => x.keyName === "WHATSAPP_PHONE_NUMBER_ID" && x.ok) ? "ok" : "neutral"
-                          }`}
-                        >
-                          {catalog.some((x) => x.keyName === "WHATSAPP_PHONE_NUMBER_ID" && x.ok)
-                            ? `✓ Phone ID${details?.__whatsapp_phone_id_hint ? ` (${details.__whatsapp_phone_id_hint})` : ""}`
-                            : "Phone ID Not Set"}
+                        <span style={badgePill(waPhoneIdSaved ? "ok" : "err")}>
+                          {waPhoneIdSaved
+                            ? `✓ Phone ID (${details?.__whatsapp_phone_id_hint || "Set"})`
+                            : "2. Phone ID Missing"}
                         </span>
                         {details?.__whatsapp_default_phone_hint && (
-                          <span className="secret-pill ok">✓ Default: {details.__whatsapp_default_phone_hint}</span>
-                        )}
-                        {Number(details?.__whatsapp_active_24h_count || 0) > 0 && (
-                          <span className="secret-pill ok">✓ {details.__whatsapp_active_24h_count} Active 24h Chat(s)</span>
+                          <span style={badgePill("ok")}>✓ To: {details.__whatsapp_default_phone_hint}</span>
                         )}
                       </>
                     )}
                   </div>
+
                   {!checking && details?.__whatsapp_live_error && (
-                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem", padding: "9px 12px" }}>
-                      Meta WhatsApp check: {details.__whatsapp_live_error}
+                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
+                      {details.__whatsapp_live_error}
                     </p>
                   )}
                   {waResult && (
@@ -6271,174 +6358,200 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                   )}
                 </div>
 
-                <ol style={{ margin: "0 0 0 18px", padding: 0, fontSize: "0.81rem", lineHeight: 1.5, color: "var(--muted, #475569)" }}>
-                  <li>
-                    In <strong>Meta → WhatsApp → Step 1 (Try it out)</strong>: paste <strong>Temporary access token</strong> and the 15-digit <strong>Phone number ID</strong> (shown under <em>From</em>) below.
-                  </li>
-                  <li>
-                    Under <strong>To</strong> in Meta Step 1, add &amp; verify your recipient number, then paste it below with country code (e.g. <code>918960185845</code>).
-                  </li>
-                  <li>
-                    In <strong>Step 2 (Configure Webhooks)</strong>, copy the <strong>Callback URL</strong> &amp; <strong>Verify Token</strong> below, click <strong>Verify and save</strong>, subscribe to <code>messages</code>, and send <strong>&quot;Hi&quot;</strong> once on WhatsApp to Meta&apos;s test number.
-                  </li>
-                </ol>
-
-                <form className="secret-subbox" onSubmit={saveWhatsappQuickConfig}>
+                {/* Clear 3-field box using div wrappers so clicks never misfire */}
+                <form style={innerBoxStyle} onSubmit={saveWhatsappQuickConfig}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <strong style={{ fontSize: "0.84rem" }}>Quick Save / Update WhatsApp Credentials</strong>
+                    <strong style={{ fontSize: "0.86rem" }}>Enter these 3 values from Meta → Step 1 (Try it out)</strong>
                     <button
                       type="button"
-                      className="link-button"
-                      style={{ margin: 0, fontSize: "0.77rem" }}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#2563eb",
+                        fontSize: "0.78rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        padding: "2px 6px",
+                      }}
                       onClick={() => setWaSetup((p) => ({ ...p, show_token: !p.show_token }))}
                     >
                       {waSetup.show_token ? "Hide token" : "Show token"}
                     </button>
                   </div>
 
-                  <label className="secret-field">
-                    <span>WhatsApp Access Token (<code>WHATSAPP_ACCESS_TOKEN</code>)</span>
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>1. Temporary Access Token (from Meta Step 1)</span>
+                    </div>
                     <input
+                      style={textInputStyle}
                       type={waSetup.show_token ? "text" : "password"}
                       autoComplete="new-password"
                       value={waSetup.access_token}
                       onChange={(e) => setWaSetup({ ...waSetup, access_token: e.target.value })}
                       placeholder={
-                        catalog.some((x) => x.keyName === "WHATSAPP_ACCESS_TOKEN" && x.ok)
-                          ? "Saved in Vault — paste new EAA... token to replace"
-                          : "Paste Meta Temporary or System User EAA... token"
+                        waTokenSaved
+                          ? "Already saved — paste new EAA... token only to update"
+                          : "Paste EAA... token from Meta → Step 1. Try it out"
                       }
                     />
-                  </label>
+                  </div>
 
-                  <div className="two-col" style={{ gap: "10px" }}>
-                    <label className="secret-field">
-                      <span>15-Digit Phone Number ID</span>
-                      <input
-                        value={waSetup.phone_number_id}
-                        onChange={(e) => setWaSetup({ ...waSetup, phone_number_id: e.target.value })}
-                        placeholder={details?.__whatsapp_phone_id_hint || "e.g. 104928374650192"}
-                      />
-                    </label>
-                    <label className="secret-field">
-                      <span>Default Admin WhatsApp</span>
-                      <input
-                        value={waSetup.default_admin_phone}
-                        onChange={(e) => setWaSetup({ ...waSetup, default_admin_phone: e.target.value })}
-                        placeholder={details?.__whatsapp_default_phone_hint || "e.g. 918960185845"}
-                      />
-                    </label>
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>2. 15-Digit Phone Number ID (under +1 555-890-4545 in Step 1)</span>
+                    </div>
+                    <input
+                      style={textInputStyle}
+                      value={waSetup.phone_number_id}
+                      onChange={(e) => setWaSetup({ ...waSetup, phone_number_id: e.target.value })}
+                      placeholder={
+                        details?.__whatsapp_phone_id_hint
+                          ? `Saved (${details.__whatsapp_phone_id_hint}) — paste to replace`
+                          : "Paste 15-digit Phone number ID (NOT the +1 555 phone number)"
+                      }
+                    />
+                  </div>
+
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>3. Your WhatsApp Mobile Number (with 91)</span>
+                    </div>
+                    <input
+                      style={textInputStyle}
+                      value={waSetup.default_admin_phone}
+                      onChange={(e) => setWaSetup({ ...waSetup, default_admin_phone: e.target.value })}
+                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845"}
+                    />
                   </div>
 
                   <div>
-                    <button type="submit" className="primary compact-btn" disabled={govBusy || checking}>
-                      {govBusy ? "Saving…" : "💾 Save WhatsApp Credentials"}
+                    <button type="submit" className="primary compact-btn" disabled={busyAction === "wa_save"}>
+                      {busyAction === "wa_save" ? "Saving WhatsApp…" : "💾 Save WhatsApp Credentials"}
                     </button>
                   </div>
                 </form>
 
-                <div className="secret-field">
-                  <span>Meta Callback URL (copy into Step 2 → Callback URL)</span>
-                  <div className="secret-input-row">
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Send Test OTP to Your WhatsApp</span>
+                  </div>
+                  <div style={rowWithBtnStyle}>
                     <input
-                      readOnly
-                      value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
-                      onClick={(e) => e.target.select()}
+                      style={{ ...textInputStyle, flex: "1 1 0%" }}
+                      value={testWaPhone}
+                      onChange={(e) => setTestWaPhone(e.target.value)}
+                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845 (blank uses saved number)"}
                     />
                     <button
                       type="button"
-                      className="secondary compact-btn"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(
-                          details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`
-                        );
-                        notify("Copied WhatsApp Callback URL!");
-                      }}
+                      className="primary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      disabled={busyAction === "wa_test"}
+                      onClick={sendTestWhatsapp}
                     >
-                      Copy
-                    </button>
-                  </div>
-                </div>
-
-                <div className="secret-field">
-                  <span>Verify Token (save here first, then paste into Step 2 → Verify token)</span>
-                  <div className="secret-input-row">
-                    <input
-                      value={verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify"}
-                      onChange={(e) => setVerifyTokenDraft(e.target.value)}
-                    />
-                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveWhatsappVerifyToken}>
-                      Save Token
-                    </button>
-                  </div>
-                </div>
-
-                <div className="secret-field">
-                  <span>Test WhatsApp Delivery (direct Meta response, no Telegram fallback)</span>
-                  <div className="secret-input-row">
-                    <input
-                      value={testWaPhone}
-                      onChange={(e) => setTestWaPhone(e.target.value)}
-                      placeholder="e.g. 918960185845 (blank uses default admin phone)"
-                    />
-                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={sendTestWhatsapp}>
-                      {govBusy ? "Testing…" : "🧪 Test WhatsApp"}
+                      {busyAction === "wa_test" ? "Sending WA…" : "🧪 Test WhatsApp"}
                     </button>
                   </div>
                   {/^[6-9]\d{9}$/.test(testWaPhone.trim()) && (
-                    <span className="secret-field-hint" style={{ color: "#0f766e", fontWeight: 600 }}>
-                      ✓ Will automatically send with India country code: +{formatPhonePreview(testWaPhone)}
-                    </span>
+                    <small style={{ color: "#0f766e", fontWeight: 600, fontSize: "0.76rem" }}>
+                      ✓ Auto-formatted with India code: +{formatPhonePreview(testWaPhone)}
+                    </small>
+                  )}
+                </div>
+
+                <div style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "12px" }}>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setShowWaWebhookBox((v) => !v)}
+                  >
+                    {showWaWebhookBox ? "▾ Hide Meta Step 2 Webhook URLs" : "▸ Show Meta Step 2 Webhook URL & Verify Token (Already Verified ✓)"}
+                  </button>
+
+                  {showWaWebhookBox && (
+                    <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
+                      <div style={fieldBlockStyle}>
+                        <div style={fieldTitleStyle}><span>Meta Step 2 Callback URL</span></div>
+                        <div style={rowWithBtnStyle}>
+                          <input
+                            readOnly
+                            style={{ ...monoReadonlyStyle, flex: "1 1 0%" }}
+                            value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
+                          />
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            style={{ height: "40px", flexShrink: 0 }}
+                            onClick={() => {
+                              navigator.clipboard?.writeText(
+                                details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`
+                              );
+                              notify("Copied WhatsApp Callback URL!");
+                            }}
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={fieldBlockStyle}>
+                        <div style={fieldTitleStyle}><span>Meta Step 2 Verify Token</span></div>
+                        <div style={rowWithBtnStyle}>
+                          <input
+                            style={{ ...textInputStyle, flex: "1 1 0%" }}
+                            value={verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify"}
+                            onChange={(e) => setVerifyTokenDraft(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            style={{ height: "40px", flexShrink: 0 }}
+                            disabled={busyAction === "wa_token"}
+                            onClick={saveWhatsappVerifyToken}
+                          >
+                            {busyAction === "wa_token" ? "Saving…" : "Save Token"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* ================= RIGHT CARD: TELEGRAM BOT & NEW BOT SWITCHER ================= */}
-              <div className="secret-setup-card">
+              {/* ================= RIGHT CARD: TELEGRAM SETUP ================= */}
+              <div style={cardBoxStyle}>
                 <div>
                   <span className="section-label">TELEGRAM BOT &amp; APPROVAL WEBHOOK</span>
-                  <h3 style={{ margin: "4px 0 8px" }}>New Telegram Bot &amp; Zero-Code Webhook Setup</h3>
-                  <div className="secret-status-strip">
+                  <h3 style={{ margin: "4px 0 10px" }}>2. Telegram Bot Setup</h3>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
                     {checking ? (
-                      <span className="secret-pill neutral">↻ Checking Telegram Bot &amp; Webhook…</span>
+                      <span style={badgePill("neutral")}>↻ Checking Telegram Bot…</span>
                     ) : (
                       <>
-                        <span
-                          className={`secret-pill ${
-                            details?.__telegram_bot_ok
-                              ? "ok"
-                              : catalog.some((x) => x.keyName === "TELEGRAM_BOT_TOKEN" && x.ok)
-                              ? "warn"
-                              : "err"
-                          }`}
-                        >
+                        <span style={badgePill(details?.__telegram_bot_ok ? "ok" : tgTokenSaved ? "warn" : "err")}>
                           {details?.__telegram_bot_ok
-                            ? `✓ Bot Active${details.__telegram_bot_username ? ` (@${details.__telegram_bot_username})` : ""}`
-                            : catalog.some((x) => x.keyName === "TELEGRAM_BOT_TOKEN" && x.ok)
-                            ? "Token Saved (Click Refresh)"
+                            ? `✓ Bot Active (@${details.__telegram_bot_username || "connected"})`
+                            : tgTokenSaved
+                            ? "Token Saved"
                             : "Bot Token Missing"}
                         </span>
-                        <span
-                          className={`secret-pill ${
-                            catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok) ? "ok" : "warn"
-                          }`}
-                        >
-                          {catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok)
-                            ? `✓ Chat ID${details?.__telegram_chat_id_hint ? ` (${details.__telegram_chat_id_hint})` : " Set"}`
+                        <span style={badgePill(tgChatIdSaved ? "ok" : "warn")}>
+                          {tgChatIdSaved
+                            ? `✓ Chat ID (${details?.__telegram_chat_id_hint || "Set"})`
                             : "Chat ID Missing"}
                         </span>
-                        <span className={`secret-pill ${details?.__telegram_webhook_active ? "ok" : "warn"}`}>
+                        <span style={badgePill(details?.__telegram_webhook_active ? "ok" : "warn")}>
                           {details?.__telegram_webhook_active ? "✓ Webhook Active" : "Webhook Not Registered"}
                         </span>
-                        {Number(details?.__telegram_pending_updates || 0) > 0 && (
-                          <span className="secret-pill neutral">{details.__telegram_pending_updates} pending</span>
-                        )}
                       </>
                     )}
                   </div>
+
                   {!checking && details?.__telegram_webhook_error && (
-                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem", padding: "9px 12px" }}>
-                      Telegram webhook note: {details.__telegram_webhook_error}
+                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
+                      {details.__telegram_webhook_error}
                     </p>
                   )}
                   {tgResult && (
@@ -6448,120 +6561,46 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                   )}
                 </div>
 
-                <p className="muted" style={{ margin: 0, fontSize: "0.81rem", lineHeight: 1.5 }}>
-                  Switching to a <strong>new Telegram Bot</strong>? Paste the new <code>@BotFather</code> token below, send <code>/start</code> to your new bot in Telegram, click <strong>Auto-Detect Chat ID</strong>, and click <strong>Save &amp; Register Webhook</strong>—no code edits or redeploys needed.
-                </p>
-
-                <form className="secret-subbox" onSubmit={saveNewTelegramConfig}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: "0.84rem" }}>Connect New / Update Telegram Bot</strong>
-                    <div style={{ display: "inline-flex", gap: "12px" }}>
-                      <button
-                        type="button"
-                        className="link-button"
-                        style={{ margin: 0, fontSize: "0.77rem" }}
-                        onClick={() => setTgSetup((p) => ({ ...p, show_token: !p.show_token }))}
-                      >
-                        {tgSetup.show_token ? "Hide token" : "Show token"}
-                      </button>
-                      <button
-                        type="button"
-                        className="link-button"
-                        style={{ margin: 0, fontSize: "0.77rem" }}
-                        onClick={() => setTgSetup((p) => ({ ...p, show_advanced: !p.show_advanced }))}
-                      >
-                        {tgSetup.show_advanced ? "Hide optional" : "Webhook options"}
-                      </button>
-                    </div>
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Send Live Test Message to Telegram</span>
                   </div>
-
-                  <label className="secret-field">
-                    <span>Bot Token (<code>TELEGRAM_BOT_TOKEN</code> from @BotFather)</span>
+                  <div style={rowWithBtnStyle}>
                     <input
-                      type={tgSetup.show_token ? "text" : "password"}
-                      autoComplete="new-password"
-                      value={tgSetup.bot_token}
-                      onChange={(e) => setTgSetup({ ...tgSetup, bot_token: e.target.value })}
-                      placeholder={
-                        details?.__telegram_bot_username
-                          ? `Active: @${details.__telegram_bot_username} — paste new 123456:ABC... token to switch`
-                          : "Paste 123456789:AAH... token from @BotFather"
-                      }
+                      style={{ ...textInputStyle, flex: "1 1 0%" }}
+                      value={testTgChat}
+                      onChange={(e) => setTestTgChat(e.target.value)}
+                      placeholder="Leave blank to use saved Admin Chat ID"
                     />
-                  </label>
-
-                  <div className="secret-field">
-                    <span>Default Admin Chat ID (<code>TELEGRAM_CHAT_ID</code>)</span>
-                    <div className="secret-input-row">
-                      <input
-                        value={tgSetup.chat_id}
-                        onChange={(e) => setTgSetup({ ...tgSetup, chat_id: e.target.value })}
-                        placeholder={
-                          details?.__telegram_chat_id_hint
-                            ? `Saved (${details.__telegram_chat_id_hint}) — enter new Chat ID or Auto-Detect`
-                            : "e.g. 612345678 — send /start to bot then click Auto-Detect"
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="secondary compact-btn"
-                        disabled={govBusy || checking}
-                        onClick={handleAutoDetectTgChatId}
-                        title="Send /start to your bot in Telegram first, then click to auto-fill your Chat ID"
-                      >
-                        🔍 Auto-Detect
-                      </button>
-                    </div>
-                  </div>
-
-                  {tgSetup.show_advanced && (
-                    <div className="two-col" style={{ gap: "10px" }}>
-                      <label className="secret-field">
-                        <span>Webhook Secret (Optional)</span>
-                        <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={tgSetup.webhook_secret}
-                          onChange={(e) => setTgSetup({ ...tgSetup, webhook_secret: e.target.value })}
-                          placeholder="TELEGRAM_WEBHOOK_SECRET"
-                        />
-                      </label>
-                      <label className="secret-field">
-                        <span>Custom Webhook URL (Optional)</span>
-                        <input
-                          value={tgSetup.webhook_url}
-                          onChange={(e) => setTgSetup({ ...tgSetup, webhook_url: e.target.value })}
-                          placeholder="Blank uses Studio built-in webhook"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <button type="submit" className="primary compact-btn" disabled={govBusy || checking}>
-                      {govBusy ? "Saving…" : "💾 Save New Bot & Register Webhook"}
+                    <button
+                      type="button"
+                      className="primary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      disabled={busyAction === "tg_test"}
+                      onClick={sendTestTelegram}
+                    >
+                      {busyAction === "tg_test" ? "Sending TG…" : "🧪 Test Telegram"}
                     </button>
                   </div>
-                </form>
+                </div>
 
-                <div className="secret-field">
-                  <span>Active Telegram Approval Webhook URL</span>
-                  <div className="secret-input-row">
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Active Telegram Approval Webhook</span>
+                  </div>
+                  <div style={rowWithBtnStyle}>
                     <input
                       readOnly
-                      value={
-                        details?.__telegram_webhook_url ||
-                        `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`
-                      }
-                      onClick={(e) => e.target.select()}
+                      style={{ ...monoReadonlyStyle, flex: "1 1 0%" }}
+                      value={details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`}
                     />
                     <button
                       type="button"
                       className="secondary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
                       onClick={() => {
                         navigator.clipboard?.writeText(
-                          details?.__telegram_webhook_url ||
-                            `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`
+                          details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`
                         );
                         notify("Copied Telegram Webhook URL!");
                       }}
@@ -6572,30 +6611,124 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                 </div>
 
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  <button type="button" className="secondary compact-btn" disabled={govBusy || checking} onClick={registerTgWebhook}>
-                    🔗 Register / Refresh Telegram Webhook
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    disabled={busyAction === "tg_webhook"}
+                    onClick={registerTgWebhook}
+                  >
+                    {busyAction === "tg_webhook" ? "Registering…" : "🔗 Refresh Telegram Webhook"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setShowTgSwitcher((v) => !v)}
+                  >
+                    {showTgSwitcher || tgNeedsInitialSetup ? "▾ Hide New Bot Form" : "🤖 Switch / Connect New Telegram Bot"}
                   </button>
                 </div>
 
-                <div className="secret-field">
-                  <span>Send Live Test Telegram Message</span>
-                  <div className="secret-input-row">
-                    <input
-                      value={testTgChat}
-                      onChange={(e) => setTestTgChat(e.target.value)}
-                      placeholder="Optional Chat ID (blank uses saved TELEGRAM_CHAT_ID)"
-                    />
-                    <button type="button" className="primary compact-btn" disabled={govBusy} onClick={sendTestTelegram}>
-                      {govBusy ? "Sending…" : "🧪 Test Telegram"}
-                    </button>
-                  </div>
-                </div>
+                {(showTgSwitcher || tgNeedsInitialSetup) && (
+                  <form style={innerBoxStyle} onSubmit={saveNewTelegramConfig}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <strong style={{ fontSize: "0.86rem" }}>Connect a New Telegram Bot (@BotFather)</strong>
+                      <div style={{ display: "inline-flex", gap: "10px" }}>
+                        <button
+                          type="button"
+                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
+                          onClick={() => setTgSetup((p) => ({ ...p, show_token: !p.show_token }))}
+                        >
+                          {tgSetup.show_token ? "Hide token" : "Show token"}
+                        </button>
+                        <button
+                          type="button"
+                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
+                          onClick={() => setTgSetup((p) => ({ ...p, show_advanced: !p.show_advanced }))}
+                        >
+                          {tgSetup.show_advanced ? "Hide advanced" : "Advanced"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={fieldBlockStyle}>
+                      <div style={fieldTitleStyle}><span>1. New Bot Token (from @BotFather)</span></div>
+                      <input
+                        style={textInputStyle}
+                        type={tgSetup.show_token ? "text" : "password"}
+                        autoComplete="new-password"
+                        value={tgSetup.bot_token}
+                        onChange={(e) => setTgSetup({ ...tgSetup, bot_token: e.target.value })}
+                        placeholder="Paste 123456789:AAH... token"
+                      />
+                    </div>
+
+                    <div style={fieldBlockStyle}>
+                      <div style={fieldTitleStyle}><span>2. Admin Chat ID (send /start to new bot, then click Auto-Detect)</span></div>
+                      <div style={rowWithBtnStyle}>
+                        <input
+                          style={{ ...textInputStyle, flex: "1 1 0%" }}
+                          value={tgSetup.chat_id}
+                          onChange={(e) => setTgSetup({ ...tgSetup, chat_id: e.target.value })}
+                          placeholder="e.g. 657123577"
+                        />
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ height: "40px", flexShrink: 0 }}
+                          disabled={busyAction === "tg_detect"}
+                          onClick={handleAutoDetectTgChatId}
+                        >
+                          {busyAction === "tg_detect" ? "Detecting…" : "🔍 Auto-Detect"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {tgSetup.show_advanced && (
+                      <div style={{ display: "grid", gap: "10px" }}>
+                        <div style={fieldBlockStyle}>
+                          <div style={fieldTitleStyle}><span>Custom Webhook Secret (Optional)</span></div>
+                          <input
+                            style={textInputStyle}
+                            type="password"
+                            autoComplete="new-password"
+                            value={tgSetup.webhook_secret}
+                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_secret: e.target.value })}
+                            placeholder="Optional TELEGRAM_WEBHOOK_SECRET"
+                          />
+                        </div>
+                        <div style={fieldBlockStyle}>
+                          <div style={fieldTitleStyle}><span>Custom Webhook URL (Optional)</span></div>
+                          <input
+                            style={textInputStyle}
+                            value={tgSetup.webhook_url}
+                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_url: e.target.value })}
+                            placeholder="Blank uses Studio built-in webhook"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <button type="submit" className="primary compact-btn" disabled={busyAction === "tg_save"}>
+                        {busyAction === "tg_save" ? "Saving New Bot…" : "💾 Save New Bot & Register Webhook"}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             </div>
           </div>
         ) : catFilter === "governance" ? (
-          <div className="two-col" style={{ marginTop: "12px", gap: "16px", alignItems: "start" }}>
-            <div className="secret-setup-card">
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+              gap: "18px",
+              marginTop: "12px",
+              alignItems: "start",
+            }}
+          >
+            <div style={cardBoxStyle}>
               <div>
                 <span className="section-label">GLOBAL &amp; ROLE TIMEZONE</span>
                 <h3 style={{ margin: "4px 0 6px" }}>Workspace Timezone Control</h3>
@@ -6603,31 +6736,31 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                   Apply timezone across all users, a specific role, or only your own account. Per-user overrides can also be edited in <strong>Users &amp; roles</strong>.
                 </p>
               </div>
-              <label className="secret-field">
-                <span>Apply scope</span>
-                <select value={tzScope} onChange={(e) => setTzScope(e.target.value)}>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Apply scope</span></div>
+                <select style={textInputStyle} value={tzScope} onChange={(e) => setTzScope(e.target.value)}>
                   <option value="all">All users (default workspace timezone)</option>
                   <option value="self">Only my account</option>
                   <option value="operator">All Operators</option>
                   <option value="viewer">All Viewers</option>
                 </select>
-              </label>
-              <label className="secret-field">
-                <span>Timezone</span>
-                <select value={tzChoice} onChange={(e) => setTzChoice(e.target.value)}>
+              </div>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Timezone</span></div>
+                <select style={textInputStyle} value={tzChoice} onChange={(e) => setTzChoice(e.target.value)}>
                   {TIMEZONE_OPTIONS.map((tz) => (
                     <option value={tz.value} key={tz.value}>{tz.label}</option>
                   ))}
                 </select>
-              </label>
-              <div className="button-row">
-                <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveTimezonePolicy}>
-                  {govBusy ? "Applying…" : "Save & Apply Timezone"}
+              </div>
+              <div>
+                <button type="button" className="primary compact-btn" disabled={busyAction === "tz_save"} onClick={saveTimezonePolicy}>
+                  {busyAction === "tz_save" ? "Applying…" : "Save & Apply Timezone"}
                 </button>
               </div>
             </div>
 
-            <div className="secret-setup-card">
+            <div style={cardBoxStyle}>
               <div>
                 <span className="section-label">SECURITY AUDIT AUTO-CLEANUP</span>
                 <h3 style={{ margin: "4px 0 6px" }}>Auto-Delete Audit Logs</h3>
@@ -6635,103 +6768,111 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                   Automatically delete older security audit entries every 3rd day (or your chosen interval) so logs stay fast and lightweight.
                 </p>
               </div>
-              <label className="secret-field">
-                <span>Retention window</span>
-                <select value={auditDays} onChange={(e) => setAuditDays(Number(e.target.value))}>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Retention window</span></div>
+                <select style={textInputStyle} value={auditDays} onChange={(e) => setAuditDays(Number(e.target.value))}>
                   <option value={1}>Delete older than 1 day</option>
                   <option value={3}>Every 3 days (Recommended)</option>
                   <option value={7}>Every 7 days</option>
                   <option value={14}>Every 14 days</option>
                   <option value={30}>Every 30 days</option>
                 </select>
-              </label>
+              </div>
               <label className="check" style={{ margin: 0 }}>
                 <input type="checkbox" checked={auditAuto} onChange={(e) => setAuditAuto(e.target.checked)} />
                 <span>Enable automatic cleanup on schedule</span>
               </label>
               <div className="button-row" style={{ flexWrap: "wrap" }}>
-                <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveAuditPolicy}>
-                  Save Auto-Delete Rule
+                <button type="button" className="primary compact-btn" disabled={busyAction === "audit_save"} onClick={saveAuditPolicy}>
+                  {busyAction === "audit_save" ? "Saving…" : "Save Auto-Delete Rule"}
                 </button>
-                <button type="button" className="secondary compact-btn" disabled={govBusy} onClick={() => purgeAuditNow(false)}>
-                  Purge &gt;{auditDays}d Now
+                <button type="button" className="secondary compact-btn" disabled={busyAction === "audit_purge"} onClick={() => purgeAuditNow(false)}>
+                  {busyAction === "audit_purge" ? "Purging…" : `Purge >${auditDays}d Now`}
                 </button>
-                <button type="button" className="danger compact-btn" disabled={govBusy} onClick={() => purgeAuditNow(true)}>
-                  Clear All Logs
+                <button type="button" className="danger compact-btn" disabled={busyAction === "audit_clear"} onClick={() => purgeAuditNow(true)}>
+                  {busyAction === "audit_clear" ? "Clearing…" : "Clear All Logs"}
                 </button>
               </div>
             </div>
           </div>
         ) : (
           <>
-        <div className="toolbar" style={{ marginBottom: "14px" }}>
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secret name or env key…" />
-          <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
-            <option value="all">All locations</option>
-            <option value="both">Synced (Supabase + GitHub)</option>
-            <option value="edge_only">In Supabase Edge Function Secrets</option>
-            <option value="supabase_only">Studio / Supabase Only</option>
-            <option value="github_only">GitHub Actions Only</option>
-            <option value="missing">Not Configured / Missing</option>
-          </select>
-        </div>
+            <div className="toolbar" style={{ marginBottom: "14px" }}>
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secret name or env key…" />
+              <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
+                <option value="all">All locations</option>
+                <option value="both">Synced (Supabase + GitHub)</option>
+                <option value="edge_only">In Supabase Edge Function Secrets</option>
+                <option value="supabase_only">Studio / Supabase Only</option>
+                <option value="github_only">GitHub Actions Only</option>
+                <option value="missing">Not Configured / Missing</option>
+              </select>
+            </div>
 
-        <div className="secret-grid" style={{ gap: "10px" }}>
-          {filteredCatalog.map((item) => {
-            const editable = user?.role === "superadmin";
-            const isOptionalMissing = !item.ok && Boolean(item.optional);
-            const canDelete = editable && item.ok && !item.keyName.startsWith("SUPABASE_URL") && !item.keyName.startsWith("SUPABASE_SERVICE");
-            return (
-              <div
-                key={item.keyName}
-                role={editable ? "button" : undefined}
-                tabIndex={editable ? 0 : undefined}
-                className={`secret-card ${item.ok ? "is-ok" : isOptionalMissing ? "" : "is-missing"}`}
-                style={{
-                  cursor: editable ? "pointer" : "default",
-                  padding: "11px 13px",
-                  ...(isOptionalMissing
-                    ? { borderColor: "rgba(148,163,184,0.35)", background: "rgba(148,163,184,0.04)" }
-                    : {}),
-                }}
-                onClick={() => editable && openItemEditor(item)}
-              >
-                <span
-                  className={`health-dot ${item.ok ? "ok" : isOptionalMissing ? "" : "missing"}`}
-                  style={isOptionalMissing ? { background: "#94a3b8" } : undefined}
-                />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                    <strong style={{ fontSize: "0.9rem" }}>{item.title}</strong>
-                    {editable && (
-                      <span style={{ display: "inline-flex", gap: "8px", flexShrink: 0 }}>
-                        <small style={{ fontWeight: 600, color: "var(--blue)" }}>{item.ok ? "Edit" : "Add"}</small>
-                        {canDelete && (
-                          <small style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }} onClick={(e) => handleDeleteSecret(item.keyName, e)}>
-                            {deletingKey === item.keyName ? "…" : "Delete"}
-                          </small>
+            <div className="secret-grid" style={{ gap: "10px" }}>
+              {filteredCatalog.map((item) => {
+                const editable = user?.role === "superadmin";
+                const isOptionalMissing = !item.ok && Boolean(item.optional);
+                const canDelete = editable && item.ok && !item.keyName.startsWith("SUPABASE_URL") && !item.keyName.startsWith("SUPABASE_SERVICE");
+                const CATEGORY_LABELS = {
+                  essential_api: "Essential API",
+                  ai_provider: "AI Provider",
+                  supabase: "Supabase Secret",
+                  github: "GitHub / Repo Secret",
+                };
+                return (
+                  <div
+                    key={item.keyName}
+                    role={editable ? "button" : undefined}
+                    tabIndex={editable ? 0 : undefined}
+                    className={`secret-card ${item.ok ? "is-ok" : isOptionalMissing ? "" : "is-missing"}`}
+                    style={{
+                      cursor: editable ? "pointer" : "default",
+                      padding: "11px 13px",
+                      ...(isOptionalMissing
+                        ? { borderColor: "rgba(148,163,184,0.35)", background: "rgba(148,163,184,0.04)" }
+                        : {}),
+                    }}
+                    onClick={() => editable && openItemEditor(item)}
+                  >
+                    <span
+                      className={`health-dot ${item.ok ? "ok" : isOptionalMissing ? "" : "missing"}`}
+                      style={isOptionalMissing ? { background: "#94a3b8" } : undefined}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                        <strong style={{ fontSize: "0.9rem" }}>{item.title}</strong>
+                        {editable && (
+                          <span style={{ display: "inline-flex", gap: "8px", flexShrink: 0 }}>
+                            <small style={{ fontWeight: 600, color: "var(--blue)" }}>{item.ok ? "Edit" : "Add"}</small>
+                            {canDelete && (
+                              <small style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }} onClick={(e) => handleDeleteSecret(item.keyName, e)}>
+                                {deletingKey === item.keyName ? "…" : "Delete"}
+                              </small>
+                            )}
+                          </span>
                         )}
-                      </span>
-                    )}
+                      </div>
+                      <div className="secret-env-key" style={{ fontSize: "0.75rem", opacity: 0.72 }}>
+                        {item.keyName} · {CATEGORY_LABELS[item.category] || "Secret"}
+                      </div>
+                      <div className="chips" style={{ marginTop: "6px" }}>
+                        {item.ok ? (
+                          <>
+                            <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>Active</span>
+                            <span style={{ fontSize: "0.74rem" }}>{item.locationLabel}</span>
+                          </>
+                        ) : isOptionalMissing ? (
+                          <span style={{ background: "rgba(148,163,184,0.16)", color: "#64748b", fontWeight: 600 }}>Optional</span>
+                        ) : (
+                          <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c", fontWeight: 700 }}>Required</span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="secret-env-key" style={{ fontSize: "0.75rem", opacity: 0.72 }}>{item.keyName}</div>
-                  <div className="chips" style={{ marginTop: "6px" }}>
-                    {item.ok ? (
-                      <>
-                        <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>Active</span>
-                        <span style={{ fontSize: "0.74rem" }}>{item.locationLabel}</span>
-                      </>
-                    ) : isOptionalMissing ? (
-                      <span style={{ background: "rgba(148,163,184,0.16)", color: "#64748b", fontWeight: 600 }}>Optional</span>
-                    ) : (
-                      <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c", fontWeight: 700 }}>Required</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
           </>
         )}
       </section>
