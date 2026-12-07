@@ -34,11 +34,14 @@ const TIMEZONE_OPTIONS = [
 
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DURATION_OPTIONS = [
+  { value: "auto", label: "Auto / Random (20–60s based on content)" },
   { value: 20, label: "20 seconds (Quick short)" },
   { value: 30, label: "30 seconds (Crisp brief)" },
   { value: 45, label: "45 seconds (Standard)" },
   { value: 60, label: "60 seconds (Full story)" },
 ];
+const parseDurationChoice = (v) => (String(v) === "auto" || String(v) === "0" ? "auto" : Number(v || 45));
+const formatDurationTag = (v) => (String(v) === "auto" || String(v) === "0" ? "Auto (20–60s)" : `${v}s`);
 
 const BASE_CINEMATIC_MODELS = [
   {
@@ -75,7 +78,9 @@ const BASE_PROVIDER_CONFIG = {
     secretKey: "GEMINI_API_KEY",
     defaultModel: "gemini-3.5-flash-lite",
     models: [
-      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Lightweight · Verified)" },
+      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Active · Recommended)" },
+      { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Active · Pro Replacement)" },
+      { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (Legacy Lite · If Enabled)" },
     ],
   },
   openrouter: {
@@ -531,7 +536,19 @@ async function callApi(action, payload = {}, session = "") {
       body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+    if (!response.ok) {
+      if (
+        session &&
+        (response.status === 401 ||
+          body?.force_logout ||
+          /suspended|disabled|session expired|signed in elsewhere/i.test(String(body?.error || "")))
+      ) {
+        window.dispatchEvent(
+          new CustomEvent("studio:force-logout", { detail: body?.error || "Session ended." })
+        );
+      }
+      throw new Error(body.error || `Request failed (${response.status})`);
+    }
     return body;
   } catch (err) {
     if (err.name === "AbortError") throw new Error(`Request timed out (${action}).`);
@@ -632,7 +649,7 @@ function Login({ onLogin }) {
     try {
       const data = await callApi("request_otp", credentials);
       setChallenge(data.challenge_id);
-      setNotice("A 6-digit code was sent to your assigned Telegram chat. It expires in 15 minutes and works only on this device.");
+      setNotice(`6-digit OTP sent instantly via ${data.delivered_via || "Telegram / WhatsApp"} (valid 15 min on this device).`);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -687,18 +704,56 @@ function Login({ onLogin }) {
     <main className="login-shell">
       <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <section className="login-brand">
-        <span className="brand-mark">AM</span>
-        <p>Private administration</p>
-        <h1>Arshad Media Studio</h1>
-        <p className="login-copy">Secure control for video generation, approvals, publishing and usage.</p>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "12px", marginBottom: "14px" }}>
+          <span className="brand-mark" style={{ boxShadow: "0 10px 28px rgba(37,99,235,0.38)" }}>AM</span>
+          <span
+            style={{
+              padding: "5px 13px",
+              borderRadius: "999px",
+              border: "1px solid rgba(56,189,248,0.38)",
+              background: "rgba(56,189,248,0.12)",
+              color: "#7dd3fc",
+              fontSize: "0.79rem",
+              fontWeight: 700,
+              letterSpacing: "0.03em",
+            }}
+          >
+            @arshadMediaStudio
+          </span>
+        </div>
+        <p style={{ letterSpacing: "0.14em", color: "#94a3b8", fontWeight: 700, fontSize: "0.76rem" }}>
+          BROADCAST &amp; AI CINEMA STUDIO
+        </p>
+        <h1 style={{ letterSpacing: "-0.02em", marginBottom: "10px" }}>Arshad Media Studio</h1>
+        <p className="login-copy" style={{ maxWidth: "430px", lineHeight: 1.55, opacity: 0.9 }}>
+          Automated 9:16 Shorts &amp; Instagram Reels production, approvals, and live analytics.
+        </p>
+        <div
+          style={{
+            marginTop: "22px",
+            paddingTop: "14px",
+            borderTop: "1px solid rgba(148,163,184,0.18)",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "0.77rem",
+            color: "#cbd5e1",
+          }}
+        >
+          <span>🎬 YouTube Shorts</span>
+          <span>·</span>
+          <span>📸 Instagram Reels</span>
+          <span>·</span>
+          <span>⚡ Instant OTP Security</span>
+        </div>
       </section>
       <section className="login-card">
-        <span className="eyebrow">SECURE ACCESS</span>
-        <h2>{mode === "change" ? "Change your password" : "Sign in, then verify with Telegram"}</h2>
-        <p className="muted">
+        <span className="eyebrow">STUDIO ACCESS</span>
+        <h2>{mode === "change" ? "Change password" : "Sign in"}</h2>
+        <p className="muted" style={{ fontSize: "0.86rem" }}>
           {mode === "change"
-            ? "Confirm your current password and Telegram OTP before setting a new password."
-            : "Single active session enforced per account. Logging in while active elsewhere lets you take over or cancel."}
+            ? "Verify with instant OTP to update your password."
+            : "Instant Telegram / WhatsApp OTP · Single active session."}
         </p>
         {!challenge ? (
           <form
@@ -758,7 +813,7 @@ function Login({ onLogin }) {
               </>
             )}
             <button className="primary wide" disabled={busy}>
-              {busy ? "Checking…" : PREVIEW ? "Open preview dashboard" : "Continue with Telegram OTP"}
+              {busy ? "Sending OTP…" : PREVIEW ? "Open preview dashboard" : "Send Instant OTP"}
             </button>
             <button
               type="button"
@@ -1642,7 +1697,7 @@ function Generate({ data, voices, session, onDone, notify }) {
     setIdeaBusy(true);
 
     const briefMatch = `${form.manual_topic} ${form.story_background}`.match(/\b(20|30|45|60)\s*(?:s|sec|secs|second|seconds)\b/i);
-    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : Number(form.duration || 45);
+    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : form.duration === "auto" ? "auto" : Number(form.duration || 45);
     if (briefMatch && effectiveDuration !== form.duration) {
       setForm((prev) => ({ ...prev, duration: effectiveDuration }));
     }
@@ -1947,10 +2002,11 @@ function Generate({ data, voices, session, onDone, notify }) {
           </label>
 
           <label style={{ opacity: isFilm ? 0.42 : 1 }}>
-            Subtitles {isFilm ? "(Disabled in Film)" : ""}
+            Subtitles / Captions {isFilm ? "(Disabled in Film)" : ""}
             <select disabled={isFilm} value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
-              <option>Hindi</option>
-              <option>English</option>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+              <option value="None">None (No captions on video)</option>
             </select>
           </label>
 
@@ -1989,7 +2045,7 @@ function Generate({ data, voices, session, onDone, notify }) {
 
           <label>
             Duration
-            <select value={form.duration} onChange={(e) => set("duration", Number(e.target.value))}>
+            <select value={form.duration} onChange={(e) => set("duration", parseDurationChoice(e.target.value))}>
               {DURATION_OPTIONS.map((d) => (
                 <option value={d.value} key={d.value}>{d.label}</option>
               ))}
@@ -2104,7 +2160,7 @@ function Generate({ data, voices, session, onDone, notify }) {
         </div>
 
         <button className="primary wide" disabled={busy}>
-          {busy ? "Queuing…" : isFilm ? `🎬 Generate ${form.duration}s AI Cinematic Film` : `Generate ${form.duration}s Short`}
+          {busy ? "Queuing…" : isFilm ? `🎬 Generate ${formatDurationTag(form.duration)} AI Cinematic Film` : `Generate ${formatDurationTag(form.duration)} Short`}
         </button>
       </aside>
     </form>
@@ -3735,6 +3791,7 @@ function Analytics({ data, reload, session, notify }) {
       end_at: range === "custom" && customEnd ? new Date(customEnd).toISOString() : undefined,
       provider,
       metric,
+      timezone: readPrefs().timezone || "Asia/Kolkata",
     });
   };
 
@@ -4245,6 +4302,46 @@ function Analytics({ data, reload, session, notify }) {
             </article>
           </section>
 
+          <section className="panel" style={{ marginTop: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+              <div>
+                <span className="section-label">PROVIDER FAILOVER &amp; ROUTING MONITOR</span>
+                <h2 style={{ margin: "2px 0 0" }}>AI &amp; Voice Failovers ({data.failovers?.length || 0})</h2>
+              </div>
+              {(!data.failovers || data.failovers.length === 0) && (
+                <span className="pill" style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>
+                  ✓ Zero failovers in this window (100% primary provider)
+                </span>
+              )}
+            </div>
+            {data.failovers?.length > 0 ? (
+              <div className="table-scroll" style={{ maxHeight: "240px", overflowY: "auto" }}>
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Exact Time</th>
+                      <th>Type</th>
+                      <th>Failover Route &amp; Reason (From → To)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.failovers.map((fo, idx) => (
+                      <tr key={`${fo.created_at}-${idx}`}>
+                        <td>{formatDate(fo.created_at)}</td>
+                        <td><strong>{fo.provider === "llm_failover" ? "AI Writer Failover" : `${fo.provider} fallback`}</strong></td>
+                        <td>{fo.details || "Switched to backup provider"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                Every request ran directly on your selected AI Director &amp; Voice engine without shifting providers. If a provider ever hits a quota/network error and shifts to a backup, the exact timestamp, target model, and reason appear here.
+              </p>
+            )}
+          </section>
+
           {data.events_log?.length > 0 && (
             <section className="panel" style={{ marginTop: "20px" }}>
               <span className="section-label">EXACT TOKEN & API TRANSACTIONS</span>
@@ -4534,7 +4631,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
         active_model: currentModelValue,
       };
       await callApi("save_settings", { settings: payload }, session);
-      notify(`Saved ${providerMeta.label} (${currentModelValue}) · ${form.duration}s default.`);
+      notify(`Saved ${providerMeta.label} (${currentModelValue}) · ${formatDurationTag(form.duration)} default.`);
       reload();
     } catch (err) {
       notify(err.message, "error");
@@ -4556,10 +4653,11 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </select>
           </label>
           <label>
-            Subtitles
+            Subtitles / Captions
             <select value={form.subtitle_language} onChange={(e) => change("subtitle_language", e.target.value)}>
-              <option>Hindi</option>
-              <option>English</option>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+              <option value="None">None (No captions on video)</option>
             </select>
           </label>
           <label>
@@ -4571,8 +4669,8 @@ function Customization({ settings, session, reload, notify, navigate }) {
             </select>
           </label>
           <label>
-            Default duration (you decide)
-            <select value={form.duration} onChange={(e) => change("duration", Number(e.target.value))}>
+            Default duration (fixed or content-auto)
+            <select value={form.duration} onChange={(e) => change("duration", parseDurationChoice(e.target.value))}>
               {DURATION_OPTIONS.map((d) => (
                 <option value={d.value} key={d.value}>{d.label}</option>
               ))}
@@ -5081,16 +5179,17 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
             </label>
 
             <label style={{ opacity: isFilm ? 0.4 : 1 }}>
-              Scheduled subtitles {isFilm ? "(Disabled in Film)" : ""}
+              Scheduled subtitles / captions {isFilm ? "(Disabled in Film)" : ""}
               <select disabled={isFilm} value={runPrefs.subtitle_language} onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}>
                 <option value="Hindi">Hindi</option>
                 <option value="English">English</option>
+                <option value="None">None (No captions on video)</option>
               </select>
             </label>
 
             <label>
               Scheduled duration
-              <select value={runPrefs.duration} onChange={(e) => setRunPrefs((p) => ({ ...p, duration: Number(e.target.value) }))}>
+              <select value={runPrefs.duration} onChange={(e) => setRunPrefs((p) => ({ ...p, duration: parseDurationChoice(e.target.value) }))}>
                 {DURATION_OPTIONS.map((d) => (
                   <option value={d.value} key={d.value}>{d.label}</option>
                 ))}
@@ -5271,7 +5370,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
             <div><dt>Exact-Minute Trigger</dt><dd style={{ color: "var(--green)" }}>Supabase pg_cron · 4x Auto-Retry</dd></div>
             <div><dt>Render Engine</dt><dd>{isFilm ? `🎬 AI Film (${runPrefs.cinematic_model})` : `${runPrefs.audio_language} · ${runPrefs.subtitle_language} subs`}</dd></div>
             <div><dt>AI Writer</dt><dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd></div>
-            <div><dt>Duration & Privacy</dt><dd>{runPrefs.duration}s · {runPrefs.privacy}</dd></div>
+            <div><dt>Duration & Privacy</dt><dd>{formatDurationTag(runPrefs.duration)} · {runPrefs.privacy}</dd></div>
           </dl>
         </div>
 
@@ -5304,6 +5403,67 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const [customName, setCustomName] = useState("");
   const [catFilter, setCatFilter] = useState("essential_api");
   const [locFilter, setLocFilter] = useState("all");
+  const [tzScope, setTzScope] = useState("all");
+  const [tzChoice, setTzChoice] = useState(() => readPrefs().timezone || "Asia/Kolkata");
+  const [auditDays, setAuditDays] = useState(3);
+  const [auditAuto, setAuditAuto] = useState(true);
+  const [govBusy, setGovBusy] = useState(false);
+
+  const saveTimezonePolicy = async () => {
+    setGovBusy(true);
+    try {
+      const payload =
+        tzScope === "all"
+          ? { scope: "all", timezone: tzChoice }
+          : tzScope === "self"
+          ? { scope: "self", timezone: tzChoice }
+          : { scope: "role", role: tzScope, timezone: tzChoice };
+      const res = await callApi("set_user_timezone", payload, session);
+      if (tzScope === "all" || tzScope === "self") {
+        const cur = readPrefs();
+        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzChoice }));
+      }
+      notify(res.message || `Timezone updated to ${tzChoice}.`);
+      onSettingsUpdated?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
+
+  const saveAuditPolicy = async () => {
+    setGovBusy(true);
+    try {
+      const res = await callApi(
+        "set_audit_retention",
+        { retention_days: Number(auditDays || 3), auto_purge: Boolean(auditAuto) },
+        session
+      );
+      notify(res.message || "Security audit retention updated.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
+
+  const purgeAuditNow = async (clearAll = false) => {
+    if (clearAll && !confirm("Clear ALL security audit log entries right now?")) return;
+    setGovBusy(true);
+    try {
+      const res = await callApi(
+        "purge_security_audit",
+        { days: Number(auditDays || 3), clear_all: clearAll },
+        session
+      );
+      notify(res.message || "Security audit cleaned.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setGovBusy(false);
+    }
+  };
   const [search, setSearch] = useState("");
   const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(() => localStorage.getItem("dismissed_edge_pat_notice") === "1");
 
@@ -5641,6 +5801,15 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
               {label} ({countByCat(key)})
             </button>
           ))}
+          {user?.role === "superadmin" && (
+            <button
+              type="button"
+              className={catFilter === "governance" ? "active" : ""}
+              onClick={() => setCatFilter("governance")}
+            >
+              ⚙️ Timezone &amp; Audit Policy
+            </button>
+          )}
         </div>
 
         {catFilter === "ai_provider" && user?.role === "superadmin" && (
@@ -5667,6 +5836,73 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
           </div>
         )}
 
+        {catFilter === "governance" ? (
+          <div className="two-col" style={{ marginTop: "12px", gap: "16px" }}>
+            <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid var(--line, #dbe3f0)" }}>
+              <span className="section-label">GLOBAL &amp; ROLE TIMEZONE</span>
+              <h3 style={{ margin: "4px 0 8px" }}>Workspace Timezone Control</h3>
+              <p className="muted" style={{ fontSize: "0.84rem", marginBottom: "12px" }}>
+                Apply timezone across all users, a specific role, or only your own account. Per-user overrides can also be edited in <strong>Users &amp; roles</strong>.
+              </p>
+              <label>
+                Apply scope
+                <select value={tzScope} onChange={(e) => setTzScope(e.target.value)}>
+                  <option value="all">All users (default workspace timezone)</option>
+                  <option value="self">Only my account</option>
+                  <option value="operator">All Operators</option>
+                  <option value="viewer">All Viewers</option>
+                </select>
+              </label>
+              <label>
+                Timezone
+                <select value={tzChoice} onChange={(e) => setTzChoice(e.target.value)}>
+                  {TIMEZONE_OPTIONS.map((tz) => (
+                    <option value={tz.value} key={tz.value}>{tz.label}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="button-row" style={{ marginTop: "12px" }}>
+                <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveTimezonePolicy}>
+                  {govBusy ? "Applying…" : "Save & Apply Timezone"}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid var(--line, #dbe3f0)" }}>
+              <span className="section-label">SECURITY AUDIT AUTO-CLEANUP</span>
+              <h3 style={{ margin: "4px 0 8px" }}>Auto-Delete Audit Logs</h3>
+              <p className="muted" style={{ fontSize: "0.84rem", marginBottom: "12px" }}>
+                Automatically delete older security audit entries every 3rd day (or your chosen interval) so logs stay fast and lightweight.
+              </p>
+              <label>
+                Retention window
+                <select value={auditDays} onChange={(e) => setAuditDays(Number(e.target.value))}>
+                  <option value={1}>Delete older than 1 day</option>
+                  <option value={3}>Every 3 days (Recommended)</option>
+                  <option value={7}>Every 7 days</option>
+                  <option value={14}>Every 14 days</option>
+                  <option value={30}>Every 30 days</option>
+                </select>
+              </label>
+              <label className="check" style={{ marginTop: "8px" }}>
+                <input type="checkbox" checked={auditAuto} onChange={(e) => setAuditAuto(e.target.checked)} />
+                <span>Enable automatic cleanup on schedule</span>
+              </label>
+              <div className="button-row" style={{ marginTop: "12px", flexWrap: "wrap" }}>
+                <button type="button" className="primary compact-btn" disabled={govBusy} onClick={saveAuditPolicy}>
+                  Save Auto-Delete Rule
+                </button>
+                <button type="button" className="secondary compact-btn" disabled={govBusy} onClick={() => purgeAuditNow(false)}>
+                  Purge &gt;{auditDays}d Now
+                </button>
+                <button type="button" className="danger compact-btn" disabled={govBusy} onClick={() => purgeAuditNow(true)}>
+                  Clear All Logs
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="toolbar" style={{ marginBottom: "14px" }}>
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secret name or env key…" />
           <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
@@ -5735,6 +5971,8 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
             );
           })}
         </div>
+          </>
+        )}
       </section>
 
       {showVideoApiModal && (
@@ -5897,7 +6135,16 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
 }
 
 function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
-  const empty = { display_name: "", username: "", password: "", role: "operator", telegram_chat_id: "" };
+  const empty = {
+    display_name: "",
+    username: "",
+    password: "",
+    role: "operator",
+    otp_channel: "telegram",
+    telegram_chat_id: "",
+    whatsapp_phone: "",
+    timezone: "Asia/Kolkata",
+  };
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -5913,6 +6160,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
   const [newPass, setNewPass] = useState("");
   const [bulkScope, setBulkScope] = useState("all");
   const [bulkMinutes, setBulkMinutes] = useState(15);
+  const [tzBulkScope, setTzBulkScope] = useState("all");
+  const [tzBulkValue, setTzBulkValue] = useState("Asia/Kolkata");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -5920,6 +6169,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
       const u = await callApi("list_users", {}, session);
       setUsers(u.users || []);
       if (u.default_session_timeout_minutes) setBulkMinutes(u.default_session_timeout_minutes);
+      if (u.default_timezone) setTzBulkValue(u.default_timezone);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -5941,8 +6191,14 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
     const matchesRole = roleFilter === "all" || u.role === roleFilter;
     const stateKey = u.is_deleted ? "deleted" : u.active === false ? "suspended" : "active";
     const matchesStatus = statusFilter === "all" || statusFilter === stateKey;
-    const hasPersonal = Boolean(u.telegram_chat_id);
-    const matchesOtp = otpFilter === "all" || (otpFilter === "personal" ? hasPersonal : !hasPersonal);
+    const hasPersonal = Boolean(u.telegram_chat_id || u.whatsapp_phone);
+    const matchesOtp =
+      otpFilter === "all" ||
+      (otpFilter === "whatsapp"
+        ? Boolean(u.whatsapp_phone)
+        : otpFilter === "personal"
+        ? hasPersonal
+        : !hasPersonal);
     return matchesQuery && matchesRole && matchesStatus && matchesOtp;
   });
 
@@ -5955,6 +6211,24 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
           : { scope: "role", role: bulkScope, minutes: Number(bulkMinutes) };
       const res = await callApi("set_session_timeout", payload, session);
       notify(res.message || "Session timeout updated.");
+      onTimeoutUpdated?.();
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyBulkTimezone = async () => {
+    setSaving(true);
+    try {
+      const payload =
+        tzBulkScope === "all"
+          ? { scope: "all", timezone: tzBulkValue }
+          : { scope: "role", role: tzBulkScope, timezone: tzBulkValue };
+      const res = await callApi("set_user_timezone", payload, session);
+      notify(res.message || "Timezone updated.");
       onTimeoutUpdated?.();
       await load();
     } catch (error) {
@@ -5993,6 +6267,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
             display_name: editUser.display_name,
             role: editUser.role,
             telegram_chat_id: editUser.telegram_chat_id,
+            whatsapp_phone: editUser.whatsapp_phone,
+            otp_channel: editUser.otp_channel,
+            timezone: editUser.timezone,
             active: editUser.active !== false,
           },
           session
@@ -6000,6 +6277,17 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
         if (newPass.trim()) {
           await callApi("reset_user_password", { user_id: editUser.id, password: newPass }, session);
         }
+      } else {
+        await callApi(
+          "update_user",
+          {
+            user_id: editUser.id,
+            whatsapp_phone: editUser.whatsapp_phone,
+            otp_channel: editUser.otp_channel,
+            timezone: editUser.timezone,
+          },
+          session
+        );
       }
       await callApi(
         "set_session_timeout",
@@ -6091,8 +6379,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
             <span>OTP Routing:</span>
             <select value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
               <option value="all">All</option>
-              <option value="central">Central Telegram</option>
-              <option value="personal">Personal Chat ID</option>
+              <option value="central">Admin Telegram</option>
+              <option value="personal">Personal TG / WA</option>
+              <option value="whatsapp">WhatsApp Enabled</option>
             </select>
           </div>
           <label className="check" style={{ margin: 0, fontSize: "0.82rem", cursor: "pointer" }}>
@@ -6127,6 +6416,28 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
           <button type="button" className="secondary compact-btn" disabled={saving} onClick={applyBulkTimeout}>
             Apply timeout
           </button>
+
+          <span className="lm-filter-label" style={{ marginLeft: "12px" }}>Timezone:</span>
+          <div className="lm-pill-select">
+            <span>Scope:</span>
+            <select value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
+              <option value="all">All users</option>
+              <option value="operator">All Operators</option>
+              <option value="viewer">All Viewers</option>
+            </select>
+          </div>
+          <select
+            value={tzBulkValue}
+            onChange={(e) => setTzBulkValue(e.target.value)}
+            style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+          >
+            {TIMEZONE_OPTIONS.map((tz) => (
+              <option value={tz.value} key={tz.value}>{tz.label}</option>
+            ))}
+          </select>
+          <button type="button" className="secondary compact-btn" disabled={saving} onClick={applyBulkTimezone}>
+            Apply timezone
+          </button>
         </div>
       </div>
 
@@ -6146,8 +6457,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
               <th>User Name</th>
               <th>Role</th>
               <th>Last Login & IP</th>
-              <th>Session Timeout</th>
-              <th>Telegram OTP Routing</th>
+              <th>Timeout &amp; TZ</th>
+              <th>OTP Routing (TG / WhatsApp)</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -6178,6 +6489,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                           ...u,
                           active: u.active !== false,
                           telegram_chat_id: u.telegram_chat_id || "",
+                          whatsapp_phone: u.whatsapp_phone || "",
+                          otp_channel: u.otp_channel || "telegram",
+                          timezone: u.timezone || "Asia/Kolkata",
                           session_timeout_minutes: u.session_timeout_minutes || 15,
                         });
                         setNewPass("");
@@ -6200,8 +6514,22 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                       <span className="muted">Never signed in</span>
                     )}
                   </td>
-                  <td>{u.session_timeout_minutes || 15}m</td>
-                  <td>{u.telegram_chat_id ? `Personal (${u.telegram_chat_id})` : <span className="muted">Central Admin Chat</span>}</td>
+                  <td>
+                    <strong>{u.session_timeout_minutes || 15}m</strong>
+                    <br />
+                    <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
+                  </td>
+                  <td>
+                    {u.otp_channel === "whatsapp" && u.whatsapp_phone ? (
+                      <span>💬 WhatsApp ({u.whatsapp_phone})</span>
+                    ) : u.otp_channel === "both" && u.whatsapp_phone ? (
+                      <span>📲 TG + WA ({u.whatsapp_phone})</span>
+                    ) : u.telegram_chat_id ? (
+                      <span>✈️ Personal TG ({u.telegram_chat_id})</span>
+                    ) : (
+                      <span className="muted">✈️ Admin Telegram</span>
+                    )}
+                  </td>
                   <td><StatusPill status={pillStatus} label={pillLabel} /></td>
                 </tr>
               );
@@ -6234,9 +6562,29 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                     <option value="viewer">Viewer</option>
                   </select>
                 </label>
-                <label className="span-two">
+                <label>
+                  OTP Verification Channel
+                  <select value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
+                    <option value="telegram">Telegram (Personal ID or Admin Chat)</option>
+                    <option value="whatsapp">WhatsApp (Free Meta Cloud / Dev Number)</option>
+                    <option value="both">Both (Telegram + WhatsApp)</option>
+                  </select>
+                </label>
+                <label>
+                  Timezone
+                  <select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option value={tz.value} key={tz.value}>{tz.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
                   Personal Telegram Chat ID <span className="optional">(optional)</span>
-                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank routes OTP to central chat" />
+                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                </label>
+                <label>
+                  WhatsApp Phone <span className="optional">(with country code)</span>
+                  <input value={form.whatsapp_phone} onChange={(e) => setForm({ ...form, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
                 </label>
               </div>
               <div className="button-row form-actions-row">
@@ -6278,15 +6626,35 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                       </select>
                     </label>
                     <label className="span-two">
-                      Personal Telegram Chat ID
-                      <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} />
-                    </label>
-                    <label className="span-two">
                       Reset password <span className="optional">(optional)</span>
                       <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
                     </label>
                   </>
                 )}
+                <label>
+                  OTP Channel
+                  <select value={editUser.otp_channel || "telegram"} onChange={(e) => setEditUser({ ...editUser, otp_channel: e.target.value })}>
+                    <option value="telegram">Telegram (Personal or Admin)</option>
+                    <option value="whatsapp">WhatsApp (Meta Cloud / Dev)</option>
+                    <option value="both">Both (Telegram + WhatsApp)</option>
+                  </select>
+                </label>
+                <label>
+                  User Timezone
+                  <select value={editUser.timezone || "Asia/Kolkata"} onChange={(e) => setEditUser({ ...editUser, timezone: e.target.value })}>
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option value={tz.value} key={tz.value}>{tz.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Personal Telegram Chat ID
+                  <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                </label>
+                <label>
+                  WhatsApp Number <span className="optional">(country code)</span>
+                  <input value={editUser.whatsapp_phone || ""} onChange={(e) => setEditUser({ ...editUser, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
+                </label>
                 <label className="span-two">
                   Session timeout (minutes, 5–720)
                   <input
@@ -6335,11 +6703,14 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [filters, setFilters] = useState({
-    category: "all",
+    category: "security",
     user: "all",
     event: "all",
     result: "all",
   });
+  const [retentionDays, setRetentionDays] = useState(3);
+  const [autoPurge, setAutoPurge] = useState(true);
+  const [purging, setPurging] = useState(false);
 
   const loadAudit = useCallback(async () => {
     setLoading(true);
@@ -6351,6 +6722,10 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
       };
       const e = await callApi("security_audit", payload, session);
       setEvents(e.events || []);
+      if (e.retention) {
+        setRetentionDays(Number(e.retention.retention_days || 3));
+        setAutoPurge(e.retention.auto_purge !== false);
+      }
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -6404,9 +6779,50 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
 
   const catLabel = {
     security: "Auth & Security",
+    failover: "AI / Voice Failover",
     studio_job: "Studio Job",
     studio_usage: "AI / API Usage",
     schedule: "Schedule",
+  };
+
+  const updateRetention = async (nextDays, nextAuto) => {
+    setPurging(true);
+    try {
+      const res = await callApi(
+        "set_audit_retention",
+        { retention_days: Number(nextDays), auto_purge: Boolean(nextAuto) },
+        session
+      );
+      setRetentionDays(Number(nextDays));
+      setAutoPurge(Boolean(nextAuto));
+      notify(res.message || "Audit retention updated.");
+      await loadAudit();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const handlePurgeNow = async (clearAll = false) => {
+    const msg = clearAll
+      ? "Clear ALL security audit entries right now?"
+      : `Delete security audit entries older than ${retentionDays} day(s)?`;
+    if (!confirm(msg)) return;
+    setPurging(true);
+    try {
+      const res = await callApi(
+        "purge_security_audit",
+        { days: Number(retentionDays), clear_all: clearAll },
+        session
+      );
+      notify(res.message || "Audit logs cleaned.");
+      await loadAudit();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setPurging(false);
+    }
   };
 
   const formatStatusLabel = (ev) => {
@@ -6499,6 +6915,44 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
           </div>
         </div>
         <span className="muted">{loading ? "Loading…" : `${visible.length} entries`}</span>
+      </div>
+
+      <div
+        className="lm-toolbar"
+        style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(148,163,184,0.2)", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}
+      >
+        <div className="lm-filter-group">
+          <span className="lm-filter-label">Auto-delete audit logs:</span>
+          <select
+            value={retentionDays}
+            disabled={purging}
+            onChange={(e) => updateRetention(Number(e.target.value), autoPurge)}
+            style={{ width: "auto", padding: "5px 10px", fontSize: "0.82rem" }}
+          >
+            <option value={1}>Every 1 day</option>
+            <option value={3}>Every 3 days</option>
+            <option value={7}>Every 7 days</option>
+            <option value={14}>Every 14 days</option>
+            <option value={30}>Every 30 days</option>
+          </select>
+          <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
+            <input
+              type="checkbox"
+              checked={autoPurge}
+              disabled={purging}
+              onChange={(e) => updateRetention(retentionDays, e.target.checked)}
+            />
+            <span>Auto-purge active</span>
+          </label>
+        </div>
+        <div className="button-row">
+          <button type="button" className="secondary compact-btn" disabled={purging} onClick={() => handlePurgeNow(false)}>
+            {purging ? "Cleaning…" : `Purge >${retentionDays}d Now`}
+          </button>
+          <button type="button" className="danger compact-btn" disabled={purging} onClick={() => handlePurgeNow(true)}>
+            Clear All Audit Logs
+          </button>
+        </div>
       </div>
 
       <div className="table-scroll">
@@ -6608,11 +7062,18 @@ export function App() {
     setPage(cleanPrefs.landingPage);
     localStorage.setItem("studio_prefs", JSON.stringify(cleanPrefs));
     localStorage.setItem("admin_active_page", cleanPrefs.landingPage);
-    notify("Preferences saved.");
+    if (session && !PREVIEW) {
+      callApi("set_user_timezone", { scope: "self", timezone: cleanPrefs.timezone }, session).catch(() => {});
+    }
+    notify("Preferences & timezone saved.");
   };
 
   const login = (token, user, timeoutMins = 15) => {
     const latestPrefs = readPrefs();
+    if (user?.timezone) {
+      latestPrefs.timezone = user.timezone;
+      localStorage.setItem("studio_prefs", JSON.stringify(latestPrefs));
+    }
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
     const mins = Math.max(5, Number(timeoutMins || 15));
@@ -6677,7 +7138,7 @@ export function App() {
         );
 
         const authErr = results.find(
-          (r) => r.status === "rejected" && /session|unauthorized|expired|elsewhere/i.test(r.reason?.message || "")
+          (r) => r.status === "rejected" && /session|unauthorized|expired|elsewhere|suspended|disabled/i.test(r.reason?.message || "")
         );
         if (authErr) {
           logout();
@@ -6690,6 +7151,14 @@ export function App() {
 
         if (byAction.me?.user) {
           localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
+        }
+        if (byAction.me?.timezone) {
+          const curP = readPrefs();
+          if (curP.timezone !== byAction.me.timezone) {
+            const updatedP = { ...curP, timezone: byAction.me.timezone };
+            localStorage.setItem("studio_prefs", JSON.stringify(updatedP));
+            setPrefs(updatedP);
+          }
         }
         if (byAction.me?.session_timeout_minutes) {
          const mins = Math.max(5, Number(byAction.me.session_timeout_minutes));
@@ -6734,6 +7203,23 @@ export function App() {
       if (/session|unauthorized|expired|elsewhere/i.test(e.message)) logout();
     }
   }, [session, logout]);
+
+  useEffect(() => {
+    const onForceLogout = (ev) => {
+      logout();
+      if (ev?.detail) notify(String(ev.detail), "error");
+    };
+    window.addEventListener("studio:force-logout", onForceLogout);
+    return () => window.removeEventListener("studio:force-logout", onForceLogout);
+  }, [logout, notify]);
+
+  useEffect(() => {
+    if (!session || PREVIEW) return;
+    const hb = setInterval(() => {
+      callApi("me", {}, session).catch(() => {});
+    }, 45_000);
+    return () => clearInterval(hb);
+  }, [session]);
 
   useEffect(() => {
     if (!session) return;
