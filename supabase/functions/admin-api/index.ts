@@ -2484,16 +2484,32 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
   };
 }
 
-async function syncGithubSecret(secretName: string, secretValue: string) {
+async function fetchGithubPublicKey(): Promise<{ key: string; key_id: string } | null> {
+  const owner = env("GITHUB_OWNER");
+  const repo = env("GITHUB_REPOSITORY");
+  const token = env("GITHUB_TOKEN");
+  if (!owner || !repo || !token) return null;
+  const base = `https://api.github.com/repos/${owner}/${repo}/actions/secrets`;
+  const keyRes = await fetch(`${base}/public-key`, { headers: ghHeaders() });
+  if (!keyRes.ok) return null;
+  const parsed = await keyRes.json().catch(() => null);
+  return parsed?.key && parsed?.key_id ? { key: String(parsed.key), key_id: String(parsed.key_id) } : null;
+}
+
+async function syncGithubSecret(
+  secretName: string,
+  secretValue: string,
+  cachedPubKey?: { key: string; key_id: string } | null
+) {
   const owner = env("GITHUB_OWNER");
   const repo = env("GITHUB_REPOSITORY");
   const token = env("GITHUB_TOKEN");
   if (!owner || !repo || !token) return { ok: false, reason: "GitHub token/repo not configured" };
 
   const base = `https://api.github.com/repos/${owner}/${repo}/actions/secrets`;
-  const keyRes = await fetch(`${base}/public-key`, { headers: ghHeaders() });
-  if (!keyRes.ok) return { ok: false, reason: `Public key fetch failed (${keyRes.status})` };
-  const { key, key_id } = await keyRes.json();
+  const pub = cachedPubKey || (await fetchGithubPublicKey());
+  if (!pub) return { ok: false, reason: "Public key fetch failed" };
+  const { key, key_id } = pub;
 
   await sodium.ready;
   const binKey = sodium.from_base64(key, sodium.base64_variants.ORIGINAL);
@@ -2548,6 +2564,23 @@ async function syncSupabaseEdgeSecret(secretName: string, secretValue: string, s
     body: JSON.stringify([{ name: secretName, value: secretValue }]),
   });
   return { ok: res.ok, skipped: false, reason: res.ok ? "" : `Supabase Edge API ${res.status}` };
+}
+
+async function syncSupabaseEdgeSecretsBatch(entries: Array<[string, string]>, stored: Record<string, string>) {
+  const { pat, projectRef, ready } = getSupabaseMgmtConfig(stored);
+  if (!ready) return { ok: false, synced: [] as string[], reason: "SUPABASE_ACCESS_TOKEN not configured" };
+  const batch = entries
+    .filter(([k, v]) => Boolean(v) && typeof v === "string" && !k.startsWith("SUPABASE_"))
+    .map(([name, value]) => ({ name, value }));
+  if (!batch.length) return { ok: true, synced: [] as string[], reason: "" };
+
+  const res = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json" },
+    body: JSON.stringify(batch),
+  });
+  if (!res.ok) return { ok: false, synced: [] as string[], reason: `Supabase Edge API ${res.status}` };
+  return { ok: true, synced: batch.map((x) => x.name), reason: "" };
 }
 
 async function deleteEverywhereSecret(secretName: string, session: any, req: Request) {
@@ -3212,33 +3245,46 @@ Deno.serve(async (req) => {
       const pushedGithub: string[] = [];
       const pushedSupabaseEdge: string[] = [];
 
+      const edgePruneKeys: string[] = [];
       for (const k of Object.keys(storedKeys)) {
         if (gh.secretsReadable && previouslySynced.has(k) && !gh.secretNames.has(k)) {
           delete storedKeys[k];
           previouslySynced.delete(k);
           pruned.push(k);
-          const { pat, projectRef, ready } = getSupabaseMgmtConfig(storedKeys);
-          if (ready && !k.startsWith("SUPABASE_")) {
-            await fetch(`https://api.supabase.com/v1/projects/${projectRef}/secrets`, {
-              method: "DELETE",
-              headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json" },
-              body: JSON.stringify([k]),
-            }).catch(() => {});
-          }
+          if (!k.startsWith("SUPABASE_")) edgePruneKeys.push(k);
         }
       }
 
-      for (const [k, v] of Object.entries(storedKeys)) {
-        if (!v || typeof v !== "string") continue;
-        const [ghRes, sbRes] = await Promise.all([
-          syncGithubSecret(k, v),
-          syncSupabaseEdgeSecret(k, v, storedKeys),
-        ]);
-        if (ghRes.ok) {
-          pushedGithub.push(k);
-          previouslySynced.add(k);
+      const mgmtPrune = getSupabaseMgmtConfig(storedKeys);
+      if (mgmtPrune.ready && edgePruneKeys.length > 0) {
+        await fetch(`https://api.supabase.com/v1/projects/${mgmtPrune.projectRef}/secrets`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${mgmtPrune.pat}`, "Content-Type": "application/json" },
+          body: JSON.stringify(edgePruneKeys),
+        }).catch(() => {});
+      }
+
+      const validEntries = Object.entries(storedKeys).filter(([, v]) => Boolean(v) && typeof v === "string") as Array<[string, string]>;
+      const [ghPubKey, sbBatchRes] = await Promise.all([
+        fetchGithubPublicKey(),
+        syncSupabaseEdgeSecretsBatch(validEntries, storedKeys),
+      ]);
+      if (sbBatchRes.ok) pushedSupabaseEdge.push(...sbBatchRes.synced);
+
+      if (ghPubKey && validEntries.length > 0) {
+        await sodium.ready;
+        for (let i = 0; i < validEntries.length; i += 6) {
+          const chunk = validEntries.slice(i, i + 6);
+          const results = await Promise.all(
+            chunk.map(async ([k, v]) => ({ k, res: await syncGithubSecret(k, v, ghPubKey) }))
+          );
+          for (const { k, res } of results) {
+            if (res.ok) {
+              pushedGithub.push(k);
+              previouslySynced.add(k);
+            }
+          }
         }
-        if (sbRes.ok && !sbRes.skipped) pushedSupabaseEdge.push(k);
       }
 
       await db.from("state").upsert([
