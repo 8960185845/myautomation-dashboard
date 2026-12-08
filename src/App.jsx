@@ -4185,13 +4185,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   );
 }
 
-const palette = ["#2563eb", "#0f9f6e", "#d97706", "#db2777", "#7c3aed", "#dc2626"];
+const palette = [
+  "#2563eb", "#0f9f6e", "#d97706", "#db2777", "#7c3aed", "#dc2626",
+  "#0891b2", "#4f46e5", "#65a30d", "#ea580c", "#0284c7", "#9333ea",
+  "#16a34a", "#e11d48",
+];
 
 function LineChart({ points = [], label, empty = "No activity in this period." }) {
   const [hoverIndex, setHoverIndex] = useState(null);
-  const [normalizeScale, setNormalizeScale] = useState(false);
+  const [normalizeScale, setNormalizeScale] = useState(true);
 
-  const series = [...new Set(points.map((p) => p.series || "Total"))].slice(0, 6);
+  const series = [...new Set(points.map((p) => p.series || "Total"))];
   const days = [...new Set(points.map((p) => p.day))].sort();
   const totals = new Map();
   const exactMap = new Map();
@@ -4320,7 +4324,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
                       points={values.map((p) => `${p.x},${p.y}`).join(" ")}
                       fill="none"
                       stroke={color}
-                      strokeWidth="1.75"
+                      strokeWidth="1.2"
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
@@ -4329,7 +4333,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
                     const isHovered = idx === hoverIndex;
                     if (p.value === 0 && !isHovered) return null;
                     return (
-                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "5" : "3.2"} fill={color} stroke="#fff" strokeWidth="1.5" />
+                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "4.2" : "2.2"} fill={color} stroke="#fff" strokeWidth="1" />
                     );
                   })}
 
@@ -8748,6 +8752,8 @@ export function App() {
   const [toast, setToast] = useState(null);
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
+  const [completedVideoAlert, setCompletedVideoAlert] = useState(null);
+  const prevOverviewRef = useRef({ status: "", jobId: "" });
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
   const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45));
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
@@ -9047,6 +9053,52 @@ export function App() {
     }
   }, [session, logout]);
 
+  const playCompletionChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [587.33, 880.0].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.32);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.35);
+      });
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!session || !ready) return;
+    const curStatus = String(store.overview?.status || "").toLowerCase();
+    const curJob = store.overview?.current_job || store.overview?.latest_job || null;
+    const curJobId = String(curJob?.id || "");
+    const prev = prevOverviewRef.current;
+
+    const wasGenerating = ["queued", "running"].includes(prev.status);
+    const isNowReady =
+      ["awaiting_approval", "uploaded", "idle"].includes(curStatus) &&
+      curJobId &&
+      (curJob?.status === "awaiting_approval" || curJob?.status === "uploaded");
+
+    if (wasGenerating && isNowReady && curJobId !== prev.jobId) {
+      playCompletionChime();
+      setCompletedVideoAlert({
+        id: curJobId,
+        title: curJob.title || "Your new video is ready",
+        status: curJob.status || curStatus,
+      });
+    }
+    prevOverviewRef.current = { status: curStatus, jobId: curJobId || prev.jobId };
+  }, [session, ready, store.overview?.status, store.overview?.current_job, store.overview?.latest_job, playCompletionChime]);
+
   useEffect(() => {
     const onForceLogout = (ev) => {
       logout();
@@ -9253,6 +9305,35 @@ export function App() {
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
+      {completedVideoAlert && (
+        <div className="modal-backdrop" onClick={() => setCompletedVideoAlert(null)}>
+          <div className="modal-card" style={{ maxWidth: "440px" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>🎬 Video Generation Complete</h3>
+              <button type="button" className="toast-close" onClick={() => setCompletedVideoAlert(null)}>×</button>
+            </div>
+            <p style={{ fontWeight: 600, margin: "4px 0 8px" }}>{completedVideoAlert.title}</p>
+            <p className="muted" style={{ fontSize: "0.86rem", margin: "0 0 16px" }}>
+              Your video finished rendering and is ready in History for preview or approval.
+            </p>
+            <div className="button-row form-actions-row">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setCompletedVideoAlert(null);
+                  navigateTo("History", "adhoc");
+                }}
+              >
+                View in History →
+              </button>
+              <button type="button" className="secondary" onClick={() => setCompletedVideoAlert(null)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div
