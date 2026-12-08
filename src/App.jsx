@@ -4191,181 +4191,408 @@ const palette = [
   "#16a34a", "#e11d48",
 ];
 
-function LineChart({ points = [], label, empty = "No activity in this period." }) {
+function LineChart({ points = [], label, empty = "No activity in this period.", allowExpand = true }) {
   const [hoverIndex, setHoverIndex] = useState(null);
   const [normalizeScale, setNormalizeScale] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [hiddenSeries, setHiddenSeries] = useState(() => new Set());
 
-  const series = [...new Set(points.map((p) => p.series || "Total"))];
-  const days = [...new Set(points.map((p) => p.day))].sort();
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
   const totals = new Map();
   const exactMap = new Map();
+  const seriesTotalMap = new Map();
 
   points.forEach((p) => {
-    const k = `${p.day}|${p.series || "Total"}`;
-    totals.set(k, (totals.get(k) || 0) + Number(p.total));
+    const val = Number(p.total || 0);
+    if (!Number.isFinite(val) || val <= 0) return;
+    const name = p.series || "Total";
+    const k = `${p.day}|${name}`;
+    totals.set(k, (totals.get(k) || 0) + val);
+    seriesTotalMap.set(name, (seriesTotalMap.get(name) || 0) + val);
     if (p.exact_at && !exactMap.has(p.day)) {
       exactMap.set(p.day, p.exact_at);
     }
   });
 
-  const globalMax = Math.max(...totals.values(), 1);
-  const seriesMaxMap = new Map();
-  series.forEach((name) => {
-    const m = Math.max(...days.map((d) => totals.get(`${d}|${name}`) || 0), 1);
-    seriesMaxMap.set(name, m);
-  });
+  // Only include series that actually have >0 value in this period
+  const allSeries = [...seriesTotalMap.entries()]
+    .filter(([, sum]) => sum > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name]) => name);
 
-  const minSeriesPeak = series.length > 1 ? Math.min(...seriesMaxMap.values()) : globalMax;
-  const hasHugeSpread = series.length > 1 && globalMax / Math.max(minSeriesPeak, 1) > 25;
+  const visibleSeries = allSeries.filter((s) => !hiddenSeries.has(s));
+  const days = [...new Set(points.filter((p) => Number(p.total || 0) > 0).map((p) => p.day))].sort();
 
-  const coords = (name) => {
-    const denom = normalizeScale ? seriesMaxMap.get(name) || 1 : globalMax;
-    return days.map((day, i) => {
-      const x = days.length === 1 ? 300 : 36 + (i * 528) / (days.length - 1);
-      const value = totals.get(`${day}|${name}`) || 0;
-      return { x, y: 180 - (value * 140) / denom, value, day, series: name };
+  const toggleSeries = (name) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else if (allSeries.length - next.size > 1) next.add(name);
+      return next;
     });
   };
 
-  const handlePointerMove = (e) => {
-    if (!days.length) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * 600;
-    if (days.length === 1) {
-      setHoverIndex(0);
-      return;
-    }
-    let closest = 0;
-    let bestDist = Infinity;
-    days.forEach((_, idx) => {
-      const px = 36 + (idx * 528) / (days.length - 1);
-      const dist = Math.abs(px - relX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        closest = idx;
+  const grandTotal = [...seriesTotalMap.values()].reduce((a, b) => a + b, 0);
+
+  const visibleValues = [];
+  const seriesMaxMap = new Map();
+  visibleSeries.forEach((name) => {
+    let smax = 0;
+    days.forEach((d) => {
+      const v = totals.get(`${d}|${name}`) || 0;
+      if (v > 0) {
+        visibleValues.push(v);
+        if (v > smax) smax = v;
       }
     });
-    setHoverIndex(closest);
+    seriesMaxMap.set(name, Math.max(smax, 1));
+  });
+
+  const globalMax = Math.max(...visibleValues, 1);
+  const minSeriesPeak = visibleSeries.length > 1 ? Math.min(...visibleSeries.map((s) => seriesMaxMap.get(s) || 1)) : globalMax;
+  const hasHugeSpread = visibleSeries.length > 1 && globalMax / Math.max(minSeriesPeak, 1) > 15;
+
+  const formatTick = (n) => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return String(Math.round(n));
   };
 
-  const activeDay = hoverIndex !== null && days[hoverIndex] ? days[hoverIndex] : null;
-  const activeExactIso = activeDay ? exactMap.get(activeDay) : null;
-  const activeTimestampLabel = activeExactIso
-    ? new Intl.DateTimeFormat("en-IN", {
-        timeZone: readPrefs().timezone || "Asia/Kolkata",
-        dateStyle: "medium",
-        timeStyle: "medium",
-      }).format(new Date(activeExactIso))
-    : activeDay;
+  const renderChartSvg = (isModal = false) => {
+    const W = isModal ? 1120 : 840;
+    const H = isModal ? 440 : 250;
+    const padL = 56;
+    const padR = 22;
+    const padT = 22;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
 
-  const activeX =
-    hoverIndex !== null && days.length
-      ? days.length === 1
-        ? 300
-        : 36 + (hoverIndex * 528) / (days.length - 1)
-      : null;
+    const xForIdx = (idx) => (days.length <= 1 ? padL + plotW / 2 : padL + (idx * plotW) / (days.length - 1));
+    const yForVal = (val, denom) => padT + plotH - (val / Math.max(denom, 1)) * plotH;
 
-  const activeRows = activeDay
-    ? series
-        .map((name, i) => ({
-          name,
-          color: palette[i % palette.length],
-          value: totals.get(`${activeDay}|${name}`) || 0,
-        }))
-        .sort((a, b) => b.value - a.value)
-    : [];
+    const handleMove = (e) => {
+      if (!days.length) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = ((e.clientX - rect.left) / rect.width) * W;
+      if (days.length === 1) {
+        setHoverIndex(0);
+        return;
+      }
+      let closest = 0;
+      let bestDist = Infinity;
+      days.forEach((_, idx) => {
+        const dist = Math.abs(xForIdx(idx) - relX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          closest = idx;
+        }
+      });
+      setHoverIndex(closest);
+    };
+
+    const activeDay = hoverIndex !== null && days[hoverIndex] ? days[hoverIndex] : null;
+    const activeExactIso = activeDay ? exactMap.get(activeDay) : null;
+    const activeTimestampLabel = activeExactIso
+      ? new Intl.DateTimeFormat("en-IN", {
+          timeZone: readPrefs().timezone || "Asia/Kolkata",
+          dateStyle: "medium",
+          timeStyle: "medium",
+        }).format(new Date(activeExactIso))
+      : activeDay;
+
+    const activeX = hoverIndex !== null && days.length ? xForIdx(hoverIndex) : null;
+
+    // ONLY include metrics with value > 0 in the hover tooltip (zero clutter!)
+    const activeRows = activeDay
+      ? visibleSeries
+          .map((name) => {
+            const colorIdx = allSeries.indexOf(name);
+            return {
+              name,
+              color: palette[colorIdx % palette.length],
+              value: totals.get(`${activeDay}|${name}`) || 0,
+            };
+          })
+          .filter((r) => r.value > 0)
+          .sort((a, b) => b.value - a.value)
+      : [];
+
+    const yTicks = [1, 0.75, 0.5, 0.25, 0];
+    const xLabelIdxs =
+      days.length <= 5
+        ? days.map((_, i) => i)
+        : [0, Math.floor((days.length - 1) * 0.25), Math.floor((days.length - 1) * 0.5), Math.floor((days.length - 1) * 0.75), days.length - 1];
+
+    return (
+      <div
+        className="chart-stage"
+        style={{ position: "relative", width: "100%", userSelect: "none" }}
+        onMouseMove={handleMove}
+        onMouseLeave={() => setHoverIndex(null)}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }} role="img" aria-label={label}>
+          {yTicks.map((ratio) => {
+            const y = padT + plotH * (1 - ratio);
+            const tickText = normalizeScale && visibleSeries.length > 1 ? `${Math.round(ratio * 100)}%` : formatTick(globalMax * ratio);
+            return (
+              <g key={ratio}>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="rgba(148,163,184,0.22)" strokeWidth="1" strokeDasharray={ratio === 0 ? undefined : "3 3"} />
+                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="#64748b">
+                  {tickText}
+                </text>
+              </g>
+            );
+          })}
+
+          {activeX !== null && (
+            <line x1={activeX} y1={padT} x2={activeX} y2={padT + plotH} stroke="#64748b" strokeWidth="1" strokeDasharray="3 3" />
+          )}
+
+          {visibleSeries.map((name) => {
+            const colorIdx = allSeries.indexOf(name);
+            const color = palette[colorIdx % palette.length];
+            const denom = normalizeScale && visibleSeries.length > 1 ? seriesMaxMap.get(name) || 1 : globalMax;
+            // Connect ONLY timestamps where this series actually has >0 data (clean LogicMonitor-style trend without 0-drop sawtooth!)
+            const pts = [];
+            days.forEach((d, idx) => {
+              const v = totals.get(`${d}|${name}`) || 0;
+              if (v > 0) {
+                pts.push({ x: xForIdx(idx), y: yForVal(v, denom), value: v, idx, day: d });
+              }
+            });
+            return (
+              <g key={name}>
+                {pts.length > 1 && (
+                  <polyline
+                    points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={isModal ? "1.8" : "1.35"}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+                {pts.map((p) => {
+                  const isHov = p.idx === hoverIndex;
+                  return (
+                    <circle
+                      key={p.day}
+                      cx={p.x}
+                      cy={p.y}
+                      r={isHov ? "4.8" : pts.length === 1 ? "3.8" : "2.4"}
+                      fill={color}
+                      stroke="#ffffff"
+                      strokeWidth="1.2"
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
+
+          {[...new Set(xLabelIdxs)].map((idx) => (
+            <text
+              key={idx}
+              x={xForIdx(idx)}
+              y={H - 10}
+              textAnchor={idx === 0 ? "start" : idx === days.length - 1 ? "end" : "middle"}
+              fontSize="10.5"
+              fill="#64748b"
+            >
+              {days[idx] || ""}
+            </text>
+          ))}
+        </svg>
+
+        {activeDay && activeRows.length > 0 && (
+          <div
+            style={{
+              position: "absolute",
+              top: "8px",
+              left: activeX / W > 0.62 ? "auto" : `${Math.min(Math.max((activeX / W) * 100 + 2, 4), 60)}%`,
+              right: activeX / W > 0.62 ? `${Math.min(Math.max((1 - activeX / W) * 100 + 2, 4), 60)}%` : "auto",
+              background: "rgba(15, 23, 42, 0.94)",
+              color: "#f8fafc",
+              padding: "9px 12px",
+              borderRadius: "10px",
+              fontSize: "0.78rem",
+              minWidth: "185px",
+              maxWidth: "280px",
+              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.28)",
+              pointerEvents: "none",
+              zIndex: 20,
+              border: "1px solid rgba(255,255,255,0.12)",
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: "6px", fontSize: "0.74rem", color: "#93c5fd" }}>{activeTimestampLabel}</div>
+            {activeRows.map((row) => (
+              <div key={row.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", marginTop: "3px" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: row.color, flexShrink: 0 }} />
+                  {row.name}
+                </span>
+                <strong style={{ flexShrink: 0 }}>{row.value.toLocaleString()}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderLegend = () => (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 10px", marginBottom: "10px" }}>
+      {allSeries.map((name, i) => {
+        const isHidden = hiddenSeries.has(name);
+        const sumVal = seriesTotalMap.get(name) || 0;
+        return (
+          <button
+            key={name}
+            type="button"
+            onClick={() => toggleSeries(name)}
+            title={isHidden ? `Show ${name}` : `Hide ${name}`}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "3px 8px",
+              borderRadius: "6px",
+              border: "1px solid var(--line, #e2e8f0)",
+              background: isHidden ? "transparent" : "var(--surface-subtle, #f8fafc)",
+              color: "inherit",
+              opacity: isHidden ? 0.42 : 1,
+              fontSize: "0.74rem",
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: palette[i % palette.length], flexShrink: 0 }} />
+            <span>{name}</span>
+            <strong style={{ fontSize: "0.72rem", opacity: 0.78 }}>{formatTick(sumVal)}</strong>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="chart">
-      <div className="chart-heading">
-        <div>
-          <span>{label}</span>
+      <div className="chart-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <span style={{ fontWeight: 600 }}>{label}</span>
           {hasHugeSpread && (
             <button
               type="button"
-              className={`scale-toggle ${normalizeScale ? "active" : ""}`}
               onClick={() => setNormalizeScale(!normalizeScale)}
+              style={{
+                padding: "3px 9px",
+                borderRadius: "6px",
+                border: "1px solid var(--line, #cbd5e1)",
+                background: normalizeScale ? "rgba(37, 99, 235, 0.1)" : "transparent",
+                color: normalizeScale ? "#2563eb" : "inherit",
+                fontSize: "0.74rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
             >
-              {normalizeScale ? "Relative trend" : "Compare scales"}
+              {normalizeScale ? "Scale: Normalized %" : "Scale: Raw"}
             </button>
           )}
         </div>
-        <strong>{points.reduce((s, p) => s + Number(p.total), 0).toLocaleString()}</strong>
-      </div>
-      {series.length > 0 && (
-        <div className="chart-legend">
-          {series.map((name, i) => (
-            <span key={name}>
-              <i style={{ background: palette[i % palette.length] }} />
-              {name}
-            </span>
-          ))}
-        </div>
-      )}
-      {points.length ? (
-        <div className="chart-stage" onMouseMove={handlePointerMove} onMouseLeave={() => setHoverIndex(null)}>
-          <svg viewBox="0 0 600 212" role="img" aria-label={label}>
-            <g className="grid-lines">
-              <line x1="36" y1="40" x2="564" y2="40" />
-              <line x1="36" y1="87" x2="564" y2="87" />
-              <line x1="36" y1="133" x2="564" y2="133" />
-              <line x1="36" y1="180" x2="564" y2="180" />
-            </g>
-            {activeX !== null && (
-              <line x1={activeX} y1="32" x2={activeX} y2="180" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 4" />
-            )}
-            {series.map((name, i) => {
-              const values = coords(name);
-              const color = palette[i % palette.length];
-              return (
-                <g key={name}>
-                  {values.length > 1 && (
-                    <polyline
-                      points={values.map((p) => `${p.x},${p.y}`).join(" ")}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth="1.2"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-                  {values.map((p, idx) => {
-                    const isHovered = idx === hoverIndex;
-                    if (p.value === 0 && !isHovered) return null;
-                    return (
-                      <circle key={p.day} cx={p.x} cy={p.y} r={isHovered ? "4.2" : "2.2"} fill={color} stroke="#fff" strokeWidth="1" />
-                    );
-                  })}
-
-                </g>
-              );
-            })}
-            <text x={days.length === 1 ? 300 : 36} y="204" textAnchor={days.length === 1 ? "middle" : "start"}>
-              {days[0] || ""}
-            </text>
-            {days.length > 1 && (
-              <text x="564" y="204" textAnchor="end">
-                {days.at(-1) || ""}
-              </text>
-            )}
-          </svg>
-          {activeDay && (
-            <div className="chart-tooltip" style={{ left: `${Math.min(Math.max((activeX / 600) * 100, 18), 82)}%` }}>
-              <div className="tooltip-date">{activeTimestampLabel}</div>
-              {activeRows.map((row) => (
-                <div className="tooltip-row" key={row.name}>
-                  <span>
-                    <i style={{ background: row.color }} />
-                    {row.name}
-                  </span>
-                  <strong>{row.value.toLocaleString()}</strong>
-                </div>
-              ))}
-            </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <strong style={{ fontSize: "1.15rem" }}>{grandTotal.toLocaleString()}</strong>
+          {allowExpand && allSeries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              title="Expand chart to full window"
+              style={{
+                padding: "4px 9px",
+                borderRadius: "7px",
+                border: "1px solid var(--line, #cbd5e1)",
+                background: "var(--surface-subtle, #f8fafc)",
+                color: "inherit",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              ⤢ Expand
+            </button>
           )}
         </div>
+      </div>
+
+      {allSeries.length > 0 ? (
+        <>
+          {renderLegend()}
+          {renderChartSvg(false)}
+        </>
       ) : (
         <div className="chart-empty">{empty}</div>
+      )}
+
+      {expanded && (
+        <div
+          className="modal-backdrop"
+          style={{ position: "fixed", inset: 0, zIndex: 9000, background: "rgba(15, 23, 42, 0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: "18px" }}
+          onClick={() => setExpanded(false)}
+        >
+          <div
+            className="panel"
+            style={{
+              width: "min(96vw, 1360px)",
+              maxHeight: "92vh",
+              overflowY: "auto",
+              padding: "22px 24px",
+              borderRadius: "16px",
+              background: "var(--surface, #ffffff)",
+              boxShadow: "0 24px 64px rgba(15, 23, 42, 0.35)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "14px" }}>
+              <div>
+                <span className="section-label">FULL-WINDOW METRICS VIEW</span>
+                <h3 style={{ margin: "2px 0 0" }}>{label}</h3>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                {hasHugeSpread && (
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setNormalizeScale(!normalizeScale)}
+                  >
+                    {normalizeScale ? "Switch to Raw Values" : "Switch to Normalized %"}
+                  </button>
+                )}
+                {hiddenSeries.size > 0 && (
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setHiddenSeries(new Set())}
+                  >
+                    Show all ({allSeries.length})
+                  </button>
+                )}
+                <button type="button" className="secondary compact-btn" onClick={() => setExpanded(false)}>
+                  ✕ Close
+                </button>
+              </div>
+            </div>
+            {renderLegend()}
+            {renderChartSvg(true)}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -4936,8 +5163,8 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
           )}
 
           <section className="analytics-grid">
-            <article className="panel">
-              <LineChart points={data.usage_daily || []} label="Provider usage over time (hover for exact time)" />
+            <article className="panel" style={{ gridColumn: "1 / -1" }}>
+              <LineChart points={data.usage_daily || []} label="Provider usage over time (click legend to toggle · hover for exact time)" />
             </article>
             <article className="panel">
               <LineChart points={data.job_daily || []} label="Video outcomes over time" />
@@ -8752,8 +8979,6 @@ export function App() {
   const [toast, setToast] = useState(null);
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
-  const [completedVideoAlert, setCompletedVideoAlert] = useState(null);
-  const prevOverviewRef = useRef({ status: "", jobId: "" });
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
   const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45));
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
@@ -9053,52 +9278,6 @@ export function App() {
     }
   }, [session, logout]);
 
-  const playCompletionChime = useCallback(() => {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const now = ctx.currentTime;
-      [587.33, 880.0].forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-        gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.14 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.32);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.14);
-        osc.stop(now + idx * 0.14 + 0.35);
-      });
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    if (!session || !ready) return;
-    const curStatus = String(store.overview?.status || "").toLowerCase();
-    const curJob = store.overview?.current_job || store.overview?.latest_job || null;
-    const curJobId = String(curJob?.id || "");
-    const prev = prevOverviewRef.current;
-
-    const wasGenerating = ["queued", "running"].includes(prev.status);
-    const isNowReady =
-      ["awaiting_approval", "uploaded", "idle"].includes(curStatus) &&
-      curJobId &&
-      (curJob?.status === "awaiting_approval" || curJob?.status === "uploaded");
-
-    if (wasGenerating && isNowReady && curJobId !== prev.jobId) {
-      playCompletionChime();
-      setCompletedVideoAlert({
-        id: curJobId,
-        title: curJob.title || "Your new video is ready",
-        status: curJob.status || curStatus,
-      });
-    }
-    prevOverviewRef.current = { status: curStatus, jobId: curJobId || prev.jobId };
-  }, [session, ready, store.overview?.status, store.overview?.current_job, store.overview?.latest_job, playCompletionChime]);
-
   useEffect(() => {
     const onForceLogout = (ev) => {
       logout();
@@ -9305,35 +9484,6 @@ export function App() {
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
-      {completedVideoAlert && (
-        <div className="modal-backdrop" onClick={() => setCompletedVideoAlert(null)}>
-          <div className="modal-card" style={{ maxWidth: "440px" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>🎬 Video Generation Complete</h3>
-              <button type="button" className="toast-close" onClick={() => setCompletedVideoAlert(null)}>×</button>
-            </div>
-            <p style={{ fontWeight: 600, margin: "4px 0 8px" }}>{completedVideoAlert.title}</p>
-            <p className="muted" style={{ fontSize: "0.86rem", margin: "0 0 16px" }}>
-              Your video finished rendering and is ready in History for preview or approval.
-            </p>
-            <div className="button-row form-actions-row">
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  setCompletedVideoAlert(null);
-                  navigateTo("History", "adhoc");
-                }}
-              >
-                View in History →
-              </button>
-              <button type="button" className="secondary" onClick={() => setCompletedVideoAlert(null)}>
-                Dismiss
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div
