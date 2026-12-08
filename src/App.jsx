@@ -5148,7 +5148,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
             <button className="primary" onClick={applyFilters}>Apply filters</button>
           </section>
 
-          {refreshing ? (
+          {refreshing && !(data.summary || []).length ? (
             <PageStructureSkeleton page="Analytics" />
           ) : (
             <section className="metrics-grid compact-metrics">
@@ -8227,7 +8227,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     gap: "5px",
     boxShadow: "none",
   };
-  if (loading) {
+  if (loading && users.length === 0) {
     return <PageStructureSkeleton page="Users & roles" />;
   }
 
@@ -8781,7 +8781,7 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
     cursor: "pointer",
   };
 
-  if (loading) {
+  if (loading && events.length === 0) {
     return <PageStructureSkeleton page="Security audit" />;
   }
 
@@ -9063,6 +9063,60 @@ export function App() {
     }
     document.title = `${page} - Arshad Media Studio`;
   }, [session, page]);
+
+  // Smooth, non-hanging Chrome-friendly 8-frame SVG tab spinner (220ms cadence avoids Chrome's favicon throttle)
+  const originalFaviconRef = useRef(null);
+  const spinnerFramesRef = useRef(null);
+  useEffect(() => {
+    let iconLink = document.querySelector("link[rel*='icon']");
+    if (!iconLink) {
+      iconLink = document.createElement("link");
+      iconLink.rel = "icon";
+      document.head.appendChild(iconLink);
+    }
+    if (originalFaviconRef.current === null) {
+      originalFaviconRef.current = iconLink.getAttribute("href") || "";
+    }
+
+    const restoreIcon = () => {
+      if (originalFaviconRef.current) {
+        iconLink.setAttribute("href", originalFaviconRef.current);
+      }
+    };
+
+    if (!isAnyLoading) {
+      restoreIcon();
+      return;
+    }
+
+    if (!spinnerFramesRef.current) {
+      spinnerFramesRef.current = Array.from({ length: 8 }, (_, idx) => {
+        const deg = idx * 45;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#dbeafe" stroke-width="3.4"/><path d="M16 5 A11 11 0 0 1 27 16" fill="none" stroke="#2563eb" stroke-width="3.6" stroke-linecap="round" transform="rotate(${deg} 16 16)"/></svg>`;
+        return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+      });
+    }
+
+    let frameIdx = 0;
+    const frames = spinnerFramesRef.current;
+    iconLink.setAttribute("href", frames[0]);
+    const timer = setInterval(() => {
+      frameIdx = (frameIdx + 1) % frames.length;
+      iconLink.setAttribute("href", frames[frameIdx]);
+    }, 220);
+
+    // Safety cap: never let the tab spinner hang indefinitely if a background request stalls
+    const safetyTimer = setTimeout(() => {
+      clearInterval(timer);
+      restoreIcon();
+    }, 8000);
+
+    return () => {
+      clearInterval(timer);
+      clearTimeout(safetyTimer);
+      restoreIcon();
+    };
+  }, [isAnyLoading]);
 
 
 
@@ -9469,10 +9523,7 @@ export function App() {
       ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
       : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
 
-  const showMasterSkeleton =
-    !ready ||
-    switchingSkeleton ||
-    (manualRefreshing && !["Secrets", "Users & roles", "Security audit", "Analytics"].includes(page));
+  const showMasterSkeleton = !ready || switchingSkeleton;
 
   return (
     <>
