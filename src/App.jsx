@@ -432,37 +432,135 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   animation: studioShimmer 1.35s ease-in-out infinite;
 }
 
-/* Sidebar real anchor links (new-tab & middle-click support) matching native button style */
-.sidebar nav a.nav-link-item {
-  display: block;
+/* YouTube-style top loading progress bar + Overview shadow skeleton shimmer */
+@keyframes ytProgressIndeterminate {
+  0% { transform: translateX(-100%) scaleX(0.35); }
+  50% { transform: translateX(15%) scaleX(0.65); }
+  100% { transform: translateX(120%) scaleX(0.4); }
+}
+.yt-top-progress-track {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 9999;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+.yt-top-progress-bar {
   width: 100%;
-  text-align: left;
-  text-decoration: none;
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 0.9rem;
-  font-weight: 500;
-  color: inherit;
-  border: 1px solid transparent;
-  transition: background 0.14s ease, color 0.14s ease;
-  box-sizing: border-box;
-}
-.sidebar nav a.nav-link-item:hover {
-  background: rgba(148, 163, 184, 0.12);
-}
-.sidebar nav a.nav-link-item.active {
-  background: var(--surface-subtle, rgba(15, 23, 42, 0.08));
-  color: var(--ink, inherit);
-  font-weight: 600;
-  border-color: var(--line, rgba(148, 163, 184, 0.28));
-}
-[data-theme="dark"] .sidebar nav a.nav-link-item.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: #f8fafc;
-  border-color: rgba(255, 255, 255, 0.14);
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb, #38bdf8, #2563eb);
+  transform-origin: left center;
+  animation: ytProgressIndeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Minimal ChatGPT-style neutral monochrome Users & Roles UI */
+/* Unified Overview-style shadow skeleton structure for ALL pages */
+.loading-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+.loading-skeleton .skeleton-card,
+.loading-skeleton .skeleton-box {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: linear-gradient(
+    90deg,
+    var(--surface, #ffffff) 0%,
+    var(--surface-subtle, #f1f5f9) 48%,
+    var(--surface, #ffffff) 100%
+  ) !important;
+  background-size: 220% 100% !important;
+  animation: studioShimmer 1.45s ease-in-out infinite !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+}
+[data-theme="dark"] .loading-skeleton .skeleton-card,
+[data-theme="dark"] .loading-skeleton .skeleton-box {
+  background: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.72) 0%,
+    rgba(51, 65, 85, 0.88) 50%,
+    rgba(30, 41, 59, 0.72) 100%
+  ) !important;
+  background-size: 220% 100% !important;
+}
+.loading-skeleton .skeleton-card {
+  min-height: 210px;
+}
+.loading-skeleton .skeleton-card.tall {
+  min-height: 290px;
+}
+.loading-skeleton .skeleton-card.compact {
+  min-height: 78px;
+}
+.loading-skeleton .skeleton-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.loading-skeleton .skeleton-two-col {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+}
+.loading-skeleton .skeleton-three-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.loading-skeleton .skeleton-box {
+  min-height: 112px;
+}
+
+/* Sidebar dark navigation anchor links — exact native button look, zero underlines or purple/blue link colors! */
+.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sidebar nav a.nav-link-item,
+.sidebar nav a.nav-link-item:link,
+.sidebar nav a.nav-link-item:visited {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  text-align: left !important;
+  text-decoration: none !important;
+  padding: 10px 14px !important;
+  border-radius: 10px !important;
+  font-family: inherit !important;
+  font-size: 0.92rem !important;
+  font-weight: 500 !important;
+  line-height: 1.35 !important;
+  color: rgba(226, 232, 240, 0.82) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  cursor: pointer !important;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
+  box-sizing: border-box !important;
+  outline: none !important;
+}
+.sidebar nav a.nav-link-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+  text-decoration: none !important;
+}
+.sidebar nav a.nav-link-item.active {
+  background: rgba(37, 99, 235, 0.24) !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-color: rgba(96, 165, 250, 0.34) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  text-decoration: none !important;
+}
+
+/* Minimal ChatGPT-style neutral monochrome Users & Roles + Security Audit UI (no loud blue filter pills!) */
 .gpt-minimal-panel {
   border: 1px solid var(--line, #e5e7eb) !important;
   box-shadow: none !important;
@@ -473,10 +571,45 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   color: #ffffff !important;
   box-shadow: none !important;
 }
+.gpt-minimal-panel .primary:hover:not(:disabled) {
+  background: #1f2937 !important;
+}
 [data-theme="dark"] .gpt-minimal-panel .primary {
   background: #f3f4f6 !important;
   border-color: #f3f4f6 !important;
   color: #111827 !important;
+}
+.gpt-minimal-panel .lm-pill-select {
+  background: var(--surface-subtle, #f8fafc) !important;
+  color: var(--ink, #111827) !important;
+  border: 1px solid var(--line, #e2e8f0) !important;
+  border-radius: 8px !important;
+  padding: 4px 10px !important;
+  box-shadow: none !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .lm-pill-select {
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: #e5e7eb !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+.gpt-minimal-panel .lm-pill-select span {
+  color: var(--muted, #64748b) !important;
+  font-weight: 500 !important;
+}
+.gpt-minimal-panel .lm-pill-select select {
+  background: transparent !important;
+  color: inherit !important;
+  font-weight: 600 !important;
+  border: none !important;
+}
+.gpt-minimal-panel .lm-search-box {
+  background: var(--surface, #ffffff) !important;
+  border: 1px solid var(--line, #e2e8f0) !important;
+  border-radius: 8px !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .lm-search-box {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 .gpt-role-chip {
   display: inline-flex;
@@ -530,10 +663,61 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   html { font-size: 14px; }
   .login-shell { grid-template-columns: 1fr !important; padding: 16px !important; gap: 16px !important; }
   .workspace { padding: 12px !important; width: 100% !important; max-width: 100vw !important; overflow-x: hidden !important; }
+  .sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: min(272px, 82vw) !important;
+    z-index: 1200 !important;
+    transform: translateX(-104%);
+    transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    overflow-y: auto !important;
+  }
+  .sidebar.open {
+    transform: translateX(0) !important;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45) !important;
+  }
   .page-header { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; padding-bottom: 12px !important; }
   .header-actions { display: flex !important; flex-wrap: wrap !important; justify-content: space-between !important; gap: 8px !important; width: 100% !important; }
   .tz-label { display: none !important; }
-  .overview-grid, .generate-layout, .analytics-grid, .two-col, .metrics-grid, .secret-grid, .voice-grid { grid-template-columns: 1fr !important; gap: 12px !important; }
+  .overview-grid, .generate-layout, .analytics-grid, .two-col, .metrics-grid, .secret-grid, .voice-grid,
+  .loading-skeleton .skeleton-metrics, .loading-skeleton .skeleton-two-col, .loading-skeleton .skeleton-three-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  .lm-toolbar, .lm-filter-group {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .lm-search-box, .lm-pill-select {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  .lm-pill-select {
+    justify-content: space-between !important;
+  }
+  .modal-card {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    max-height: 90vh !important;
+    overflow-y: auto !important;
+    padding: 16px !important;
+  }
+  .lm-tabs {
+    display: flex !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    white-space: nowrap !important;
+    max-width: 100% !important;
+    padding-bottom: 4px !important;
+  }
+  .button-row, .live-check-bar {
+    flex-wrap: wrap !important;
+    width: 100% !important;
+  }
   .span-two { grid-column: span 1 !important; }
   .panel { padding: 14px !important; border-radius: 12px !important; max-width: 100% !important; overflow-x: hidden !important; }
   .table-scroll { width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
@@ -1590,27 +1774,94 @@ function Metric({ label, value, hint }) {
   );
 }
 
-function SectionSkeleton({ rows = 4, cards = 4, label = "Refreshing live data…" }) {
-  return (
-    <div className="panel" style={{ display: "flex", flexDirection: "column", gap: "16px" }} aria-busy="true">
-      <div className="page-refresh-ribbon" style={{ marginBottom: 0 }}>
-        <RefreshArrowIcon spinning={true} />
-        <span>{label}</span>
-      </div>
-      {cards > 0 && (
-        <div className="metrics-grid">
-          {Array.from({ length: cards }).map((_, i) => (
-            <div key={i} className="shimmer-block" />
-          ))}
+function PageStructureSkeleton({ page = "Overview" }) {
+  if (page === "Generate" || page === "Schedule") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-two-col">
+          <div className="skeleton-card tall" style={{ minHeight: "420px" }} />
+          <div className="skeleton-card tall" style={{ minHeight: "420px" }} />
         </div>
-      )}
-      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-        {Array.from({ length: rows }).map((_, i) => (
-          <div key={i} className="shimmer-line" style={{ width: `${96 - (i % 3) * 11}%`, height: "20px" }} />
-        ))}
+      </div>
+    );
+  }
+  if (page === "Users & roles" || page === "Security audit") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card compact" />
+        <div className="skeleton-card tall" style={{ minHeight: "340px" }} />
+      </div>
+    );
+  }
+  if (page === "Secrets") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card compact" style={{ minHeight: "96px" }} />
+        <div className="skeleton-two-col">
+          <div className="skeleton-card" style={{ minHeight: "250px" }} />
+          <div className="skeleton-card" style={{ minHeight: "250px" }} />
+        </div>
+        <div className="skeleton-three-grid">
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+        </div>
+      </div>
+    );
+  }
+  if (page === "Analytics") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card compact" />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+        </div>
+        <div className="skeleton-two-col">
+          <div className="skeleton-card" style={{ minHeight: "240px" }} />
+          <div className="skeleton-card" style={{ minHeight: "240px" }} />
+        </div>
+      </div>
+    );
+  }
+  if (page === "History" || page === "Voice profiles") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card compact" />
+        <div className="skeleton-three-grid">
+          <div className="skeleton-card" style={{ minHeight: "230px" }} />
+          <div className="skeleton-card" style={{ minHeight: "230px" }} />
+          <div className="skeleton-card" style={{ minHeight: "230px" }} />
+        </div>
+      </div>
+    );
+  }
+  if (page === "Customization" || page === "Manual upload") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "190px" }} />
+        <div className="skeleton-card" style={{ minHeight: "220px" }} />
+      </div>
+    );
+  }
+  // Default Overview-style structure (large hero card + 4 metric boxes)
+  return (
+    <div className="loading-skeleton" aria-busy="true">
+      <div className="skeleton-card" />
+      <div className="skeleton-metrics">
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
       </div>
     </div>
   );
+}
+
+function SectionSkeleton({ page = "Overview" }) {
+  return <PageStructureSkeleton page={page} />;
 }
 
 function Overview({ data, settings, navigate, user, session, notify, reload }) {
@@ -4106,7 +4357,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
   );
 }
 
-function Analytics({ data, reload, session, notify, refreshing = false }) {
+function Analytics({ data, reload, session, notify, refreshing = false, onBusyChange }) {
   const [subTab, setSubTab] = useState("system");
   const [range, setRange] = useState("24h");
   const [customStart, setCustomStart] = useState("");
@@ -4265,16 +4516,18 @@ function Analytics({ data, reload, session, notify, refreshing = false }) {
   const topIgPosts = [...igFilteredMedia].sort((a, b) => b.views - a.views).slice(0, 8);
   const maxTopIgViews = Math.max(...topIgPosts.map((m) => m.views), 1);
 
-  const systemInitialLoading = refreshing && (!data || (!data.summary?.length && !data.usage_daily?.length && !data.events_log?.length));
+  useEffect(() => {
+    const busyNow = Boolean(ytLoading || igLoading);
+    onBusyChange?.(busyNow);
+    return () => onBusyChange?.(false);
+  }, [ytLoading, igLoading, onBusyChange]);
+
+  if (refreshing && (!data || (!data.summary?.length && !data.usage_daily?.length && !data.events_log?.length))) {
+    return <PageStructureSkeleton page="Analytics" />;
+  }
 
   return (
     <>
-      {(refreshing || ytLoading || igLoading) && (
-        <div className="page-refresh-ribbon">
-          <RefreshArrowIcon spinning={true} />
-          <span>Refreshing live analytics &amp; engagement metrics…</span>
-        </div>
-      )}
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <div className="lm-tabs" style={{ marginBottom: 0 }}>
           <button type="button" className={subTab === "system" ? "active" : ""} onClick={() => setSubTab("system")}>
@@ -4407,7 +4660,7 @@ function Analytics({ data, reload, session, notify, refreshing = false }) {
             <span className="section-label">INSTAGRAM ACCOUNT BREAKDOWN</span>
             <h2>Views, reach, likes, shares, saves & Studio origin ({igFilteredMedia.length})</h2>
             {igLoading && !igData ? (
-              <SectionSkeleton rows={4} cards={4} label="Loading live Instagram Professional insights…" />
+              <PageStructureSkeleton page="Analytics" />
             ) : igFilteredMedia.length ? (
               <div className="table-scroll">
                 <table className="lm-table">
@@ -4556,7 +4809,7 @@ function Analytics({ data, reload, session, notify, refreshing = false }) {
             <span className="section-label">YOUTUBE CHANNEL VIDEO BREAKDOWN</span>
             <h2>Video views, likes, privacy & Studio origin ({ytFilteredVideos.length})</h2>
             {ytLoading && !ytData ? (
-              <SectionSkeleton rows={4} cards={4} label="Loading live YouTube channel statistics…" />
+              <PageStructureSkeleton page="Analytics" />
             ) : ytFilteredVideos.length ? (
               <div className="table-scroll">
                 <table className="lm-table">
@@ -4654,8 +4907,8 @@ function Analytics({ data, reload, session, notify, refreshing = false }) {
             <button className="primary" onClick={applyFilters}>Apply filters</button>
           </section>
 
-          {systemInitialLoading ? (
-            <SectionSkeleton rows={5} cards={4} label="Loading AI provider & token analytics…" />
+          {refreshing ? (
+            <PageStructureSkeleton page="Analytics" />
           ) : (
             <section className="metrics-grid compact-metrics">
             {(data.summary || []).slice(0, 4).map((s) => (
@@ -5917,8 +6170,8 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   );
 }
 
-function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, settings, onSettingsUpdated, refreshTick }) {
-  const [checking, setChecking] = useState(false);
+function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, settings, onSettingsUpdated, refreshTick, onBusyChange }) {
+  const [checking, setChecking] = useState(() => !(Array.isArray(details?.__catalog) && details.__catalog.length > 0));
   const [syncingBoth, setSyncingBoth] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
   const [deletingKey, setDeletingKey] = useState("");
@@ -6571,18 +6824,18 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const tgChatIdSaved = catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok);
   const tgNeedsInitialSetup = !details?.__telegram_bot_ok && !tgTokenSaved;
 
+  useEffect(() => {
+    const busyNow = Boolean(checking || syncingBoth);
+    onBusyChange?.(busyNow);
+    return () => onBusyChange?.(false);
+  }, [checking, syncingBoth, onBusyChange]);
+
   if (checking && catalog.length === 0) {
-    return <SectionSkeleton rows={6} cards={4} label="Verifying Studio Vault, Supabase Edge, GitHub, WhatsApp & Telegram secrets…" />;
+    return <PageStructureSkeleton page="Secrets" />;
   }
 
   return (
     <>
-      {(checking || syncingBoth) && (
-        <div className="page-refresh-ribbon">
-          <RefreshArrowIcon spinning={true} />
-          <span>{syncingBoth ? "Syncing secrets across Studio Vault, Supabase Edge & GitHub…" : "Refreshing live credentials & webhook status…"}</span>
-        </div>
-      )}
       <section className="panel secret-summary">
         <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
           <div>
@@ -7469,7 +7722,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   );
 }
 
-function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
+function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
   const empty = {
     display_name: "",
     username: "",
@@ -7681,18 +7934,17 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
     }
   };
 
-  if (loading && users.length === 0) {
-    return <SectionSkeleton rows={5} cards={0} label="Loading accounts, roles & session policies…" />;
+  useEffect(() => {
+    onBusyChange?.(Boolean(loading));
+    return () => onBusyChange?.(false);
+  }, [loading, onBusyChange]);
+
+  if (loading) {
+    return <PageStructureSkeleton page="Users & roles" />;
   }
 
   return (
     <section className="panel lm-users-panel gpt-minimal-panel">
-      {loading && (
-        <div className="page-refresh-ribbon">
-          <RefreshArrowIcon spinning={true} />
-          <span>Refreshing users &amp; session policies…</span>
-        </div>
-      )}
       <div className="lm-toolbar">
         <div className="lm-filter-group">
           <div className="lm-search-box">
@@ -8038,7 +8290,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
   );
 }
 
-function SecurityAuditPage({ session, notify, refreshTick }) {
+function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -8175,18 +8427,17 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
     return ev.success ? "Active / OK" : "Blocked";
   };
 
-  if (loading && events.length === 0) {
-    return <SectionSkeleton rows={6} cards={0} label="Loading security audit & Studio activity logs…" />;
+  useEffect(() => {
+    onBusyChange?.(Boolean(loading));
+    return () => onBusyChange?.(false);
+  }, [loading, onBusyChange]);
+
+  if (loading) {
+    return <PageStructureSkeleton page="Security audit" />;
   }
 
   return (
     <section className="panel lm-users-panel gpt-minimal-panel">
-      {loading && (
-        <div className="page-refresh-ribbon">
-          <RefreshArrowIcon spinning={true} />
-          <span>Refreshing audit log entries…</span>
-        </div>
-      )}
       <div className="lm-toolbar">
         <div className="lm-filter-group">
           <div className="lm-search-box">
@@ -8370,7 +8621,9 @@ export function App() {
   const [historyTabTarget, setHistoryTabTarget] = useState(() => parseRouteFromHash()?.subTab || "");
   const [menu, setMenu] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
-  const [pageLoading, setPageLoading] = useState(false);
+  const [pageLoading, setPageLoading] = useState(!PREVIEW);
+  const [subPageBusy, setSubPageBusy] = useState(false);
+  const [switchingSkeleton, setSwitchingSkeleton] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [ready, setReady] = useState(PREVIEW);
   const [error, setError] = useState("");
@@ -8383,11 +8636,20 @@ export function App() {
   const [remainingSec, setRemainingSec] = useState(cachedTimeoutMins * 60);
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
   const toastTimer = useRef(null);
+  const visitedPagesRef = useRef(new Set(PREVIEW ? Array.from(validPages) : []));
   const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
     const targetPage = validPages.has(nextPage) ? nextPage : "Overview";
-    setPage(targetPage);
+    setPage((prev) => {
+      if (prev !== targetPage) {
+        setSubPageBusy(false);
+        if (!visitedPagesRef.current.has(targetPage)) {
+          setSwitchingSkeleton(true);
+        }
+      }
+      return targetPage;
+    });
     localStorage.setItem("admin_active_page", targetPage);
     if (targetPage === "History" && subTab) {
       setHistoryTabTarget(subTab);
@@ -8409,7 +8671,15 @@ export function App() {
     const onHashChange = () => {
       const parsed = parseRouteFromHash();
       if (parsed?.page) {
-        setPage(parsed.page);
+        setPage((prev) => {
+          if (prev !== parsed.page) {
+            setSubPageBusy(false);
+            if (!visitedPagesRef.current.has(parsed.page)) {
+              setSwitchingSkeleton(true);
+            }
+          }
+          return parsed.page;
+        });
         localStorage.setItem("admin_active_page", parsed.page);
         if (parsed.page === "History" && parsed.subTab) {
           setHistoryTabTarget(parsed.subTab);
@@ -8425,13 +8695,26 @@ export function App() {
     };
   }, []);
 
+  const isAnyLoading = Boolean(session && (!ready || pageLoading || manualRefreshing || subPageBusy || switchingSkeleton));
+
   useEffect(() => {
-    document.title = `${page} · Arshad Media Studio`;
     const expectedHash = buildPageHref(page);
-    if (!window.location.hash || (!window.location.hash.startsWith(expectedHash))) {
+    if (!window.location.hash || !window.location.hash.startsWith(expectedHash)) {
       window.history.replaceState(null, "", expectedHash);
     }
   }, [page]);
+
+  useEffect(() => {
+    if (!session) {
+      document.title = "Sign In · Arshad Media Studio";
+      return;
+    }
+    if (isAnyLoading) {
+      document.title = `⟳ Loading ${page}… · Arshad Media Studio`;
+    } else {
+      document.title = `${page} · Arshad Media Studio`;
+    }
+  }, [session, page, isAnyLoading]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -8512,11 +8795,13 @@ export function App() {
   }, [session]);
 
   const load = useCallback(
-    async (params = {}, isManual = false) => {
+    async (params = {}, isManual = false, isSilentBg = false) => {
       if (!session) return;
       let uiResetTimer;
       const startedAt = Date.now();
-      setPageLoading(true);
+      if (!isSilentBg) {
+        setPageLoading(true);
+      }
       if (isManual) {
         setManualRefreshing(true);
         setRefreshTick((t) => t + 1);
@@ -8578,7 +8863,9 @@ export function App() {
         setError(e.message);
         setReady(true);
       } finally {
+        visitedPagesRef.current.add(page);
         setPageLoading(false);
+        setSwitchingSkeleton(false);
         clearTimeout(uiResetTimer);
         if (isManual) {
           const elapsed = Date.now() - startedAt;
@@ -8629,7 +8916,7 @@ export function App() {
     const intervalMs = isBusy ? 5000 : 18000;
     const timer = setInterval(() => {
       if (page === "Overview") loadOverview();
-      else load({}, false);
+      else load({}, false, true);
     }, intervalMs);
     return () => clearInterval(timer);
   }, [session, page, store.overview?.status, loadOverview, load]);
@@ -8685,7 +8972,7 @@ export function App() {
         reload={() => load({}, false)}
       />
     ),
-    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} refreshing={pageLoading || manualRefreshing} />,
+    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} refreshing={pageLoading || manualRefreshing} onBusyChange={setSubPageBusy} />,
     Generate: (
       <Generate
         data={store.settings}
@@ -8746,6 +9033,7 @@ export function App() {
         settings={store.settings}
         onSettingsUpdated={() => load({}, false)}
         refreshTick={refreshTick}
+        onBusyChange={setSubPageBusy}
       />
     ),
     "Users & roles": (
@@ -8754,9 +9042,10 @@ export function App() {
         notify={notify}
         onTimeoutUpdated={() => load({}, false)}
         refreshTick={refreshTick}
+        onBusyChange={setSubPageBusy}
       />
     ),
-    "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} />,
+    "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} onBusyChange={setSubPageBusy} />,
   }[page];
 
   const navItems =
@@ -8766,9 +9055,19 @@ export function App() {
       ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
       : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
 
+  const showMasterSkeleton =
+    !ready ||
+    switchingSkeleton ||
+    (manualRefreshing && !["Secrets", "Users & roles", "Security audit", "Analytics"].includes(page));
+
   return (
     <div className="app-shell">
       <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
+      {isAnyLoading && (
+        <div className="yt-top-progress-track" role="progressbar" aria-label={`Loading ${page}`}>
+          <div className="yt-top-progress-bar" />
+        </div>
+      )}
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
@@ -8821,7 +9120,7 @@ export function App() {
           onToggleTheme={setTheme}
           onRefresh={() => load({}, true)}
           onLogout={logout}
-          manualRefreshing={manualRefreshing}
+          manualRefreshing={isAnyLoading}
           onMenu={() => setMenu(!menu)}
           onOpenPasswordModal={() => setPasswordModal(true)}
           onOpenPreferencesModal={() => setPrefsModal(true)}
@@ -8829,25 +9128,7 @@ export function App() {
         />
         {error && <p className="notice error global-error">{error}</p>}
         <div className="page-content">
-          {ready && manualRefreshing && !["Secrets", "Users & roles", "Security audit", "Analytics"].includes(page) && (
-            <div className="page-refresh-ribbon">
-              <RefreshArrowIcon spinning={true} />
-              <span>Refreshing {page}…</span>
-            </div>
-          )}
-          {!ready ? (
-            <div className="loading-skeleton">
-              <div className="skeleton-card" />
-              <div className="skeleton-metrics">
-                <div className="skeleton-box" />
-                <div className="skeleton-box" />
-                <div className="skeleton-box" />
-                <div className="skeleton-box" />
-              </div>
-            </div>
-          ) : (
-            content
-          )}
+          {showMasterSkeleton ? <PageStructureSkeleton page={page} /> : content}
         </div>
         <footer
           style={{
