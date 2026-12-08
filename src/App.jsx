@@ -64,14 +64,143 @@ const TIMEZONE_OPTIONS = [
 
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DURATION_OPTIONS = [
-  { value: "auto", label: "Auto / Random (20–60s based on content)" },
+  { value: "auto", label: "Auto / Random (20s+ based on content)" },
   { value: 20, label: "20 seconds (Quick short)" },
   { value: 30, label: "30 seconds (Crisp brief)" },
-  { value: 45, label: "45 seconds (Standard)" },
-  { value: 60, label: "60 seconds (Full story)" },
+  { value: 45, label: "45 seconds (Standard Short)" },
+  { value: 60, label: "60 seconds (1 min)" },
+  { value: 90, label: "90 seconds (1.5 min)" },
+  { value: 120, label: "120 seconds (2 min)" },
+  { value: 180, label: "180 seconds (3 min)" },
+  { value: 240, label: "240 seconds (4 min)" },
+  { value: 300, label: "300 seconds (5 min)" },
+  { value: 420, label: "420 seconds (7 min)" },
+  { value: 600, label: "600 seconds (10 min)" },
 ];
-const parseDurationChoice = (v) => (String(v) === "auto" || String(v) === "0" ? "auto" : Number(v || 45));
-const formatDurationTag = (v) => (String(v) === "auto" || String(v) === "0" ? "Auto (20–60s)" : `${v}s`);
+const PRESET_DURATIONS = [20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600];
+const parseDurationChoice = (v) => {
+  if (String(v) === "auto" || String(v) === "0") return "auto";
+  const num = Number(v);
+  if (!Number.isFinite(num) || num <= 0) return 45;
+  return Math.max(20, Math.round(num));
+};
+const formatDurationTag = (v) => {
+  if (String(v) === "auto" || String(v) === "0") return "Auto (20s+)";
+  const n = Math.max(20, Number(v || 45));
+  return n >= 60 ? `${n % 60 === 0 ? n / 60 : (n / 60).toFixed(1)}m (${n}s)` : `${n}s`;
+};
+
+function DurationPicker({ label = "Duration", value, onChange, disabled = false }) {
+  const isAuto = String(value) === "auto" || String(value) === "0";
+  const numericVal = isAuto ? 45 : Math.max(20, Number(value || 45));
+  const [unit, setUnit] = useState(() => (!isAuto && numericVal >= 120 && numericVal % 60 === 0 ? "min" : "sec"));
+  const [customDraft, setCustomDraft] = useState(() =>
+    isAuto ? "" : String(unit === "min" ? numericVal / 60 : numericVal)
+  );
+  const [showCustom, setShowCustom] = useState(() => !isAuto && !PRESET_DURATIONS.includes(numericVal));
+
+  useEffect(() => {
+    const autoNow = String(value) === "auto" || String(value) === "0";
+    if (autoNow) {
+      setShowCustom(false);
+      return;
+    }
+    const secNow = Math.max(20, Number(value || 45));
+    const isCustomNow = !PRESET_DURATIONS.includes(secNow);
+    setShowCustom((prev) => prev || isCustomNow);
+    setCustomDraft(String(unit === "min" ? Number((secNow / 60).toFixed(2)) : secNow));
+  }, [value, unit]);
+
+  const applyCustom = (rawStr, curUnit) => {
+    setCustomDraft(rawStr);
+    const parsed = parseFloat(rawStr);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const seconds = curUnit === "min" ? Math.round(parsed * 60) : Math.round(parsed);
+    onChange(Math.max(20, seconds));
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "6px", opacity: disabled ? 0.55 : 1 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+        <span style={{ fontWeight: 600, fontSize: "0.85rem" }}>{label}</span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            if (!showCustom) {
+              const base = isAuto ? 75 : numericVal;
+              setShowCustom(true);
+              setCustomDraft(String(unit === "min" ? Number((base / 60).toFixed(2)) : base));
+              onChange(Math.max(20, base));
+            } else {
+              setShowCustom(false);
+            }
+          }}
+          style={{
+            border: "none",
+            background: "transparent",
+            color: "#2563eb",
+            fontSize: "0.76rem",
+            fontWeight: 600,
+            cursor: disabled ? "not-allowed" : "pointer",
+            padding: 0,
+          }}
+        >
+          {showCustom ? "Use presets" : "Any custom time (20s+)"}
+        </button>
+      </div>
+
+      {!showCustom ? (
+        <select
+          disabled={disabled}
+          value={isAuto ? "auto" : numericVal}
+          onChange={(e) => onChange(parseDurationChoice(e.target.value))}
+        >
+          {DURATION_OPTIONS.map((d) => (
+            <option value={d.value} key={d.value}>{d.label}</option>
+          ))}
+        </select>
+      ) : (
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <input
+            type="number"
+            min={unit === "min" ? "0.4" : "20"}
+            step={unit === "min" ? "0.25" : "1"}
+            disabled={disabled}
+            value={customDraft}
+            onChange={(e) => applyCustom(e.target.value, unit)}
+            onBlur={() => {
+              const parsed = parseFloat(customDraft);
+              const sec = unit === "min" ? (Number.isFinite(parsed) ? Math.round(parsed * 60) : 75) : (Number.isFinite(parsed) ? Math.round(parsed) : 75);
+              const clamped = Math.max(20, sec);
+              onChange(clamped);
+              setCustomDraft(String(unit === "min" ? Number((clamped / 60).toFixed(2)) : clamped));
+            }}
+            placeholder={unit === "min" ? "e.g. 1.5 or 2.5" : "e.g. 75 or 150"}
+            style={{ flex: "1 1 0%", minWidth: 0 }}
+          />
+          <select
+            disabled={disabled}
+            value={unit}
+            onChange={(e) => {
+              const nextUnit = e.target.value;
+              setUnit(nextUnit);
+              const curSec = Math.max(20, Number(value === "auto" ? 75 : value || 75));
+              setCustomDraft(String(nextUnit === "min" ? Number((curSec / 60).toFixed(2)) : curSec));
+            }}
+            style={{ width: "auto", flexShrink: 0 }}
+          >
+            <option value="sec">Seconds (20s+)</option>
+            <option value="min">Minutes (0.4m+)</option>
+          </select>
+        </div>
+      )}
+      <small className="muted" style={{ fontSize: "0.75rem" }}>
+        Selected: <strong>{formatDurationTag(value)}</strong> · Minimum 20s, no 60s ceiling.
+      </small>
+    </div>
+  );
+}
 
 const BASE_CINEMATIC_MODELS = [
   {
@@ -2169,7 +2298,7 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     audio_language: defaults.audio_language || "English",
     subtitle_language: defaults.subtitle_language || "Hindi",
     privacy: defaults.privacy || "private",
-    duration: [20, 30, 45, 60].includes(Number(defaults.duration)) ? Number(defaults.duration) : 45,
+    duration: parseDurationChoice(defaults.duration),
     voice_id: "",
     visual_mode: defaults.visual_mode || "multi_source",
     llm_provider: initialProvider,
@@ -2197,7 +2326,7 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
       audio_language: data.audio_language || prev.audio_language,
       subtitle_language: data.subtitle_language || prev.subtitle_language,
       privacy: data.privacy || prev.privacy,
-      duration: [20, 30, 45, 60].includes(Number(data.duration)) ? Number(data.duration) : prev.duration,
+      duration: parseDurationChoice(data.duration ?? prev.duration),
       visual_mode: data.visual_mode || prev.visual_mode,
       llm_provider: prov,
       llm_model: getModelForProvider(prov, data),
@@ -2623,14 +2752,11 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
             </datalist>
           </label>
 
-          <label>
-            Duration
-            <select value={form.duration} onChange={(e) => set("duration", parseDurationChoice(e.target.value))}>
-              {DURATION_OPTIONS.map((d) => (
-                <option value={d.value} key={d.value}>{d.label}</option>
-              ))}
-            </select>
-          </label>
+          <DurationPicker
+            label="Duration"
+            value={form.duration}
+            onChange={(val) => set("duration", val)}
+          />
 
           <label>
             After approval
@@ -5629,14 +5755,11 @@ function Customization({ settings, session, reload, notify, navigate }) {
               <option>public</option>
             </select>
           </label>
-          <label>
-            Default duration (fixed or content-auto)
-            <select value={form.duration} onChange={(e) => change("duration", parseDurationChoice(e.target.value))}>
-              {DURATION_OPTIONS.map((d) => (
-                <option value={d.value} key={d.value}>{d.label}</option>
-              ))}
-            </select>
-          </label>
+          <DurationPicker
+            label="Default duration (20s+ or auto)"
+            value={form.duration}
+            onChange={(val) => change("duration", val)}
+          />
           <div className="span-two" style={{ display: "flex", flexWrap: "wrap", gap: "18px", paddingTop: "6px" }}>
             <label className="check" style={{ margin: 0 }}>
               <input
@@ -5897,9 +6020,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
     subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
     voice_id: settings?.schedule?.voice_id ?? "",
-    duration: [20, 30, 45, 60].includes(Number(settings?.schedule?.duration || settings?.duration))
-      ? Number(settings?.schedule?.duration || settings?.duration)
-      : 45,
+    duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
     privacy: settings?.schedule?.privacy || settings?.privacy || "private",
     llm_provider: initialProv,
     llm_model: settings?.schedule?.llm_model || getModelForProvider(initialProv, settings),
@@ -5923,9 +6044,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
       audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
       subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
       voice_id: settings?.schedule?.voice_id ?? "",
-      duration: [20, 30, 45, 60].includes(Number(settings?.schedule?.duration || settings?.duration))
-        ? Number(settings?.schedule?.duration || settings?.duration)
-        : 45,
+      duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
       privacy: settings?.schedule?.privacy || settings?.privacy || "private",
       llm_provider: prov,
       llm_model: settings?.schedule?.llm_model || getModelForProvider(prov, settings),
@@ -6180,14 +6299,11 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
               </select>
             </label>
 
-            <label>
-              Scheduled duration
-              <select value={runPrefs.duration} onChange={(e) => setRunPrefs((p) => ({ ...p, duration: parseDurationChoice(e.target.value) }))}>
-                {DURATION_OPTIONS.map((d) => (
-                  <option value={d.value} key={d.value}>{d.label}</option>
-                ))}
-              </select>
-            </label>
+            <DurationPicker
+              label="Scheduled duration"
+              value={runPrefs.duration}
+              onChange={(val) => setRunPrefs((p) => ({ ...p, duration: val }))}
+            />
 
             <label>
               After approval (YouTube privacy)
