@@ -4193,7 +4193,7 @@ const palette = [
 
 function LineChart({ points = [], label, empty = "No activity in this period.", allowExpand = true }) {
   const [hoverIndex, setHoverIndex] = useState(null);
-  const [normalizeScale, setNormalizeScale] = useState(true);
+  const [normalizeScale, setNormalizeScale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [hiddenSeries, setHiddenSeries] = useState(() => new Set());
 
@@ -8979,6 +8979,9 @@ export function App() {
   const [toast, setToast] = useState(null);
   const [passwordModal, setPasswordModal] = useState(false);
   const [prefsModal, setPrefsModal] = useState(false);
+  const [completedVideoAlert, setCompletedVideoAlert] = useState(null);
+  const [approvingAlert, setApprovingAlert] = useState(false);
+  const prevOverviewRef = useRef({ status: "", jobId: "" });
   const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
   const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45));
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
@@ -9061,50 +9064,7 @@ export function App() {
     document.title = `${page} - Arshad Media Studio`;
   }, [session, page]);
 
-  // Lightweight pre-baked 12-frame SVG Chrome-style tab spinner (zero canvas lag, instant restore)
-  const originalFaviconRef = useRef(null);
-  const spinnerFramesRef = useRef(null);
-  useEffect(() => {
-    let iconLink = document.querySelector("link[rel*='icon']");
-    if (!iconLink) {
-      iconLink = document.createElement("link");
-      iconLink.rel = "icon";
-      document.head.appendChild(iconLink);
-    }
-    if (originalFaviconRef.current === null) {
-      originalFaviconRef.current = iconLink.getAttribute("href") || "";
-    }
 
-    if (!isAnyLoading) {
-      if (originalFaviconRef.current) {
-        iconLink.setAttribute("href", originalFaviconRef.current);
-      }
-      return;
-    }
-
-    if (!spinnerFramesRef.current) {
-      spinnerFramesRef.current = Array.from({ length: 12 }, (_, idx) => {
-        const deg = idx * 30;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#e2e8f0" stroke-width="3.2"/><path d="M16 5 A11 11 0 1 1 6.47 21.5" fill="none" stroke="#475569" stroke-width="3.4" stroke-linecap="round" transform="rotate(${deg} 16 16)"/></svg>`;
-        return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-      });
-    }
-
-    let frameIdx = 0;
-    const frames = spinnerFramesRef.current;
-    iconLink.setAttribute("href", frames[0]);
-    const timer = setInterval(() => {
-      frameIdx = (frameIdx + 1) % frames.length;
-      iconLink.setAttribute("href", frames[frameIdx]);
-    }, 110);
-
-    return () => {
-      clearInterval(timer);
-      if (originalFaviconRef.current) {
-        iconLink.setAttribute("href", originalFaviconRef.current);
-      }
-    };
-  }, [isAnyLoading]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -9278,6 +9238,69 @@ export function App() {
     }
   }, [session, logout]);
 
+  const playCompletionChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const t0 = now + idx * 0.11;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.32, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.36);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.38);
+      });
+    } catch {}
+  }, []);
+
+  const approveFromPopup = async () => {
+    if (!completedVideoAlert?.id) return;
+    setApprovingAlert(true);
+    try {
+      const res = await callApi("approve_and_upload", { job_id: completedVideoAlert.id }, session);
+      notify(res.message || "Approved! Publishing started.");
+      setCompletedVideoAlert(null);
+      await load({}, false, true);
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setApprovingAlert(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!session || !ready) return;
+    const curStatus = String(store.overview?.status || "").toLowerCase();
+    const curJob = store.overview?.current_job || store.overview?.latest_job || null;
+    const curJobId = String(curJob?.id || "");
+    const prev = prevOverviewRef.current;
+
+    const wasGenerating = ["queued", "running"].includes(prev.status);
+    const isNowReady =
+      ["awaiting_approval", "uploaded", "idle"].includes(curStatus) &&
+      curJobId &&
+      (curJob?.status === "awaiting_approval" || curJob?.status === "uploaded");
+
+    if (wasGenerating && isNowReady && curJobId !== prev.jobId) {
+      playCompletionChime();
+      setCompletedVideoAlert({
+        id: curJobId,
+        title: curJob.title || "Your new video is ready",
+        status: curJob.status || curStatus,
+      });
+    }
+    prevOverviewRef.current = { status: curStatus, jobId: curJobId || prev.jobId };
+  }, [session, ready, store.overview?.status, store.overview?.current_job, store.overview?.latest_job, playCompletionChime]);
+
   useEffect(() => {
     const onForceLogout = (ev) => {
       logout();
@@ -9301,12 +9324,13 @@ export function App() {
   }, [session, page, load]);
 
   useEffect(() => {
-    if (!session || !["Overview", "History"].includes(page)) return;
+    if (!session) return;
     const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
+    if (!isBusy && !["Overview", "History"].includes(page)) return;
     const intervalMs = isBusy ? 5000 : 18000;
     const timer = setInterval(() => {
-      if (page === "Overview") loadOverview();
-      else load({}, false, true);
+      if (page === "History") load({}, false, true);
+      else loadOverview();
     }, intervalMs);
     return () => clearInterval(timer);
   }, [session, page, store.overview?.status, loadOverview, load]);
@@ -9484,6 +9508,82 @@ export function App() {
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
+      {completedVideoAlert && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9500,
+            background: "rgba(15, 23, 42, 0.48)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px",
+          }}
+          onClick={() => setCompletedVideoAlert(null)}
+        >
+          <div
+            className="modal-card"
+            style={{
+              maxWidth: "480px",
+              width: "100%",
+              padding: "24px",
+              borderRadius: "16px",
+              boxShadow: "0 24px 60px rgba(15, 23, 42, 0.32)",
+              border: "1px solid var(--line, #e2e8f0)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head" style={{ marginBottom: "10px" }}>
+              <div>
+                <span className="section-label" style={{ display: "block", marginBottom: "4px" }}>READY FOR REVIEW</span>
+                <h3 style={{ margin: 0 }}>🎬 Video Generation Complete</h3>
+              </div>
+              <button
+                type="button"
+                className="toast-close"
+                aria-label="Close announcement"
+                onClick={() => setCompletedVideoAlert(null)}
+                style={{ fontSize: "1.35rem", lineHeight: 1 }}
+              >
+                ×
+              </button>
+            </div>
+            <p style={{ fontWeight: 600, fontSize: "1rem", margin: "8px 0 6px" }}>{completedVideoAlert.title}</p>
+            <p className="muted" style={{ fontSize: "0.86rem", margin: "0 0 18px", lineHeight: 1.5 }}>
+              Your video finished rendering. Approve and publish right here, or open History to preview it first.
+            </p>
+            <div className="button-row form-actions-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+              {completedVideoAlert.status === "awaiting_approval" && store.user?.role !== "viewer" && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={approvingAlert}
+                  onClick={approveFromPopup}
+                >
+                  {approvingAlert ? "Approving…" : "✓ Approve & Upload"}
+                </button>
+              )}
+              <button
+                type="button"
+                className={completedVideoAlert.status === "awaiting_approval" ? "secondary" : "primary"}
+                onClick={() => {
+                  setCompletedVideoAlert(null);
+                  navigateTo("History", "adhoc");
+                }}
+              >
+                View in History →
+              </button>
+              <button type="button" className="secondary" onClick={() => setCompletedVideoAlert(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div
