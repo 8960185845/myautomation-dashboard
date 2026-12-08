@@ -265,6 +265,38 @@ async function sendWhatsappOtp(
   const url = `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`;
   const headers = { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" };
 
+  // Check cached 24-hour customer care window so we don't waste 2-3 sequential Meta HTTP calls when closed
+  let hasOpen24hWindow = true;
+  try {
+    const { data: winRow } = await db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle();
+    if (winRow?.value) {
+      const winMap = JSON.parse(winRow.value || "{}");
+      const lastIn = winMap[cleanPhone] ? new Date(winMap[cleanPhone]).getTime() : 0;
+      if (lastIn > 0) {
+        hasOpen24hWindow = Date.now() - lastIn < 23.8 * 3600_000;
+      }
+    }
+  } catch {}
+
+  if (!hasOpen24hWindow && (!tplName || tplName.toLowerCase() === "hello_world")) {
+    const rFastHello = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: cleanPhone,
+        type: "template",
+        template: { name: "hello_world", language: { code: tplLang } },
+      }),
+    });
+    if (rFastHello.ok) {
+      return {
+        ok: false,
+        error: `Meta Sandbox 24h chat window is closed for +${cleanPhone} (starter template sent). Reply "Hi" once on WhatsApp to open instant sub-second OTP delivery for 24h.`,
+      };
+    }
+  }
+
   if (tplName && tplName.toLowerCase() !== "hello_world") {
     const rTpl = await fetch(url, {
       method: "POST",
@@ -3440,12 +3472,56 @@ async function getScheduleHistory(): Promise<any[]> {
 
 async function deleteScheduleHistory(body: any, session: any) {
   requireSuperadmin(session);
+  const [current, settings, { data: liveJobs = [] }] = await Promise.all([
+    getScheduleHistory(),
+    getSettings().catch(() => ({} as any)),
+    db.from("jobs").select("id,status,created_at").order("created_at", { ascending: false }).limit(25),
+  ]);
+  const schedEnabled = Boolean(settings?.schedule?.enabled);
+  const activeRunStates = new Set(["dispatched", "queued", "running", "approved", "uploading"]);
+
+  const isEntryActive = (item: any, idx: number) => {
+    if (!item) return false;
+    if (item.kind === "run") {
+      const rt = new Date(item.created_at || 0).getTime();
+      const linked = (liveJobs || []).find((j: any) => {
+        const jt = new Date(j.created_at || 0).getTime();
+        return jt >= rt - 60_000 && jt <= rt + 25 * 60_000;
+      });
+      const st = String(linked ? linked.status : item.status || "").toLowerCase();
+      // Treat unlinked "dispatched" older than 60m as stale/finished so old ghosts don't get stuck forever
+      if (!linked && st === "dispatched" && Date.now() - rt > 60 * 60_000) return false;
+      return activeRunStates.has(st);
+    }
+    const cfgStatus = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
+    return schedEnabled && cfgStatus === "active";
+  };
+
   if (body.clear_all) {
-    await db.from("state").upsert({ key: "schedule_history", value: "[]" });
-    return { ok: true, message: "Cleared all schedule history records." };
+    const activeProtected = current.filter((item: any, idx: number) => isEntryActive(item, idx));
+    await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify(activeProtected) });
+    const removedCount = current.length - activeProtected.length;
+    return {
+      ok: true,
+      protected_active: activeProtected.length,
+      message:
+        activeProtected.length > 0
+          ? `Cleared ${removedCount} past schedule log(s). Kept ${activeProtected.length} active schedule/run entry protected (pause or cancel it first to remove).`
+          : "Cleared all schedule history records.",
+    };
   }
+
   const targetId = String(body.id || "");
-  const current = await getScheduleHistory();
+  const targetIdx = current.findIndex((item: any) => String(item.id) === targetId);
+  if (targetIdx !== -1 && isEntryActive(current[targetIdx], targetIdx)) {
+    const targetItem = current[targetIdx];
+    const kindNote =
+      targetItem.kind === "run"
+        ? "This scheduled video run is currently active. Cancel the active run first before deleting its log."
+        : "This is your currently active daily schedule. Pause/cancel the schedule first before deleting its log.";
+    return json({ ok: false, active_conflict: true, kind: targetItem.kind || "config", error: kindNote }, 409);
+  }
+
   const filtered = current.filter((item: any) => String(item.id) !== targetId);
   await db.from("state").upsert({ key: "schedule_history", value: JSON.stringify(filtered) });
   return { ok: true, message: "Schedule history record deleted." };
@@ -4415,7 +4491,10 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       return json(await saveSchedule(body, session));
     }
-    if (action === "delete_schedule_history") return json(await deleteScheduleHistory(body, session));
+    if (action === "delete_schedule_history") {
+      const delRes = await deleteScheduleHistory(body, session);
+      return delRes instanceof Response ? delRes : json(delRes);
+    }
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
       const s = await getSettings();
@@ -5103,12 +5182,14 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       const chatId = String(body.chat_id || "").trim() || (await getVaultOrEnv("TELEGRAM_CHAT_ID"));
       if (!chatId) throw new Error("Set TELEGRAM_CHAT_ID in Secrets or enter a Chat ID to test.");
-      const me = await telegram("getMe", {});
-      await telegram("sendMessage", {
+      const t0 = Date.now();
+      const sent = await telegram("sendMessage", {
         chat_id: chatId,
-        text: `✅ Arshad Media Studio Telegram test succeeded!\nBot: @${me?.result?.username || "connected"}\nChat ID: ${chatId}\nTime: ${new Date().toISOString()}`,
+        text: `✅ Arshad Media Studio Telegram test succeeded!\nChat ID: ${chatId}\nTime: ${new Date().toISOString()}`,
       });
-      return json({ ok: true, message: `Telegram test message delivered to Chat ID ${chatId} via @${me?.result?.username || "bot"}!` });
+      const elapsedMs = Date.now() - t0;
+      const botUser = sent?.result?.from?.username ? `@${sent.result.from.username}` : "Telegram bot";
+      return json({ ok: true, latency_ms: elapsedMs, message: `Telegram test message delivered to ${chatId} via ${botUser} in ${elapsedMs}ms!` });
     }
     if (action === "test_whatsapp_config") {
       requireSuperadmin(session);
