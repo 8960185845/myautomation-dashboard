@@ -23,6 +23,36 @@ const validPages = new Set([
   "Security audit",
 ]);
 
+const PAGE_TO_SLUG = {
+  Overview: "overview",
+  Generate: "generate",
+  Schedule: "schedule",
+  "Manual upload": "manual-upload",
+  History: "history",
+  Analytics: "analytics",
+  "Voice profiles": "voices",
+  Customization: "customization",
+  Secrets: "secrets",
+  "Users & roles": "users",
+  "Security audit": "security-audit",
+};
+
+const SLUG_TO_PAGE = Object.fromEntries(Object.entries(PAGE_TO_SLUG).map(([k, v]) => [v, k]));
+
+const buildPageHref = (pageName, subTab = "") => {
+  const slug = PAGE_TO_SLUG[pageName] || "overview";
+  return subTab ? `#/${slug}/${encodeURIComponent(subTab)}` : `#/${slug}`;
+};
+
+const parseRouteFromHash = () => {
+  const raw = String(window.location.hash || "").replace(/^#\/?/, "").trim();
+  if (!raw) return null;
+  const [slugPart, subPart = ""] = raw.split("/");
+  const matchedPage = SLUG_TO_PAGE[slugPart.toLowerCase()];
+  if (!matchedPage || !validPages.has(matchedPage)) return null;
+  return { page: matchedPage, subTab: decodeURIComponent(subPart || "") };
+};
+
 const TIMEZONE_OPTIONS = [
   { value: "Asia/Kolkata", label: "GMT+05:30 (IST · India)" },
   { value: "UTC", label: "UTC (Coordinated Universal Time)" },
@@ -370,6 +400,132 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   background: rgba(245, 158, 11, 0.08);
 }
 
+@keyframes studioShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.page-refresh-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+  font-size: 0.81rem;
+  font-weight: 500;
+  color: var(--muted, #64748b);
+}
+.shimmer-line {
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(148,163,184,0.12) 25%, rgba(148,163,184,0.24) 50%, rgba(148,163,184,0.12) 75%);
+  background-size: 200% 100%;
+  animation: studioShimmer 1.35s ease-in-out infinite;
+}
+.shimmer-block {
+  height: 86px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(148,163,184,0.10) 25%, rgba(148,163,184,0.22) 50%, rgba(148,163,184,0.10) 75%);
+  background-size: 200% 100%;
+  animation: studioShimmer 1.35s ease-in-out infinite;
+}
+
+/* Sidebar real anchor links (new-tab & middle-click support) matching native button style */
+.sidebar nav a.nav-link-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  text-decoration: none;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: inherit;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, color 0.14s ease;
+  box-sizing: border-box;
+}
+.sidebar nav a.nav-link-item:hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+.sidebar nav a.nav-link-item.active {
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.08));
+  color: var(--ink, inherit);
+  font-weight: 600;
+  border-color: var(--line, rgba(148, 163, 184, 0.28));
+}
+[data-theme="dark"] .sidebar nav a.nav-link-item.active {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* Minimal ChatGPT-style neutral monochrome Users & Roles UI */
+.gpt-minimal-panel {
+  border: 1px solid var(--line, #e5e7eb) !important;
+  box-shadow: none !important;
+}
+.gpt-minimal-panel .primary {
+  background: #111827 !important;
+  border-color: #111827 !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .primary {
+  background: #f3f4f6 !important;
+  border-color: #f3f4f6 !important;
+  color: #111827 !important;
+}
+.gpt-role-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: capitalize;
+  border: 1px solid var(--line, #e5e7eb);
+  background: var(--surface-subtle, #f9fafb);
+  color: inherit;
+}
+.gpt-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  border: 1px solid var(--line, #e5e7eb);
+  background: transparent;
+  color: inherit;
+}
+.gpt-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+.gpt-status-dot.active { background: #10a37f; }
+.gpt-status-dot.suspended { background: #9ca3af; }
+.gpt-status-dot.deleted { background: #ef4444; }
+
+.editorial-rule-preview {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #dbe3f0);
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.07));
+  font-size: 0.81rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 @media (max-width: 820px) {
   html { font-size: 14px; }
   .login-shell { grid-template-columns: 1fr !important; padding: 16px !important; gap: 16px !important; }
@@ -475,6 +631,8 @@ const readCachedUser = () => {
 };
 
 const readSavedPage = () => {
+  const fromUrl = parseRouteFromHash();
+  if (fromUrl?.page) return fromUrl.page;
   const saved = localStorage.getItem("admin_active_page") || readPrefs().landingPage || "Overview";
   return validPages.has(saved) ? saved : "Overview";
 };
@@ -1432,6 +1590,29 @@ function Metric({ label, value, hint }) {
   );
 }
 
+function SectionSkeleton({ rows = 4, cards = 4, label = "Refreshing live data…" }) {
+  return (
+    <div className="panel" style={{ display: "flex", flexDirection: "column", gap: "16px" }} aria-busy="true">
+      <div className="page-refresh-ribbon" style={{ marginBottom: 0 }}>
+        <RefreshArrowIcon spinning={true} />
+        <span>{label}</span>
+      </div>
+      {cards > 0 && (
+        <div className="metrics-grid">
+          {Array.from({ length: cards }).map((_, i) => (
+            <div key={i} className="shimmer-block" />
+          ))}
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="shimmer-line" style={{ width: `${96 - (i % 3) * 11}%`, height: "20px" }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Overview({ data, settings, navigate, user, session, notify, reload }) {
   const [triggering, setTriggering] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -1722,7 +1903,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
   );
 }
 
-function Generate({ data, voices, session, onDone, notify }) {
+function Generate({ data, voices, session, onDone, notify, navigate }) {
   const defaults = data || emptyStore.settings;
   const providerConfig = buildProviderConfig(defaults);
   const cinematicModels = buildCinematicModels(defaults);
@@ -1974,6 +2155,40 @@ function Generate({ data, voices, session, onDone, notify }) {
         </fieldset>
 
         <div className="idea-field-block">
+          {!isFilm && (
+            <div className="editorial-rule-preview">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 600 }}>
+                  Active Customization Editorial Rule {!form.guidance.trim() ? "(Applied automatically when box below is blank)" : "(Overridden by custom script below)"}
+                </span>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  {!form.guidance.trim() && (defaults.editorial_rule || "").trim() && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      onClick={() => set("guidance", defaults.editorial_rule)}
+                    >
+                      Load into editor
+                    </button>
+                  )}
+                  {navigate && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      onClick={() => navigate("Customization")}
+                    >
+                      Edit default rule
+                    </button>
+                  )}
+                </div>
+              </div>
+              <span className="muted" style={{ whiteSpace: "pre-wrap" }}>
+                {(defaults.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
+              </span>
+            </div>
+          )}
           <div
             className="idea-header-row"
             style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}
@@ -2009,7 +2224,7 @@ function Generate({ data, voices, session, onDone, notify }) {
             placeholder={
               isFilm
                 ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt…"
-                : "Click '✨ Generate AI Idea' or write your creative direction…"
+                : `Leave blank to use your Default Editorial Rule above, or click '✨ Generate AI Idea' / type custom direction…`
             }
             maxLength="1800"
             rows={6}
@@ -2927,15 +3142,71 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     }
   };
 
-  const deleteScheduleLog = async (id, clearAll = false) => {
-    if (clearAll && !confirm("Clear all schedule configuration & run logs?")) return;
+  const isScheduleEntryActive = (item, idx) => {
+    if (!item) return false;
+    const activeRunStates = ["dispatched", "queued", "running", "approved", "uploading"];
+    if (item.kind === "run") {
+      const st = String(item.status || "").toLowerCase();
+      const ageMs = Date.now() - new Date(item.created_at || 0).getTime();
+      if (!item.job_id && st === "dispatched" && ageMs > 60 * 60_000) return false;
+      return activeRunStates.includes(st);
+    }
+    const st = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
+    return Boolean(settings?.schedule?.enabled) && st === "active";
+  };
+
+  const handleProtectedActiveSchedulePrompt = async (item) => {
+    if (item?.kind === "run") {
+      if (
+        confirm(
+          "This scheduled run is currently active and cannot be deleted while running.\n\nWould you like to cancel the active run now?"
+        )
+      ) {
+        await cancelLiveRun();
+      }
+      return;
+    }
+    if (
+      confirm(
+        "Active scheduled configuration cannot be deleted while the daily schedule is enabled.\n\nWould you like to pause/cancel the active schedule first?"
+      )
+    ) {
+      setWorking(item?.id || "pause_sched");
+      try {
+        const curSched = settings?.schedule || {};
+        await callApi("save_schedule", { ...curSched, enabled: false }, session);
+        notify("Active schedule paused. You can now delete old schedule logs or re-enable anytime.");
+        await reload();
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setWorking("");
+      }
+    }
+  };
+
+  const deleteScheduleLog = async (id, clearAll = false, itemObj = null, idx = -1) => {
+    if (!clearAll && itemObj && isScheduleEntryActive(itemObj, idx)) {
+      await handleProtectedActiveSchedulePrompt(itemObj);
+      return;
+    }
+    if (
+      clearAll &&
+      !confirm("Clear past schedule logs? (Any currently active schedule or in-progress run will stay protected unless cancelled first.)")
+    ) {
+      return;
+    }
     setWorking(clearAll ? "clear_sched" : id);
     try {
       const res = await callApi("delete_schedule_history", clearAll ? { clear_all: true } : { id }, session);
       notify(res.message || "Schedule history updated.");
       await reload();
     } catch (e) {
-      notify(e.message, "error");
+      if (/active|cancel|pause/i.test(String(e.message || "")) && itemObj) {
+        await handleProtectedActiveSchedulePrompt(itemObj);
+      } else {
+        notify(e.message, "error");
+      }
     } finally {
       setWorking("");
     }
@@ -3452,8 +3723,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                         {user?.role === "superadmin" && (
                           <td>
                             {item.id && (
-                              <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog(item.id, false)}>
-                                Delete
+                              <button
+                                type="button"
+                                className={isScheduleEntryActive(item, idx) ? "secondary compact-btn" : "danger compact-btn"}
+                                title={isScheduleEntryActive(item, idx) ? "Active schedule/run — click to cancel or pause first" : "Delete log entry"}
+                                disabled={Boolean(working)}
+                                onClick={() => deleteScheduleLog(item.id, false, item, idx)}
+                              >
+                                {isScheduleEntryActive(item, idx) ? "Cancel / Pause" : "Delete"}
                               </button>
                             )}
                           </td>
@@ -3829,7 +4106,7 @@ function LineChart({ points = [], label, empty = "No activity in this period." }
   );
 }
 
-function Analytics({ data, reload, session, notify }) {
+function Analytics({ data, reload, session, notify, refreshing = false }) {
   const [subTab, setSubTab] = useState("system");
   const [range, setRange] = useState("24h");
   const [customStart, setCustomStart] = useState("");
@@ -3988,8 +4265,16 @@ function Analytics({ data, reload, session, notify }) {
   const topIgPosts = [...igFilteredMedia].sort((a, b) => b.views - a.views).slice(0, 8);
   const maxTopIgViews = Math.max(...topIgPosts.map((m) => m.views), 1);
 
+  const systemInitialLoading = refreshing && (!data || (!data.summary?.length && !data.usage_daily?.length && !data.events_log?.length));
+
   return (
     <>
+      {(refreshing || ytLoading || igLoading) && (
+        <div className="page-refresh-ribbon">
+          <RefreshArrowIcon spinning={true} />
+          <span>Refreshing live analytics &amp; engagement metrics…</span>
+        </div>
+      )}
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <div className="lm-tabs" style={{ marginBottom: 0 }}>
           <button type="button" className={subTab === "system" ? "active" : ""} onClick={() => setSubTab("system")}>
@@ -4122,7 +4407,7 @@ function Analytics({ data, reload, session, notify }) {
             <span className="section-label">INSTAGRAM ACCOUNT BREAKDOWN</span>
             <h2>Views, reach, likes, shares, saves & Studio origin ({igFilteredMedia.length})</h2>
             {igLoading && !igData ? (
-              <p className="muted">Loading live Instagram Professional insights…</p>
+              <SectionSkeleton rows={4} cards={4} label="Loading live Instagram Professional insights…" />
             ) : igFilteredMedia.length ? (
               <div className="table-scroll">
                 <table className="lm-table">
@@ -4271,7 +4556,7 @@ function Analytics({ data, reload, session, notify }) {
             <span className="section-label">YOUTUBE CHANNEL VIDEO BREAKDOWN</span>
             <h2>Video views, likes, privacy & Studio origin ({ytFilteredVideos.length})</h2>
             {ytLoading && !ytData ? (
-              <p className="muted">Loading live YouTube channel statistics…</p>
+              <SectionSkeleton rows={4} cards={4} label="Loading live YouTube channel statistics…" />
             ) : ytFilteredVideos.length ? (
               <div className="table-scroll">
                 <table className="lm-table">
@@ -4369,7 +4654,10 @@ function Analytics({ data, reload, session, notify }) {
             <button className="primary" onClick={applyFilters}>Apply filters</button>
           </section>
 
-          <section className="metrics-grid compact-metrics">
+          {systemInitialLoading ? (
+            <SectionSkeleton rows={5} cards={4} label="Loading AI provider & token analytics…" />
+          ) : (
+            <section className="metrics-grid compact-metrics">
             {(data.summary || []).slice(0, 4).map((s) => (
               <Metric
                 key={s.provider + s.metric}
@@ -4378,6 +4666,7 @@ function Analytics({ data, reload, session, notify }) {
               />
             ))}
           </section>
+          )}
 
           <section className="analytics-grid">
             <article className="panel">
@@ -5092,8 +5381,10 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [ideaBusy, setIdeaBusy] = useState(false);
+  const [ideaPreview, setIdeaPreview] = useState(null);
 
   const isFilm = Boolean(runPrefs.ai_film_mode);
+  const hasSchedBackgroundOverride = isFilm || Boolean((runPrefs.story_background || "").trim());
   const upcoming = getUpcomingRunsIST(form, 5);
   const activeProvCfg = providerConfig[runPrefs.llm_provider] || BASE_PROVIDER_CONFIG.groq;
   const compatibleVoices = (voices || []).filter(
@@ -5106,32 +5397,61 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
       days: x.days.includes(day) ? x.days.filter((d) => d !== day) : [...x.days, day].sort(),
     }));
 
-  const generateScheduleIdea = async () => {
+  const generateScheduleIdea = async (selectedHeadline = "") => {
+    const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
     setIdeaBusy(true);
+    const briefMatch = `${runPrefs.manual_topic} ${runPrefs.story_background}`.match(/\b(20|30|45|60)\s*(?:s|sec|secs|second|seconds)\b/i);
+    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : runPrefs.duration;
+
+    if (forced) {
+      setRunPrefs((p) => ({
+        ...p,
+        topic_mode: "manual",
+        manual_topic: forced.slice(0, 160),
+        guidance: "Writing tailored direction…",
+      }));
+    }
+
     try {
-      const bg = runPrefs.story_background.trim();
+      const bg = (runPrefs.story_background || "").trim();
+      const isRepeatClick = !forced && !hasSchedBackgroundOverride && ideaPreview && runPrefs.manual_topic === ideaPreview.topic;
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           ai_film_mode: isFilm,
+          selected_headline: forced,
           story_background: bg,
-          manual_topic: bg ? "" : runPrefs.manual_topic.trim(),
-          current_guidance: bg ? "" : runPrefs.guidance.trim(),
-          cities: isFilm || bg ? [] : parseCities(settings),
+          manual_topic: forced || (bg || isRepeatClick ? "" : runPrefs.topic_mode === "manual" ? runPrefs.manual_topic.trim() : ""),
+          current_guidance: forced || bg || isRepeatClick ? "" : runPrefs.guidance.trim(),
+          cities: hasSchedBackgroundOverride ? [] : parseCities(settings),
           country: settings?.country || "IN",
-          duration: runPrefs.duration,
+          duration: effectiveDuration,
           audio_language: runPrefs.audio_language,
           llm_provider: runPrefs.llm_provider,
           llm_model: runPrefs.llm_model,
         },
         session
       );
+      const finalTopic = forced || res.topic || "";
+      const cleanedGuidance = String(res.guidance || "").replace(
+        /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
+        `${effectiveDuration}-second`
+      );
+      setIdeaPreview({
+        ...res,
+        topic: finalTopic,
+        guidance: cleanedGuidance,
+        provider: res.provider || runPrefs.llm_provider,
+        model: res.model || runPrefs.llm_model,
+        headlines: isFilm ? [] : res.headlines || [],
+      });
       setRunPrefs((p) => ({
         ...p,
-        topic_mode: res.topic ? "manual" : p.topic_mode,
-        manual_topic: res.topic || p.manual_topic,
-        guidance: res.guidance || p.guidance,
+        duration: effectiveDuration,
+        topic_mode: finalTopic ? "manual" : p.topic_mode,
+        manual_topic: finalTopic || p.manual_topic,
+        guidance: cleanedGuidance || p.guidance,
       }));
       const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider;
       notify(
@@ -5338,27 +5658,70 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
               <label className="span-two">
                 {isFilm ? "Scheduled Film title / theme" : "Scheduled topic / theme"}
                 <input
-                  required
+                  required={!hasSchedBackgroundOverride}
                   maxLength="160"
                   value={runPrefs.manual_topic}
                   onChange={(e) => setRunPrefs((p) => ({ ...p, manual_topic: e.target.value }))}
-                  placeholder={isFilm ? "Example: Minimalist Luxury Watch Macro Film at Dusk" : "Example: Daily India Tech & Startup Brief"}
+                  placeholder={isFilm ? "Example: Minimalist Luxury Watch Macro Film at Dusk" : "Example: Daily India Tech & Startup Brief (or leave blank if using Custom background below)"}
                 />
               </label>
             )}
 
             <label className="span-two">
-              {isFilm ? "Film concept / mood seed (optional — overrides cities)" : "Custom background / creative theme (optional — overrides cities)"}
+              {isFilm
+                ? "Film concept / mood seed (AI expands this into a full shot prompt)"
+                : "Custom background / creative theme (kids rhyme, moral story, global topic — overrides cities)"}
               <textarea
-                rows={2}
-                maxLength="600"
+                rows={3}
+                maxLength="1200"
                 value={runPrefs.story_background}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, story_background: e.target.value }))}
-                placeholder={isFilm ? "Enter a product, story, kids animation, or mood seed…" : "Enter any creative theme, kids rhyme, or global context…"}
+                placeholder={
+                  isFilm
+                    ? "Describe subject, mood, lighting, action, or spoken line…"
+                    : "Enter a daily moral story theme, kids rhyme, product concept, or out-of-city facts. Leave topic/script blank for AI to craft a brand-new story each day, or click ✨ Generate AI Idea to preview & edit…"
+                }
               />
+              <small className="muted">
+                {hasSchedBackgroundOverride
+                  ? "Custom background active — city filters are bypassed and AI generates directly from this theme."
+                  : `City coverage active: ${formatCitySummary(parseCities(settings), settings?.country || "IN")}.`}
+              </small>
             </label>
 
             <div className="span-two idea-field-block" style={{ marginTop: 0 }}>
+              {!isFilm && (
+                <div className="editorial-rule-preview">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 600 }}>
+                      Default Editorial Rule {!runPrefs.guidance.trim() && !runPrefs.story_background.trim() ? "(Active for scheduled runs)" : "(Custom background / angle below takes priority)"}
+                    </span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      {!runPrefs.guidance.trim() && (settings?.editorial_rule || "").trim() && (
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                          onClick={() => setRunPrefs((p) => ({ ...p, guidance: settings.editorial_rule }))}
+                        >
+                          Load into editor
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                        onClick={() => navigate("Customization")}
+                      >
+                        Edit default rule
+                      </button>
+                    </div>
+                  </div>
+                  <span className="muted" style={{ whiteSpace: "pre-wrap" }}>
+                    {(settings?.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
+                  </span>
+                </div>
+              )}
               <div
                 className="idea-header-row"
                 style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}
@@ -5366,35 +5729,87 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
                 <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
                   {isFilm ? "Scheduled Cinematic Director Prompt" : "Scheduled script / presentation angle"}
                 </span>
-                <button
-                  type="button"
-                  className="ai-idea-btn"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    padding: "7px 14px",
-                    fontSize: "0.82rem",
-                    fontWeight: 600,
-                    borderRadius: "999px",
-                    border: "1px solid rgba(37, 99, 235, 0.35)",
-                    background: "rgba(37, 99, 235, 0.1)",
-                    color: "#2563eb",
-                    cursor: ideaBusy ? "wait" : "pointer",
-                  }}
-                  disabled={ideaBusy}
-                  onClick={generateScheduleIdea}
-                >
-                  {ideaBusy ? "✨ Generating…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
-                </button>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                  {(runPrefs.guidance.trim() || runPrefs.manual_topic.trim()) && runPrefs.story_background.trim() && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "5px 10px", fontSize: "0.76rem" }}
+                      onClick={() => {
+                        setIdeaPreview(null);
+                        setRunPrefs((p) => ({ ...p, topic_mode: "auto", manual_topic: "", guidance: "" }));
+                      }}
+                    >
+                      Reset to fresh daily AI story
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ai-idea-btn"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "7px 14px",
+                      fontSize: "0.82rem",
+                      fontWeight: 600,
+                      borderRadius: "999px",
+                      border: "1px solid rgba(37, 99, 235, 0.35)",
+                      background: "rgba(37, 99, 235, 0.1)",
+                      color: "#2563eb",
+                      cursor: ideaBusy ? "wait" : "pointer",
+                    }}
+                    disabled={ideaBusy}
+                    onClick={() => generateScheduleIdea("")}
+                  >
+                    {ideaBusy ? "✨ Generating…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
+                  </button>
+                </div>
               </div>
               <textarea
                 rows={6}
                 maxLength="1800"
                 value={runPrefs.guidance}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
-                placeholder={isFilm ? "Camera lens, slow pullback/macro motion, lighting, spoken line…" : "Hook angle, timed beat-by-beat pacing, and visual direction for scheduled runs…"}
+                placeholder={
+                  isFilm
+                    ? "Camera lens, slow pullback/macro motion, lighting, spoken line…"
+                    : "Leave blank to let AI write a fresh script from your Custom background / Default Editorial Rule each day, or click '✨ Generate AI Idea'…"
+                }
               />
+              {ideaPreview && (
+                <div className="ai-idea-box">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <small style={{ fontWeight: 600 }}>
+                      ✨ Generated by: <strong>{ideaPreview.provider}</strong>
+                      {ideaPreview.model ? <> · <code>{ideaPreview.model}</code></> : null}
+                    </small>
+                    <button
+                      type="button"
+                      style={{ border: "none", background: "transparent", color: "#2563eb", fontWeight: 600, fontSize: "0.8rem", cursor: "pointer", padding: "2px 6px" }}
+                      onClick={() => setIdeaPreview(null)}
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  {Array.isArray(ideaPreview.headlines) && ideaPreview.headlines.length > 0 && (
+                    <div className="headline-pills">
+                      <small className="muted">Or click a live headline to switch scheduled topic:</small>
+                      {ideaPreview.headlines.slice(0, 4).map((hl) => (
+                        <button
+                          type="button"
+                          key={hl}
+                          className="headline-pill"
+                          disabled={ideaBusy}
+                          onClick={() => generateScheduleIdea(hl)}
+                        >
+                          📰 {hl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -6156,8 +6571,18 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const tgChatIdSaved = catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok);
   const tgNeedsInitialSetup = !details?.__telegram_bot_ok && !tgTokenSaved;
 
+  if (checking && catalog.length === 0) {
+    return <SectionSkeleton rows={6} cards={4} label="Verifying Studio Vault, Supabase Edge, GitHub, WhatsApp & Telegram secrets…" />;
+  }
+
   return (
     <>
+      {(checking || syncingBoth) && (
+        <div className="page-refresh-ribbon">
+          <RefreshArrowIcon spinning={true} />
+          <span>{syncingBoth ? "Syncing secrets across Studio Vault, Supabase Edge & GitHub…" : "Refreshing live credentials & webhook status…"}</span>
+        </div>
+      )}
       <section className="panel secret-summary">
         <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
           <div>
@@ -7256,12 +7681,22 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
     }
   };
 
+  if (loading && users.length === 0) {
+    return <SectionSkeleton rows={5} cards={0} label="Loading accounts, roles & session policies…" />;
+  }
+
   return (
-    <section className="panel lm-users-panel">
+    <section className="panel lm-users-panel gpt-minimal-panel">
+      {loading && (
+        <div className="page-refresh-ribbon">
+          <RefreshArrowIcon spinning={true} />
+          <span>Refreshing users &amp; session policies…</span>
+        </div>
+      )}
       <div className="lm-toolbar">
         <div className="lm-filter-group">
           <div className="lm-search-box">
-            <span>🔍</span>
+            <span style={{ opacity: 0.55 }}>⌕</span>
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" />
           </div>
           <div className="lm-pill-select">
@@ -7407,37 +7842,42 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick }) {
                       ✎
                     </button>
                   </td>
-                  <td><strong>{u.display_name || "—"}</strong></td>
-                  <td>@{u.username}</td>
-                  <td><span className={`role-badge ${u.role}`}>{u.role}</span></td>
+                  <td><strong style={{ fontWeight: 600 }}>{u.display_name || "—"}</strong></td>
+                  <td className="muted">@{u.username}</td>
+                  <td><span className="gpt-role-chip">{u.role}</span></td>
                   <td>
                     {u.last_login_at ? (
                       <>
-                        <strong>{formatDate(u.last_login_at)}</strong>
+                        <span style={{ fontWeight: 500 }}>{formatDate(u.last_login_at)}</span>
                         <br />
-                        <small className="muted" style={{ fontFamily: "monospace" }}>{u.last_login_ip || "—"}</small>
+                        <small className="muted" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{u.last_login_ip || "—"}</small>
                       </>
                     ) : (
                       <span className="muted">Never signed in</span>
                     )}
                   </td>
                   <td>
-                    <strong>{u.session_timeout_minutes || 15}m</strong>
+                    <span style={{ fontWeight: 500 }}>{u.session_timeout_minutes || 15}m</span>
                     <br />
                     <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
                   </td>
-                  <td>
+                  <td style={{ fontSize: "0.83rem" }}>
                     {u.otp_channel === "whatsapp" && u.whatsapp_phone ? (
-                      <span>💬 WhatsApp ({u.whatsapp_phone})</span>
+                      <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
                     ) : u.otp_channel === "both" && u.whatsapp_phone ? (
-                      <span>📲 TG + WA ({u.whatsapp_phone})</span>
+                      <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
                     ) : u.telegram_chat_id ? (
-                      <span>✈️ Personal TG ({u.telegram_chat_id})</span>
+                      <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
                     ) : (
-                      <span className="muted">✈️ Admin Telegram</span>
+                      <span className="muted">Admin Telegram</span>
                     )}
                   </td>
-                  <td><StatusPill status={pillStatus} label={pillLabel} /></td>
+                  <td>
+                    <span className="gpt-status-chip">
+                      <span className={`gpt-status-dot ${pillStatus}`} />
+                      {pillLabel}
+                    </span>
+                  </td>
                 </tr>
               );
             })}
@@ -7735,12 +8175,22 @@ function SecurityAuditPage({ session, notify, refreshTick }) {
     return ev.success ? "Active / OK" : "Blocked";
   };
 
+  if (loading && events.length === 0) {
+    return <SectionSkeleton rows={6} cards={0} label="Loading security audit & Studio activity logs…" />;
+  }
+
   return (
-    <section className="panel lm-users-panel">
+    <section className="panel lm-users-panel gpt-minimal-panel">
+      {loading && (
+        <div className="page-refresh-ribbon">
+          <RefreshArrowIcon spinning={true} />
+          <span>Refreshing audit log entries…</span>
+        </div>
+      )}
       <div className="lm-toolbar">
         <div className="lm-filter-group">
           <div className="lm-search-box">
-            <span>🔍</span>
+            <span style={{ opacity: 0.55 }}>⌕</span>
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" />
           </div>
 
@@ -7917,9 +8367,10 @@ export function App() {
   const [session, setSession] = useState(() => localStorage.getItem("admin_session") || "");
   const [prefs, setPrefs] = useState(readPrefs);
   const [page, setPage] = useState(readSavedPage);
-  const [historyTabTarget, setHistoryTabTarget] = useState("");
+  const [historyTabTarget, setHistoryTabTarget] = useState(() => parseRouteFromHash()?.subTab || "");
   const [menu, setMenu] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [ready, setReady] = useState(PREVIEW);
   const [error, setError] = useState("");
@@ -7933,17 +8384,54 @@ export function App() {
   const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
   const toastTimer = useRef(null);
   const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
- 
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
-    setPage(nextPage);
-    localStorage.setItem("admin_active_page", nextPage);
-    if (nextPage === "History" && subTab) {
+    const targetPage = validPages.has(nextPage) ? nextPage : "Overview";
+    setPage(targetPage);
+    localStorage.setItem("admin_active_page", targetPage);
+    if (targetPage === "History" && subTab) {
       setHistoryTabTarget(subTab);
       localStorage.setItem("admin_history_tab", subTab);
     }
+    const nextHref = buildPageHref(targetPage, targetPage === "History" ? subTab : "");
+    if (window.location.hash !== nextHref) {
+      window.history.pushState(null, "", nextHref);
+    }
     setMenu(false);
   }, []);
+
+  useEffect(() => {
+    // Ensure initial URL always shows the dedicated section hash path and syncs Back/Forward/New Tab
+    const cur = parseRouteFromHash();
+    if (!cur) {
+      window.history.replaceState(null, "", buildPageHref(page));
+    }
+    const onHashChange = () => {
+      const parsed = parseRouteFromHash();
+      if (parsed?.page) {
+        setPage(parsed.page);
+        localStorage.setItem("admin_active_page", parsed.page);
+        if (parsed.page === "History" && parsed.subTab) {
+          setHistoryTabTarget(parsed.subTab);
+          localStorage.setItem("admin_history_tab", parsed.subTab);
+        }
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onHashChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = `${page} · Arshad Media Studio`;
+    const expectedHash = buildPageHref(page);
+    if (!window.location.hash || (!window.location.hash.startsWith(expectedHash))) {
+      window.history.replaceState(null, "", expectedHash);
+    }
+  }, [page]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -7984,9 +8472,12 @@ export function App() {
     setSessionTimeoutMinutes(mins);
     deadlineRef.current = Date.now() + mins * 60 * 1000;
     setRemainingSec(mins * 60);
+    const urlTarget = parseRouteFromHash()?.page;
+    const landing = urlTarget || latestPrefs.landingPage;
     setPrefs(latestPrefs);
-    setPage(latestPrefs.landingPage);
-    localStorage.setItem("admin_active_page", latestPrefs.landingPage);
+    setPage(landing);
+    localStorage.setItem("admin_active_page", landing);
+    window.history.replaceState(null, "", buildPageHref(landing));
     setReady(false);
     setSession(token);
     setStore((x) => ({ ...x, user }));
@@ -8025,6 +8516,7 @@ export function App() {
       if (!session) return;
       let uiResetTimer;
       const startedAt = Date.now();
+      setPageLoading(true);
       if (isManual) {
         setManualRefreshing(true);
         setRefreshTick((t) => t + 1);
@@ -8086,6 +8578,7 @@ export function App() {
         setError(e.message);
         setReady(true);
       } finally {
+        setPageLoading(false);
         clearTimeout(uiResetTimer);
         if (isManual) {
           const elapsed = Date.now() - startedAt;
@@ -8192,7 +8685,7 @@ export function App() {
         reload={() => load({}, false)}
       />
     ),
-    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} />,
+    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} refreshing={pageLoading || manualRefreshing} />,
     Generate: (
       <Generate
         data={store.settings}
@@ -8203,6 +8696,7 @@ export function App() {
           navigateTo("Overview");
         }}
         notify={notify}
+        navigate={navigateTo}
       />
     ),
     Schedule: (
@@ -8294,9 +8788,18 @@ export function App() {
         </div>
         <nav>
           {navItems.map((item) => (
-            <button key={item} className={page === item ? "active" : ""} onClick={() => navigateTo(item)}>
+            <a
+              key={item}
+              href={buildPageHref(item)}
+              className={`nav-link-item ${page === item ? "active" : ""}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                e.preventDefault();
+                navigateTo(item);
+              }}
+            >
               {item}
-            </button>
+            </a>
           ))}
         </nav>
         <div className="sidebar-foot">
@@ -8326,6 +8829,12 @@ export function App() {
         />
         {error && <p className="notice error global-error">{error}</p>}
         <div className="page-content">
+          {ready && manualRefreshing && !["Secrets", "Users & roles", "Security audit", "Analytics"].includes(page) && (
+            <div className="page-refresh-ribbon">
+              <RefreshArrowIcon spinning={true} />
+              <span>Refreshing {page}…</span>
+            </div>
+          )}
           {!ready ? (
             <div className="loading-skeleton">
               <div className="skeleton-card" />
