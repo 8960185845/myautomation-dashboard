@@ -3489,11 +3489,75 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     }
   };
 
+  const getJobThumbnail = (job) => {
+    if (job.thumbnail_path && String(job.thumbnail_path).startsWith("http")) return job.thumbnail_path;
+    const ytId = extractYtId(job.youtube_url);
+    if (ytId) return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    const vp = String(job.video_path || "");
+    if (vp.includes("res.cloudinary.com") && vp.includes("/video/upload/")) {
+      return vp
+        .replace("/video/upload/", "/video/upload/so_1,w_320,h_180,c_fill,q_auto/")
+        .replace(/\.mp4(\?.*)?$/i, ".jpg");
+    }
+    return "";
+  };
+
+  const getYoutubeChip = (job, src) => {
+    if (src === "instagram_sync") return null;
+    if (job.youtube_url && job.youtube_url !== "#") {
+      return { label: "▶ YT: published", bg: "rgba(16, 185, 129, 0.14)", color: "#047857" };
+    }
+    if (job.status === "uploading") {
+      return { label: "▶ YT: uploading…", bg: "rgba(245, 158, 11, 0.16)", color: "#b45309" };
+    }
+    if (job.status === "upload_failed") {
+      return { label: "▶ YT: failed", bg: "rgba(220, 38, 38, 0.14)", color: "#b91c1c" };
+    }
+    if (job.publish_to_youtube !== false && ["awaiting_approval", "approved", "queued", "running"].includes(job.status)) {
+      return { label: "▶ YT: pending", bg: "rgba(37, 99, 235, 0.12)", color: "#1d4ed8" };
+    }
+    return null;
+  };
+
   const renderVideoCard = (job) => {
     const src = getJobSource(job);
     const badge = sourceBadge(src);
+    const thumbUrl = getJobThumbnail(job);
+    const ytChip = getYoutubeChip(job, src);
+    const thumbLink = (job.youtube_url && job.youtube_url !== "#" ? job.youtube_url : job.video_path) || "";
     return (
-      <article className="history-row" key={job.id}>
+      <article className="history-row" key={job.id} style={{ alignItems: "flex-start", gap: "14px" }}>
+        <a
+          href={thumbLink || undefined}
+          target={thumbLink ? "_blank" : undefined}
+          rel={thumbLink ? "noreferrer" : undefined}
+          style={{
+            width: "124px",
+            height: "74px",
+            borderRadius: "10px",
+            overflow: "hidden",
+            flexShrink: 0,
+            background: "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+            border: "1px solid var(--line, #e2e8f0)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            position: "relative",
+            textDecoration: "none",
+          }}
+          title={thumbLink ? "Open video" : job.title}
+        >
+          {thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt={job.title || "Video thumbnail"}
+              loading="lazy"
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          ) : (
+            <span style={{ color: "#93c5fd", fontSize: "1.25rem", fontWeight: 700 }}>▶</span>
+          )}
+        </a>
         <div className="history-main">
           <div className="history-title">
             <h3>{job.title}</h3>
@@ -3541,6 +3605,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             {src !== "youtube_sync" && <span>Subtitles: {job.subtitle_language || "—"}</span>}
             <span>{job.privacy_status || "private"}</span>
             {job.visual_mode && <span>{job.visual_mode}</span>}
+            {ytChip && (
+              <span style={{ background: ytChip.bg, color: ytChip.color, fontWeight: 700 }}>
+                {ytChip.label}
+              </span>
+            )}
             {job.instagram_status && (
               <span style={{ background: "rgba(219, 39, 119, 0.14)", color: "#be185d", fontWeight: 700 }}>
                 📸 IG: {job.instagram_status}
