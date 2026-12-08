@@ -116,11 +116,13 @@ const BASE_PROVIDER_CONFIG = {
   openrouter: {
     label: "OpenRouter",
     secretKey: "OPENROUTER_API_KEY",
-    defaultModel: "openrouter/free",
+    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
     models: [
-      { value: "openrouter/free", label: "openrouter/free (Auto router)" },
-      { value: "google/gemma-4-26b-a4b-it:free", label: "google/gemma-4-26b-a4b-it:free" },
-      { value: "google/gemma-4-31b-it:free", label: "google/gemma-4-31b-it:free" },
+      { value: "meta-llama/llama-3.3-70b-instruct:free", label: "meta-llama/llama-3.3-70b-instruct:free (Recommended)" },
+      { value: "google/gemma-3-27b-it:free", label: "google/gemma-3-27b-it:free (Fast & stable)" },
+      { value: "qwen/qwen3-235b-a22b:free", label: "qwen/qwen3-235b-a22b:free (High quality)" },
+      { value: "deepseek/deepseek-chat-v3-0324:free", label: "deepseek/deepseek-chat-v3-0324:free" },
+      { value: "openrouter/free", label: "openrouter/free (Auto router — can rate-limit)" },
     ],
   },
   openai: {
@@ -7957,59 +7959,96 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     return () => onBusyChange?.(false);
   }, [loading, onBusyChange]);
 
+  const litePillStyle = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "4px 9px",
+    borderRadius: "7px",
+    border: "1px solid var(--line, #e2e8f0)",
+    background: "var(--surface-subtle, #f8fafc)",
+    color: "var(--ink, #1e293b)",
+    fontSize: "0.79rem",
+    height: "32px",
+    boxSizing: "border-box",
+  };
+  const liteSelectStyle = {
+    background: "transparent",
+    color: "inherit",
+    border: "none",
+    fontSize: "0.79rem",
+    fontWeight: 600,
+    padding: "0 2px",
+    outline: "none",
+    cursor: "pointer",
+  };
+  const litePrimaryBtnStyle = {
+    background: "#1f2937",
+    border: "1px solid #1f2937",
+    color: "#ffffff",
+    padding: "6px 12px",
+    borderRadius: "8px",
+    fontSize: "0.8rem",
+    fontWeight: 600,
+    height: "32px",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    boxShadow: "none",
+  };
   if (loading) {
     return <PageStructureSkeleton page="Users & roles" />;
   }
 
   return (
-    <section className="panel lm-users-panel gpt-minimal-panel">
-      <div className="lm-toolbar">
-        <div className="lm-filter-group">
-          <div className="lm-search-box">
+    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
+      <div className="lm-toolbar" style={{ gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px" }}>
+          <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
             <span style={{ opacity: 0.55 }}>⌕</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.8rem" }} />
           </div>
-          <div className="lm-pill-select">
-            <span>Roles:</span>
-            <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Roles:</span>
+            <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
               <option value="all">All</option>
               <option value="superadmin">Superadmin</option>
               <option value="operator">Operator</option>
               <option value="viewer">Viewer</option>
             </select>
           </div>
-          <div className="lm-pill-select">
-            <span>Status:</span>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
+            <select style={liteSelectStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
               <option value="all">All</option>
               <option value="active">Active</option>
               <option value="suspended">Suspended</option>
               {showDeleted && <option value="deleted">Deleted</option>}
             </select>
           </div>
-          <div className="lm-pill-select">
-            <span>OTP Routing:</span>
-            <select value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>OTP:</span>
+            <select style={liteSelectStyle} value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
               <option value="all">All</option>
               <option value="central">Admin Telegram</option>
               <option value="personal">Personal TG / WA</option>
               <option value="whatsapp">WhatsApp Enabled</option>
             </select>
           </div>
-          <label className="check" style={{ margin: 0, fontSize: "0.82rem", cursor: "pointer" }}>
+          <label className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
             <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
-            <span>Show deleted users ({deletedCount})</span>
+            <span>Deleted ({deletedCount})</span>
           </label>
         </div>
-        <button type="button" className="primary" onClick={() => setShowAddModal(true)}>+ Add User</button>
+        <button type="button" style={litePrimaryBtnStyle} onClick={() => setShowAddModal(true)}>+ Add User</button>
       </div>
 
-      <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(148,163,184,0.2)" }}>
-        <div className="lm-filter-group">
-          <span className="lm-filter-label">Session timeout:</span>
-          <div className="lm-pill-select">
-            <span>Apply to:</span>
-            <select value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
+      <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px", fontSize: "0.8rem" }}>
+          <span className="lm-filter-label" style={{ fontSize: "0.79rem" }}>Timeout:</span>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Apply:</span>
+            <select style={liteSelectStyle} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
               <option value="all">All users (default)</option>
               <option value="operator">All Operators</option>
               <option value="viewer">All Viewers</option>
@@ -8021,18 +8060,18 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             max="720"
             value={bulkMinutes}
             onChange={(e) => setBulkMinutes(e.target.value)}
-            style={{ width: "84px", padding: "6px 8px" }}
+            style={{ width: "68px", height: "32px", padding: "4px 8px", fontSize: "0.8rem", borderRadius: "7px" }}
             aria-label="Session timeout in minutes"
           />
-          <span className="muted">min</span>
-          <button type="button" className="secondary compact-btn" disabled={saving} onClick={applyBulkTimeout}>
-            Apply timeout
+          <span className="muted" style={{ fontSize: "0.79rem" }}>min</span>
+          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimeout}>
+            Apply
           </button>
 
-          <span className="lm-filter-label" style={{ marginLeft: "12px" }}>Timezone:</span>
-          <div className="lm-pill-select">
-            <span>Scope:</span>
-            <select value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
+          <span className="lm-filter-label" style={{ marginLeft: "10px", fontSize: "0.79rem" }}>Timezone:</span>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Scope:</span>
+            <select style={liteSelectStyle} value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
               <option value="all">All users</option>
               <option value="operator">All Operators</option>
               <option value="viewer">All Viewers</option>
@@ -8041,14 +8080,14 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           <select
             value={tzBulkValue}
             onChange={(e) => setTzBulkValue(e.target.value)}
-            style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+            style={{ width: "auto", height: "32px", padding: "4px 8px", fontSize: "0.79rem", borderRadius: "7px" }}
           >
             {TIMEZONE_OPTIONS.map((tz) => (
               <option value={tz.value} key={tz.value}>{tz.label}</option>
             ))}
           </select>
-          <button type="button" className="secondary compact-btn" disabled={saving} onClick={applyBulkTimezone}>
-            Apply timezone
+          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimezone}>
+            Apply
           </button>
         </div>
       </div>
@@ -8487,22 +8526,46 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
     return () => onBusyChange?.(false);
   }, [loading, onBusyChange]);
 
+  const litePillStyle = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "4px 9px",
+    borderRadius: "7px",
+    border: "1px solid var(--line, #e2e8f0)",
+    background: "var(--surface-subtle, #f8fafc)",
+    color: "var(--ink, #1e293b)",
+    fontSize: "0.79rem",
+    height: "32px",
+    boxSizing: "border-box",
+  };
+  const liteSelectStyle = {
+    background: "transparent",
+    color: "inherit",
+    border: "none",
+    fontSize: "0.79rem",
+    fontWeight: 600,
+    padding: "0 2px",
+    outline: "none",
+    cursor: "pointer",
+  };
+
   if (loading) {
     return <PageStructureSkeleton page="Security audit" />;
   }
 
   return (
-    <section className="panel lm-users-panel gpt-minimal-panel">
-      <div className="lm-toolbar">
-        <div className="lm-filter-group">
-          <div className="lm-search-box">
+    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
+      <div className="lm-toolbar" style={{ gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px" }}>
+          <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
             <span style={{ opacity: 0.55 }}>⌕</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" style={{ fontSize: "0.8rem" }} />
           </div>
 
-          <div className="lm-pill-select">
-            <span>Time:</span>
-            <select value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Time:</span>
+            <select style={liteSelectStyle} value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
               <option value="1h">1h</option>
               <option value="2h">2h</option>
               <option value="12h">12h</option>
@@ -8534,9 +8597,9 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
             </>
           )}
 
-          <div className="lm-pill-select">
-            <span>Log Type:</span>
-            <select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Type:</span>
+            <select style={liteSelectStyle} value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
               <option value="all">All logs</option>
               {categories.map((c) => (
                 <option key={c} value={c}>{catLabel[c] || c}</option>
@@ -8544,9 +8607,9 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
             </select>
           </div>
 
-          <div className="lm-pill-select">
-            <span>Actor / Provider:</span>
-            <select value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Actor:</span>
+            <select style={liteSelectStyle} value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
               <option value="all">All</option>
               {eventUsers.map((x) => (
                 <option key={x} value={x}>{x}</option>
@@ -8554,9 +8617,9 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
             </select>
           </div>
 
-          <div className="lm-pill-select">
-            <span>Event:</span>
-            <select value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Event:</span>
+            <select style={liteSelectStyle} value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
               <option value="all">All</option>
               {eventTypes.map((x) => (
                 <option key={x} value={x}>{String(x).replaceAll("_", " ")}</option>
@@ -8564,9 +8627,9 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
             </select>
           </div>
 
-          <div className="lm-pill-select">
-            <span>Status:</span>
-            <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
+            <select style={liteSelectStyle} value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
               <option value="all">All</option>
               <option value="true">Active / OK</option>
               <option value="false">Failed / Blocked</option>
@@ -8767,8 +8830,9 @@ export function App() {
     document.title = `${page} - Arshad Media Studio`;
   }, [session, page]);
 
-  // Native Chrome-style spinning favicon loader in the browser tab while any page or API is loading/refreshing
+  // Lightweight pre-baked 12-frame SVG Chrome-style tab spinner (zero canvas lag, instant restore)
   const originalFaviconRef = useRef(null);
+  const spinnerFramesRef = useRef(null);
   useEffect(() => {
     let iconLink = document.querySelector("link[rel*='icon']");
     if (!iconLink) {
@@ -8787,27 +8851,22 @@ export function App() {
       return;
     }
 
-    const canvas = document.createElement("canvas");
-    canvas.width = 32;
-    canvas.height = 32;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!spinnerFramesRef.current) {
+      spinnerFramesRef.current = Array.from({ length: 12 }, (_, idx) => {
+        const deg = idx * 30;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#e2e8f0" stroke-width="3.2"/><path d="M16 5 A11 11 0 1 1 6.47 21.5" fill="none" stroke="#475569" stroke-width="3.4" stroke-linecap="round" transform="rotate(${deg} 16 16)"/></svg>`;
+        return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+      });
+    }
 
-    let angle = -Math.PI / 2;
-    const drawSpinnerFrame = () => {
-      ctx.clearRect(0, 0, 32, 32);
-      ctx.beginPath();
-      ctx.arc(16, 16, 11, angle, angle + Math.PI * 1.45);
-      ctx.strokeStyle = "#5b4bb7";
-      ctx.lineWidth = 3.6;
-      ctx.lineCap = "round";
-      ctx.stroke();
-      iconLink.setAttribute("href", canvas.toDataURL("image/png"));
-      angle = (angle + 0.55) % (Math.PI * 2);
-    };
+    let frameIdx = 0;
+    const frames = spinnerFramesRef.current;
+    iconLink.setAttribute("href", frames[0]);
+    const timer = setInterval(() => {
+      frameIdx = (frameIdx + 1) % frames.length;
+      iconLink.setAttribute("href", frames[frameIdx]);
+    }, 110);
 
-    drawSpinnerFrame();
-    const timer = setInterval(drawSpinnerFrame, 75);
     return () => {
       clearInterval(timer);
       if (originalFaviconRef.current) {
