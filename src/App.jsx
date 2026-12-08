@@ -8767,6 +8767,55 @@ export function App() {
     document.title = `${page} - Arshad Media Studio`;
   }, [session, page]);
 
+  // Native Chrome-style spinning favicon loader in the browser tab while any page or API is loading/refreshing
+  const originalFaviconRef = useRef(null);
+  useEffect(() => {
+    let iconLink = document.querySelector("link[rel*='icon']");
+    if (!iconLink) {
+      iconLink = document.createElement("link");
+      iconLink.rel = "icon";
+      document.head.appendChild(iconLink);
+    }
+    if (originalFaviconRef.current === null) {
+      originalFaviconRef.current = iconLink.getAttribute("href") || "";
+    }
+
+    if (!isAnyLoading) {
+      if (originalFaviconRef.current) {
+        iconLink.setAttribute("href", originalFaviconRef.current);
+      }
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let angle = -Math.PI / 2;
+    const drawSpinnerFrame = () => {
+      ctx.clearRect(0, 0, 32, 32);
+      ctx.beginPath();
+      ctx.arc(16, 16, 11, angle, angle + Math.PI * 1.45);
+      ctx.strokeStyle = "#5b4bb7";
+      ctx.lineWidth = 3.6;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      iconLink.setAttribute("href", canvas.toDataURL("image/png"));
+      angle = (angle + 0.55) % (Math.PI * 2);
+    };
+
+    drawSpinnerFrame();
+    const timer = setInterval(drawSpinnerFrame, 75);
+    return () => {
+      clearInterval(timer);
+      if (originalFaviconRef.current) {
+        iconLink.setAttribute("href", originalFaviconRef.current);
+      }
+    };
+  }, [isAnyLoading]);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("studio_theme", theme);
