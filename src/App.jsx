@@ -99,7 +99,6 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
   );
   const [showCustom, setShowCustom] = useState(() => !isAuto && !PRESET_DURATIONS.includes(numericVal));
 
-  // Keep custom input clean on initial mount without forcing `1.3m (75s)` when `Auto` is selected
   useEffect(() => {
     if (String(value) === "auto" || String(value) === "0") return;
     const secNow = Math.max(20, Number(value || 45));
@@ -115,13 +114,14 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, opacity: disabled ? 0.55 : 1 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
-        <label style={{ margin: 0, fontWeight: 600, fontSize: "0.85rem" }}>{label}</label>
+    <label style={{ display: "flex", flexDirection: "column", gap: "6px", margin: 0, minWidth: 0, opacity: disabled ? 0.55 : 1 }}>
+      <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "0.85rem" }}>
+        <span>{label}</span>
         <button
           type="button"
           disabled={disabled}
-          onClick={() => {
+          onClick={(e) => {
+            e.preventDefault();
             if (!showCustom) {
               const base = isAuto ? 90 : numericVal;
               setShowCustom(true);
@@ -139,26 +139,25 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
             fontWeight: 600,
             cursor: disabled ? "not-allowed" : "pointer",
             padding: 0,
-            textDecoration: "underline",
           }}
         >
-          {showCustom ? "Use presets" : "Custom duration"}
+          {showCustom ? "Presets" : "Custom"}
         </button>
-      </div>
+      </span>
 
       {!showCustom ? (
         <select
           disabled={disabled}
           value={isAuto ? "auto" : numericVal}
           onChange={(e) => onChange(parseDurationChoice(e.target.value))}
-          style={{ width: "100%", minWidth: 0, textOverflow: "ellipsis" }}
+          style={{ width: "100%", minWidth: 0 }}
         >
           {DURATION_OPTIONS.map((d) => (
             <option value={d.value} key={d.value}>{d.label}</option>
           ))}
         </select>
       ) : (
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", minWidth: 0 }}>
+        <div style={{ display: "flex", gap: "6px", alignItems: "center", minWidth: 0 }}>
           <input
             type="number"
             min={unit === "min" ? "0.4" : "20"}
@@ -173,7 +172,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
               onChange(clamped);
               setCustomDraft(String(unit === "min" ? Number((clamped / 60).toFixed(2)) : clamped));
             }}
-            placeholder={unit === "min" ? "e.g. 1.5 or 2.5" : "e.g. 90 or 150"}
+            placeholder={unit === "min" ? "e.g. 2.5" : "e.g. 90"}
             style={{ flex: "1 1 0%", minWidth: 0 }}
           />
           <select
@@ -187,15 +186,15 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
             }}
             style={{ width: "auto", flexShrink: 0 }}
           >
-            <option value="sec">Sec (20s+)</option>
-            <option value="min">Min (0.4m+)</option>
+            <option value="sec">Sec</option>
+            <option value="min">Min</option>
           </select>
         </div>
       )}
-      <small className="muted" style={{ fontSize: "0.74rem" }}>
-        {isAuto ? "Auto scales with script (20s min)." : `Selected: ${formatDurationTag(value)} (min 20s).`}
+      <small className="muted" style={{ fontSize: "0.73rem" }}>
+        {isAuto ? "Auto (20s+)" : `${formatDurationTag(value)}`}
       </small>
-    </div>
+    </label>
   );
 }
 
@@ -3649,7 +3648,16 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     const ytChip = getYoutubeChip(job, src);
     const thumbLink = (job.youtube_url && job.youtube_url !== "#" ? job.youtube_url : job.video_path) || "";
     return (
-      <article className="history-row" key={job.id} style={{ alignItems: "flex-start", gap: "14px" }}>
+      <article
+        className="history-row"
+        key={job.id}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "124px minmax(0, 1fr) auto",
+          alignItems: "center",
+          gap: "16px",
+        }}
+      >
         <a
           href={thumbLink || undefined}
           target={thumbLink ? "_blank" : undefined}
@@ -3748,7 +3756,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             </details>
           )}
         </div>
-        <div className="row-actions">
+        <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
           {!job.is_live_progress ? (
             <>
               {job.video_path && src !== "youtube_sync" && (
@@ -3953,7 +3971,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                     </div>
                     {job.instagram_error && <p className="notice error">{job.instagram_error}</p>}
                   </div>
-                  <div className="row-actions">
+                  <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
                     <button type="button" className="secondary compact-btn" onClick={() => setIgViewJob(job)}>
                       View
                     </button>
@@ -4071,7 +4099,17 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                       </p>
                       {job.error && <p className="notice error">{job.error}</p>}
                     </div>
-                    <div className="row-actions">
+                    <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
                       {job.status === "upload_failed" && (
                         <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Retry upload</button>
                       )}
