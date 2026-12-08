@@ -150,14 +150,14 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
           disabled={disabled}
           value={isAuto ? "auto" : numericVal}
           onChange={(e) => onChange(parseDurationChoice(e.target.value))}
-          style={{ width: "100%", minWidth: 0 }}
+          style={{ width: "100%", minWidth: 0, height: "42px", boxSizing: "border-box" }}
         >
           {DURATION_OPTIONS.map((d) => (
             <option value={d.value} key={d.value}>{d.label}</option>
           ))}
         </select>
       ) : (
-        <div style={{ display: "flex", gap: "6px", alignItems: "center", minWidth: 0 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 74px", gap: "6px", alignItems: "center", width: "100%", minWidth: 0 }}>
           <input
             type="number"
             min={unit === "min" ? "0.4" : "20"}
@@ -173,7 +173,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
               setCustomDraft(String(unit === "min" ? Number((clamped / 60).toFixed(2)) : clamped));
             }}
             placeholder={unit === "min" ? "e.g. 2.5" : "e.g. 90"}
-            style={{ flex: "1 1 0%", minWidth: 0 }}
+            style={{ width: "100%", minWidth: 0, height: "42px", boxSizing: "border-box" }}
           />
           <select
             disabled={disabled}
@@ -184,7 +184,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
               const curSec = Math.max(20, Number(value === "auto" ? 90 : value || 90));
               setCustomDraft(String(nextUnit === "min" ? Number((curSec / 60).toFixed(2)) : curSec));
             }}
-            style={{ width: "auto", flexShrink: 0 }}
+            style={{ width: "74px", height: "42px", boxSizing: "border-box", padding: "0 8px" }}
           >
             <option value="sec">Sec</option>
             <option value="min">Min</option>
