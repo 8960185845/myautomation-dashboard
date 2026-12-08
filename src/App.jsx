@@ -1778,9 +1778,9 @@ function PageStructureSkeleton({ page = "Overview" }) {
   if (page === "Generate" || page === "Schedule") {
     return (
       <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-two-col">
-          <div className="skeleton-card tall" style={{ minHeight: "420px" }} />
-          <div className="skeleton-card tall" style={{ minHeight: "420px" }} />
+        <div className="generate-layout" style={{ gap: "16px" }}>
+          <div className="skeleton-card" style={{ minHeight: "380px" }} />
+          <div className="skeleton-card" style={{ minHeight: "380px" }} />
         </div>
       </div>
     );
@@ -1788,40 +1788,38 @@ function PageStructureSkeleton({ page = "Overview" }) {
   if (page === "Users & roles" || page === "Security audit") {
     return (
       <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-card compact" />
-        <div className="skeleton-card tall" style={{ minHeight: "340px" }} />
+        <div className="skeleton-card" style={{ minHeight: "84px" }} />
+        <div className="skeleton-card" style={{ minHeight: "320px" }} />
       </div>
     );
   }
   if (page === "Secrets") {
     return (
       <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-card compact" style={{ minHeight: "96px" }} />
-        <div className="skeleton-two-col">
-          <div className="skeleton-card" style={{ minHeight: "250px" }} />
-          <div className="skeleton-card" style={{ minHeight: "250px" }} />
-        </div>
-        <div className="skeleton-three-grid">
-          <div className="skeleton-box" />
-          <div className="skeleton-box" />
-          <div className="skeleton-box" />
-        </div>
-      </div>
-    );
-  }
-  if (page === "Analytics") {
-    return (
-      <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-card compact" />
+        <div className="skeleton-card" style={{ minHeight: "96px" }} />
         <div className="skeleton-metrics">
           <div className="skeleton-box" />
           <div className="skeleton-box" />
           <div className="skeleton-box" />
           <div className="skeleton-box" />
         </div>
-        <div className="skeleton-two-col">
-          <div className="skeleton-card" style={{ minHeight: "240px" }} />
-          <div className="skeleton-card" style={{ minHeight: "240px" }} />
+        <div className="skeleton-card" style={{ minHeight: "220px" }} />
+      </div>
+    );
+  }
+  if (page === "Analytics") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "76px" }} />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+        </div>
+        <div className="analytics-grid" style={{ gap: "16px" }}>
+          <div className="skeleton-card" style={{ minHeight: "220px" }} />
+          <div className="skeleton-card" style={{ minHeight: "220px" }} />
         </div>
       </div>
     );
@@ -1829,11 +1827,12 @@ function PageStructureSkeleton({ page = "Overview" }) {
   if (page === "History" || page === "Voice profiles") {
     return (
       <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-card compact" />
-        <div className="skeleton-three-grid">
-          <div className="skeleton-card" style={{ minHeight: "230px" }} />
-          <div className="skeleton-card" style={{ minHeight: "230px" }} />
-          <div className="skeleton-card" style={{ minHeight: "230px" }} />
+        <div className="skeleton-card" style={{ minHeight: "76px" }} />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
         </div>
       </div>
     );
@@ -1841,12 +1840,11 @@ function PageStructureSkeleton({ page = "Overview" }) {
   if (page === "Customization" || page === "Manual upload") {
     return (
       <div className="loading-skeleton" aria-busy="true">
-        <div className="skeleton-card" style={{ minHeight: "190px" }} />
+        <div className="skeleton-card" style={{ minHeight: "180px" }} />
         <div className="skeleton-card" style={{ minHeight: "220px" }} />
       </div>
     );
   }
-  // Default Overview-style structure (large hero card + 4 metric boxes)
   return (
     <div className="loading-skeleton" aria-busy="true">
       <div className="skeleton-card" />
@@ -2407,38 +2405,48 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
 
         <div className="idea-field-block">
           {!isFilm && (
-            <div className="editorial-rule-preview">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontWeight: 600 }}>
-                  Active Customization Editorial Rule {!form.guidance.trim() ? "(Applied automatically when box below is blank)" : "(Overridden by custom script below)"}
+            <details
+              style={{
+                marginBottom: "8px",
+                padding: "8px 12px",
+                borderRadius: "10px",
+                border: "1px solid var(--line, #dbe3f0)",
+                background: "var(--surface-subtle, #f8fafc)",
+                fontSize: "0.81rem",
+              }}
+            >
+              <summary style={{ cursor: "pointer", fontWeight: 600, listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                <span>▸ Video tone &amp; editorial rule {!form.guidance.trim() ? "(Using Customization default)" : "(Custom direction active)"}</span>
+                <span className="muted" style={{ fontWeight: 400, fontSize: "0.75rem" }}>Click to view</span>
+              </summary>
+              <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                <span className="muted" style={{ whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                  {(defaults.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
                 </span>
-                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   {!form.guidance.trim() && (defaults.editorial_rule || "").trim() && (
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      style={{ padding: "4px 10px", fontSize: "0.76rem" }}
                       onClick={() => set("guidance", defaults.editorial_rule)}
                     >
-                      Load into editor
+                      Copy into script box
                     </button>
                   )}
                   {navigate && (
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      style={{ padding: "4px 10px", fontSize: "0.76rem" }}
                       onClick={() => navigate("Customization")}
                     >
-                      Edit default rule
+                      Edit in Customization
                     </button>
                   )}
                 </div>
               </div>
-              <span className="muted" style={{ whiteSpace: "pre-wrap" }}>
-                {(defaults.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
-              </span>
-            </div>
+            </details>
           )}
           <div
             className="idea-header-row"
@@ -5944,36 +5952,46 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
 
             <div className="span-two idea-field-block" style={{ marginTop: 0 }}>
               {!isFilm && (
-                <div className="editorial-rule-preview">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span style={{ fontWeight: 600 }}>
-                      Default Editorial Rule {!runPrefs.guidance.trim() && !runPrefs.story_background.trim() ? "(Active for scheduled runs)" : "(Custom background / angle below takes priority)"}
+                <details
+                  style={{
+                    marginBottom: "8px",
+                    padding: "8px 12px",
+                    borderRadius: "10px",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    background: "var(--surface-subtle, #f8fafc)",
+                    fontSize: "0.81rem",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", fontWeight: 600, listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <span>▸ Daily schedule fallback rule {!runPrefs.guidance.trim() && !runPrefs.story_background.trim() ? "(Active on auto-runs)" : "(Overridden by schedule brief)"}</span>
+                    <span className="muted" style={{ fontWeight: 400, fontSize: "0.75rem" }}>Click to view</span>
+                  </summary>
+                  <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                    <span className="muted" style={{ whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                      {(settings?.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
                     </span>
-                    <div style={{ display: "flex", gap: "8px" }}>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                       {!runPrefs.guidance.trim() && (settings?.editorial_rule || "").trim() && (
                         <button
                           type="button"
                           className="secondary compact-btn"
-                          style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                          style={{ padding: "4px 10px", fontSize: "0.76rem" }}
                           onClick={() => setRunPrefs((p) => ({ ...p, guidance: settings.editorial_rule }))}
                         >
-                          Load into editor
+                          Copy into schedule angle
                         </button>
                       )}
                       <button
                         type="button"
                         className="secondary compact-btn"
-                        style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                        style={{ padding: "4px 10px", fontSize: "0.76rem" }}
                         onClick={() => navigate("Customization")}
                       >
-                        Edit default rule
+                        Edit in Customization
                       </button>
                     </div>
                   </div>
-                  <span className="muted" style={{ whiteSpace: "pre-wrap" }}>
-                    {(settings?.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
-                  </span>
-                </div>
+                </details>
               )}
               <div
                 className="idea-header-row"
@@ -8096,7 +8114,24 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   </td>
                   <td><strong style={{ fontWeight: 600 }}>{u.display_name || "—"}</strong></td>
                   <td className="muted">@{u.username}</td>
-                  <td><span className="gpt-role-chip">{u.role}</span></td>
+                  <td>
+                    <span
+                      className="gpt-role-chip"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        padding: "3px 9px",
+                        borderRadius: "6px",
+                        fontSize: "0.76rem",
+                        fontWeight: 500,
+                        textTransform: "capitalize",
+                        border: "1px solid var(--line, #e2e8f0)",
+                        background: "var(--surface-subtle, #f8fafc)",
+                      }}
+                    >
+                      {u.role}
+                    </span>
+                  </td>
                   <td>
                     {u.last_login_at ? (
                       <>
@@ -8125,8 +8160,28 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     )}
                   </td>
                   <td>
-                    <span className="gpt-status-chip">
-                      <span className={`gpt-status-dot ${pillStatus}`} />
+                    <span
+                      className="gpt-status-chip"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "3px 9px",
+                        borderRadius: "999px",
+                        fontSize: "0.76rem",
+                        fontWeight: 500,
+                        border: "1px solid var(--line, #e2e8f0)",
+                      }}
+                    >
+                      <span
+                        className={`gpt-status-dot ${pillStatus}`}
+                        style={{
+                          width: "6px",
+                          height: "6px",
+                          borderRadius: "50%",
+                          background: pillStatus === "active" ? "#10a37f" : pillStatus === "deleted" ? "#ef4444" : "#9ca3af",
+                        }}
+                      />
                       {pillLabel}
                     </span>
                   </td>
@@ -8706,15 +8761,11 @@ export function App() {
 
   useEffect(() => {
     if (!session) {
-      document.title = "Sign In · Arshad Media Studio";
+      document.title = "Sign In - Arshad Media Studio";
       return;
     }
-    if (isAnyLoading) {
-      document.title = `⟳ Loading ${page}… · Arshad Media Studio`;
-    } else {
-      document.title = `${page} · Arshad Media Studio`;
-    }
-  }, [session, page, isAnyLoading]);
+    document.title = `${page} - Arshad Media Studio`;
+  }, [session, page]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -9061,13 +9112,36 @@ export function App() {
     (manualRefreshing && !["Secrets", "Users & roles", "Security audit", "Analytics"].includes(page));
 
   return (
-    <div className="app-shell">
-      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
+    <>
       {isAnyLoading && (
-        <div className="yt-top-progress-track" role="progressbar" aria-label={`Loading ${page}`}>
-          <div className="yt-top-progress-bar" />
+        <div
+          className="yt-top-progress-track"
+          role="progressbar"
+          aria-label={`Loading ${page}`}
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: "3px",
+            zIndex: 9999,
+            background: "rgba(37, 99, 235, 0.16)",
+            pointerEvents: "none",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            className="yt-top-progress-bar"
+            style={{
+              width: "100%",
+              height: "100%",
+              background: "linear-gradient(90deg, #2563eb, #38bdf8, #2563eb)",
+            }}
+          />
         </div>
       )}
+      <div className="app-shell">
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
@@ -9085,21 +9159,41 @@ export function App() {
             <small>STUDIO</small>
           </div>
         </div>
-        <nav>
-          {navItems.map((item) => (
-            <a
-              key={item}
-              href={buildPageHref(item)}
-              className={`nav-link-item ${page === item ? "active" : ""}`}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-                e.preventDefault();
-                navigateTo(item);
-              }}
-            >
-              {item}
-            </a>
-          ))}
+        <nav style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          {navItems.map((item) => {
+            const isActive = page === item;
+            return (
+              <a
+                key={item}
+                href={buildPageHref(item)}
+                className={`nav-link-item ${isActive ? "active" : ""}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  width: "100%",
+                  textAlign: "left",
+                  textDecoration: "none",
+                  padding: "10px 14px",
+                  borderRadius: "10px",
+                  fontSize: "0.92rem",
+                  fontWeight: isActive ? 600 : 500,
+                  lineHeight: 1.35,
+                  color: isActive ? "#ffffff" : "rgba(226, 232, 240, 0.84)",
+                  background: isActive ? "rgba(37, 99, 235, 0.28)" : "transparent",
+                  border: isActive ? "1px solid rgba(96, 165, 250, 0.35)" : "1px solid transparent",
+                  boxSizing: "border-box",
+                  cursor: "pointer",
+                }}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                  e.preventDefault();
+                  navigateTo(item);
+                }}
+              >
+                {item}
+              </a>
+            );
+          })}
         </nav>
         <div className="sidebar-foot">
           <span>{store.user?.display_name || "Administrator"}</span>
@@ -9149,6 +9243,7 @@ export function App() {
         </footer>
       </main>
       {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
-    </div>
+      </div>
+    </>
   );
 }
