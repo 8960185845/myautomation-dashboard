@@ -114,8 +114,8 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
   };
 
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: "6px", margin: 0, minWidth: 0, opacity: disabled ? 0.55 : 1 }}>
-      <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "0.85rem" }}>
+    <label style={{ display: "flex", flexDirection: "column", gap: "8px", margin: 0, minWidth: 0, opacity: disabled ? 0.55 : 1 }}>
+      <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "0.85rem", lineHeight: 1.2 }}>
         <span>{label}</span>
         <button
           type="button"
@@ -137,6 +137,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
             color: "#2563eb",
             fontSize: "0.75rem",
             fontWeight: 600,
+            lineHeight: 1.2,
             cursor: disabled ? "not-allowed" : "pointer",
             padding: 0,
           }}
@@ -150,7 +151,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
           disabled={disabled}
           value={isAuto ? "auto" : numericVal}
           onChange={(e) => onChange(parseDurationChoice(e.target.value))}
-          style={{ width: "100%", minWidth: 0, height: "42px", boxSizing: "border-box" }}
+          style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}
         >
           {DURATION_OPTIONS.map((d) => (
             <option value={d.value} key={d.value}>{d.label}</option>
@@ -173,7 +174,7 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
               setCustomDraft(String(unit === "min" ? Number((clamped / 60).toFixed(2)) : clamped));
             }}
             placeholder={unit === "min" ? "e.g. 2.5" : "e.g. 90"}
-            style={{ width: "100%", minWidth: 0, height: "42px", boxSizing: "border-box" }}
+            style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}
           />
           <select
             disabled={disabled}
@@ -184,16 +185,13 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
               const curSec = Math.max(20, Number(value === "auto" ? 90 : value || 90));
               setCustomDraft(String(nextUnit === "min" ? Number((curSec / 60).toFixed(2)) : curSec));
             }}
-            style={{ width: "74px", height: "42px", boxSizing: "border-box", padding: "0 8px" }}
+            style={{ width: "74px", boxSizing: "border-box" }}
           >
             <option value="sec">Sec</option>
             <option value="min">Min</option>
           </select>
         </div>
       )}
-      <small className="muted" style={{ fontSize: "0.73rem" }}>
-        {isAuto ? "Auto (20s+)" : `${formatDurationTag(value)}`}
-      </small>
     </label>
   );
 }
