@@ -1,38 +1,86 @@
-# Arshad Media Studio dashboard
+# Arshad Media Studio — Automated YouTube Shorts & Instagram Reels Platform
 
-Static GitHub Pages admin UI backed by a protected Supabase Edge Function.
+An end-to-end, self-hostable AI video production & social publishing studio that researches topics, writes Hindi/English scripts, synthesizes neural voiceovers, generates 9:16 vertical visuals, renders 30 FPS Full-HD MP4 videos with high-CTR thumbnails, routes them through Telegram/WhatsApp approval, and publishes to **YouTube Shorts** and **Instagram Reels** with live analytics.
 
-## One-time deployment
+---
 
-1. In Supabase SQL Editor, run `supabase/migrations/202612030001_admin_portal.sql` if needed, then run `supabase/migrations/202612030002_multi_user_security.sql` once.
-2. Deploy both `supabase/functions/admin-api` and `supabase/functions/telegram-webhook` with JWT verification disabled.
-3. In this GitHub repository, open **Settings → Secrets and variables → Actions**.
-4. Add variable `SUPABASE_URL` with `https://urmbhwxlqdixvhajoimp.supabase.co`.
-5. Add repository secret `SUPABASE_PUBLISHABLE_KEY` with the Supabase publishable/anon key. This key is designed for browser use; sensitive access remains behind the Edge Function and RLS.
-6. Open **Settings → Pages → Build and deployment** and choose **GitHub Actions**.
-7. Run **Actions → Deploy admin dashboard → Run workflow**, or push to `main`.
-8. Login to the website, open **Secrets**, and click **Connect Telegram approval** once. This keeps approval mandatory but starts YouTube upload in a separate short workflow.
+## 1. Architecture & Tech Stack
 
-Before the first login, add these Supabase Edge Function secrets: `ADMIN_USERNAME` and either `ADMIN_PASSWORD` or `ADMIN_PASSWORD_SHA256`, plus the existing `OTP_HASH_SECRET`. The first valid login creates the protected database-backed superadmin. After that, use **Users & security** to create Operators and Viewers. Also add `CLOUDINARY_URL` to Supabase Edge Function secrets to enable secure Manual upload; the browser receives only a short-lived signed upload request, never the Cloudinary secret.
+| Layer | Directory / Service | Technology |
+| :--- | :--- | :--- |
+| **Admin Dashboard (UI)** | `myautomation-dashboard/` | React 18 + Vite (SPA with hash routing `#/overview`, `#/generate`, `#/schedule`, `#/history`, `#/analytics`, `#/secrets`, `#/users`) |
+| **Control Plane API** | `myautomation-dashboard/supabase/functions/admin-api/` | Supabase Edge Functions (Deno / TypeScript), PostgreSQL state & jobs tables, `pg_cron` exact-minute scheduler |
+| **Video Production Engine** | `myautomation/app/` | Python 3.11, FFmpeg (H.264 + AAC 48kHz), Pillow (PIL), Edge-TTS / ElevenLabs, Cloudflare Workers AI (`FLUX.1-schnell`), Tavily, Groq / Gemini / OpenAI / Anthropic / OpenRouter |
+| **Media Hosting** | Cloudinary | Temporary MP4 & thumbnail hosting for Telegram previews & Instagram Reels public HTTPS ingestion |
+| **Execution** | GitHub Actions **or** Docker | Runs on GitHub Actions (`generate-video.yml` / `upload-approved.yml`) or self-hosted anywhere via Docker |
 
-The site URL is `https://8960185845.github.io/myautomation-dashboard/`.
+---
 
-## Local preview
+## 2. End-to-End Pipeline Flow
+
+1. **Trigger:** User clicks **Generate** in the dashboard (or `pg_cron` triggers **Daily Schedule** at the configured IST minute).
+2. **Research & Scripting (`app/research.py`):**
+   - Fetches trending local/national news (RSS + Tavily) or uses your custom creative brief.
+   - Calls your selected AI provider (**Groq**, **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, or custom API) to output a structured beat-by-beat JSON script + visual prompts.
+3. **Voiceover & Frame-Locked Timing (`app/media.py`):**
+   - Synthesizes each beat via Indian Neural Edge-TTS (`hi-IN-SwaraNeural`, `en-IN-NeerjaNeural`, etc.) or ElevenLabs.
+   - Trims dead edges and aligns audio to exact 30 FPS frame boundaries (`1600 samples/frame @ 48kHz`) for zero audio-video drift.
+4. **Visual Generation & Compositing (`app/media.py`):**
+   - Generates vertical 9:16 scenes via **Cloudflare Workers AI (`FLUX.1-schnell`)** → `FAL_KEY` → `HF_TOKEN` → `hf_zerogpu_flux` → Tavily/Pixabay/Unsplash/Wikipedia fallbacks.
+   - Composites smooth Ken Burns motion, opening crimson-and-black Reel hook banner, optional subtitles, `@arshadMediaStudio` watermark, and a **1280×720 high-CTR thumbnail**.
+5. **Approval & Publishing:**
+   - Uploads MP4 + thumbnail to Cloudinary and sends an **Approve / Reject** message to Telegram (and triggers a live chime + frosted-blur approval popup in the dashboard).
+   - Upon approval, uploads to **YouTube Shorts** and/or **Instagram Reels** and logs all token/image/upload metrics to **Analytics**.
+
+---
+
+## 3. Required & Optional Secrets
+
+Configure these in **Dashboard → Secrets** (or `.env` when self-hosting with Docker):
+
+### Core Required Secrets
+* `SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` — Database & Edge Function backend.
+* `GROQ_API_KEY` *(recommended free)* or `GEMINI_API_KEY` — Primary AI script writer.
+* `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` *(free 10k neurons/day)* — Primary 9:16 `FLUX.1-schnell` AI image generator.
+* `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — Video & thumbnail storage.
+* `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` — OTP login security & video approval alerts.
+* `YOUTUBE_TOKEN_JSON` — OAuth token for YouTube Shorts publishing & analytics.
+
+### Optional Secrets
+* `TAVILY_API_KEY` — Live web search & fallback editorial photos.
+* `INSTAGRAM_ACCOUNT_ID` & `INSTAGRAM_ACCESS_TOKEN` — Instagram Reels publishing & insights.
+* `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_DEFAULT_ADMIN_PHONE` — WhatsApp OTP delivery.
+* `FAL_KEY` / `HF_TOKEN` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` / `ELEVENLABS_API_KEY` — Additional AI/voice providers.
+
+---
+
+## 4. Self-Hosting Anywhere with Docker
+
+You can host both the **Dashboard** and the **Python Video Worker** on any VPS (DigitalOcean, Hetzner, AWS EC2, Render, Railway, or local server):
 
 ```bash
-npm install
-npm run dev
+# 1. Create a .env file in the root directory with your secrets
+cp .env.example .env
+
+# 2. Build and start both containers
+docker compose up -d --build
 ```
 
-Append `?preview=1` to inspect the UI without calling Supabase.
+* **Dashboard URL:** `http://your-server-ip:8080`
+* **Video Worker:** Runs `myautomation` inside a pre-configured Python 3.11 + FFmpeg + Noto Devanagari font container.
 
-## Security
+### Manual Local Development
+```bash
+# Frontend Dashboard
+cd myautomation-dashboard
+npm install
+npm run dev
 
-- GitHub, Telegram, Cloudinary and database secrets remain in Supabase Edge Function secrets.
-- The public repository contains no private credentials.
-- Every user needs a salted PBKDF2 password and a device-bound Telegram OTP. Codes expire after 15 minutes, requests are rate-limited, and sessions expire after 15 minutes of inactivity.
-- The superadmin is protected from deletion and is the only role allowed to manage users or inspect exact-IP security events.
-- Operators may generate, upload and manage videos. Viewers are read-only.
-- OTP alerts identify the user and include IP, browser, platform, screen, language, timezone and timestamp. An optional per-user Telegram chat ID can route a user's OTP privately; otherwise the central admin chat is used.
-- Row Level Security blocks browser access to the underlying tables.
+# Deploy Supabase Edge Function
+supabase functions deploy admin-api --no-verify-jwt
 
+# Python Video Pipeline
+cd ../myautomation
+pip install -r requirements.txt
+python -m app.main
+```
