@@ -1225,6 +1225,7 @@ code {
   font-weight: 600;
   color: var(--text);
   margin-top: 16px;
+  align-content: start;
 }
 
 .form-panel input:not([type="checkbox"]),
@@ -1243,8 +1244,14 @@ code {
   color: var(--text);
   border-radius: 10px;
   padding: 10px 13px;
+  height: 44px;
   min-height: 44px;
   outline: none;
+}
+
+.form-panel textarea,
+.collapsible textarea {
+  height: auto;
 }
 
 .form-panel input:focus,
@@ -1253,6 +1260,7 @@ code {
 .login-card input:focus,
 .toolbar input:focus,
 .toolbar select:focus,
+.filter-bar select:focus,
 .collapsible input:focus,
 .collapsible select:focus,
 .collapsible textarea:focus {
@@ -1342,8 +1350,37 @@ code {
 
 .two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0 16px;
+  align-items: start;
+}
+
+.duration-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  line-height: 1.2;
+}
+
+.duration-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0;
+  line-height: 1;
+}
+
+.duration-custom-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
 }
 
 .form-aligned {
