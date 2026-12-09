@@ -9529,7 +9529,7 @@ export function App() {
     };
   }, []);
 
-  const isAnyLoading = Boolean(session && (!ready || pageLoading || subPageBusy || switchingSkeleton));
+  const isAnyLoading = Boolean(session && (!ready || pageLoading || manualRefreshing || subPageBusy || switchingSkeleton));
 
   useEffect(() => {
     const expectedHash = buildPageHref(page);
@@ -9546,59 +9546,7 @@ export function App() {
     document.title = `${page} - Arshad Media Studio`;
   }, [session, page]);
 
-  // Smooth, non-hanging Chrome-friendly 8-frame SVG tab spinner (220ms cadence avoids Chrome's favicon throttle)
-  const originalFaviconRef = useRef(null);
-  const spinnerFramesRef = useRef(null);
-  useEffect(() => {
-    let iconLink = document.querySelector("link[rel*='icon']");
-    if (!iconLink) {
-      iconLink = document.createElement("link");
-      iconLink.rel = "icon";
-      document.head.appendChild(iconLink);
-    }
-    if (originalFaviconRef.current === null) {
-      originalFaviconRef.current = iconLink.getAttribute("href") || "";
-    }
-
-    const restoreIcon = () => {
-      if (originalFaviconRef.current) {
-        iconLink.setAttribute("href", originalFaviconRef.current);
-      }
-    };
-
-    if (!isAnyLoading) {
-      restoreIcon();
-      return;
-    }
-
-    if (!spinnerFramesRef.current) {
-      spinnerFramesRef.current = Array.from({ length: 8 }, (_, idx) => {
-        const deg = idx * 45;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#dbeafe" stroke-width="3.4"/><path d="M16 5 A11 11 0 0 1 27 16" fill="none" stroke="#2563eb" stroke-width="3.6" stroke-linecap="round" transform="rotate(${deg} 16 16)"/></svg>`;
-        return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-      });
-    }
-
-    let frameIdx = 0;
-    const frames = spinnerFramesRef.current;
-    iconLink.setAttribute("href", frames[0]);
-    const timer = setInterval(() => {
-      frameIdx = (frameIdx + 1) % frames.length;
-      iconLink.setAttribute("href", frames[frameIdx]);
-    }, 220);
-
-    // Safety cap: never let the tab spinner hang indefinitely if a background request stalls
-    const safetyTimer = setTimeout(() => {
-      clearInterval(timer);
-      restoreIcon();
-    }, 8000);
-
-    return () => {
-      clearInterval(timer);
-      clearTimeout(safetyTimer);
-      restoreIcon();
-    };
-  }, [isAnyLoading]);
+  // Browser tab favicon stays static (in-app Refresh button + top progress bar handle loading state).
 
 
 
@@ -9719,10 +9667,11 @@ export function App() {
         if (byAction.me?.user) {
           localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
         }
-        if (byAction.me?.timezone) {
+        const serverTz = byAction.me?.timezone || byAction.me?.user?.timezone;
+        if (serverTz) {
           const curP = readPrefs();
-          if (curP.timezone !== byAction.me.timezone) {
-            const updatedP = { ...curP, timezone: byAction.me.timezone };
+          if (curP.timezone !== serverTz) {
+            const updatedP = { ...curP, timezone: serverTz };
             localStorage.setItem("studio_prefs", JSON.stringify(updatedP));
             setPrefs(updatedP);
           }
@@ -9981,7 +9930,7 @@ export function App() {
         notify={notify}
         user={store.user}
         settings={store.settings}
-        onSettingsUpdated={() => load({}, false)}
+        onSettingsUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
         refreshTick={refreshTick}
         onBusyChange={setSubPageBusy}
       />
@@ -9990,7 +9939,7 @@ export function App() {
       <UsersRolesPage
         session={session}
         notify={notify}
-        onTimeoutUpdated={() => load({}, false)}
+        onTimeoutUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
         refreshTick={refreshTick}
         onBusyChange={setSubPageBusy}
       />
