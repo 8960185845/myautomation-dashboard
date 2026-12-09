@@ -2605,13 +2605,40 @@ async function overview(session?: any) {
     status = "stale";
     stage = "The last generation stopped reporting. Cancel the queue or start a new run.";
   }
+  let activeMeta: any = null;
+  try {
+    activeMeta = state.generation_active_meta ? JSON.parse(state.generation_active_meta) : null;
+  } catch {
+    activeMeta = null;
+  }
+
+  const ownerMap = session?.user?.role === "operator" ? await getJobOwnershipMap() : {};
   let scopedJobs = jobs;
   if (session?.user?.role === "operator") {
-    const ownerMap = await getJobOwnershipMap();
     scopedJobs = jobs.filter((j: any) => isJobOwnedByUser(j.id, session.user, ownerMap));
+    // Operator workspace isolation: do NOT show global superadmin/other-operator active generation on an operator's Overview!
+    if (["queued", "running", "approved", "uploading"].includes(status)) {
+      const curJobId = String(state.current_job_id || "");
+      const ownsUploadJob = curJobId ? isJobOwnedByUser(curJobId, session.user, ownerMap) : false;
+      const ownsGenRun =
+        activeMeta?.user_id
+          ? String(activeMeta.user_id) === String(session.user.id)
+          : activeMeta?.username
+          ? String(activeMeta.username) === String(session.user.username)
+          : false;
+      if (!ownsUploadJob && !ownsGenRun) {
+        status = "idle";
+        stage = "Ready for a new video";
+      }
+    }
   }
+
   const nonFailedJobs = scopedJobs.filter((j: any) => !["failed", "upload_failed", "rejected", "expired"].includes(j.status));
   const latest = nonFailedJobs[0] || null;
+  const uploadingOrApprovedJob =
+    (state.current_job_id ? scopedJobs.find((j: any) => String(j.id) === String(state.current_job_id) && ["approved", "uploading"].includes(j.status)) : null) ||
+    scopedJobs.find((j: any) => ["approved", "uploading"].includes(j.status)) ||
+    null;
   const active = scopedJobs.find((j: any) => ["awaiting_approval", "approved", "uploading"].includes(j.status)) || null;
   const failure = scopedJobs.find((j: any) => ["failed", "upload_failed"].includes(j.status)) || null;
 
@@ -2619,17 +2646,67 @@ async function overview(session?: any) {
     stage = "Latest video published on YouTube";
   }
 
+  const isGeneratingLive = ["queued", "running"].includes(status);
+  const isUploadingLive = ["approved", "uploading"].includes(status);
+  // Look up a job created AFTER startedAt if the runner already created its DB row; NEVER attach a previously completed video!
+  const startedMs = startedAt ? new Date(startedAt).getTime() : 0;
+  const newlyCreatedRunJob =
+    isGeneratingLive && startedMs > 0
+      ? scopedJobs.find((j: any) => new Date(j.created_at || 0).getTime() >= startedMs - 5000 && !["uploaded", "failed", "rejected", "expired"].includes(j.status)) || null
+      : null;
+
+  const activeRunPayload = isGeneratingLive
+    ? {
+        id: newlyCreatedRunJob?.id || `live-gen-${startedAt || "now"}`,
+        kind: "generate",
+        title: newlyCreatedRunJob?.title || activeMeta?.title || activeMeta?.topic || stage,
+        topic: newlyCreatedRunJob?.topic || activeMeta?.source_type || state.generation_trigger || "Video generation",
+        status,
+        stage,
+        progress,
+        started_at: startedAt,
+        updated_at: updatedAt,
+        narration_language: newlyCreatedRunJob?.narration_language || activeMeta?.narration_language || "",
+        subtitle_language: newlyCreatedRunJob?.subtitle_language || activeMeta?.subtitle_language || "",
+        privacy_status: newlyCreatedRunJob?.privacy_status || activeMeta?.privacy_status || "",
+        llm_provider: activeMeta?.llm_provider || "",
+        llm_model: activeMeta?.llm_model || "",
+        voice_label: newlyCreatedRunJob?.voice_label || activeMeta?.voice_label || "",
+        visual_mode: activeMeta?.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : (newlyCreatedRunJob?.visual_mode || ""),
+        upload_target: activeMeta?.upload_target || "",
+        username: activeMeta?.username || null,
+      }
+    : isUploadingLive && uploadingOrApprovedJob
+    ? {
+        id: uploadingOrApprovedJob.id,
+        kind: "upload",
+        title: uploadingOrApprovedJob.title,
+        topic: uploadingOrApprovedJob.topic || "Publishing",
+        status,
+        stage,
+        progress: progress || 92,
+        started_at: startedAt || uploadingOrApprovedJob.created_at,
+        updated_at: updatedAt,
+        narration_language: uploadingOrApprovedJob.narration_language || "",
+        subtitle_language: uploadingOrApprovedJob.subtitle_language || "",
+        privacy_status: uploadingOrApprovedJob.privacy_status || "",
+        voice_label: uploadingOrApprovedJob.voice_label || "",
+        visual_mode: uploadingOrApprovedJob.visual_mode || "",
+      }
+    : null;
+
   return {
     status,
     stage,
-    progress,
-    started_at: startedAt,
-    updated_at: updatedAt,
+    progress: status === "idle" ? 0 : progress,
+    started_at: status === "idle" ? (latest?.created_at || "") : startedAt,
+    updated_at: status === "idle" ? (latest?.created_at || "") : updatedAt,
     trigger: state.generation_trigger || "",
     last_scheduled_run_at: state.last_scheduled_run_at || "",
     last_scheduled_status: state.last_scheduled_status || "",
     error: state.generation_error || (status === "failed" ? failure?.error || "" : ""),
-    current_job: active || latest,
+    active_run: activeRunPayload,
+    current_job: isGeneratingLive ? newlyCreatedRunJob : (active || latest),
     latest_job: latest,
     schedule: s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
     total: nonFailedJobs.length,
@@ -2982,10 +3059,31 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
   try {
     records = JSON.parse(prevRecordsRow.data?.value || "[]");
   } catch {}
+  const activeRunMeta = {
+    topic: topicSummary,
+    title: topicSummary,
+    source_type: sourceType,
+    ai_film_mode: aiFilmMode,
+    cinematic_model: aiFilmMode ? cinematicModel : "",
+    narration_language: allowedLanguage,
+    subtitle_language: subtitles,
+    privacy_status: privacy,
+    llm_provider: llmProvider,
+    llm_model: String(inputs.llm_model || "").trim(),
+    voice_label: voiceId || "Automatic matching voice",
+    duration: chosenDuration,
+    upload_target: [inputs.publish_to_youtube !== false ? "YouTube" : "", inputs.publish_to_instagram ? "Instagram" : ""].filter(Boolean).join(" + ") || "YouTube",
+    user_id: actorUser?.id ? String(actorUser.id) : null,
+    username: actorUser?.username ? String(actorUser.username) : null,
+    user_role: actorUser?.role ? String(actorUser.role) : null,
+    started_at: now,
+  };
   records = [{ at: now, source_type: sourceType, topic: effectiveManualTopic, user_id: actorUser?.id || null, username: actorUser?.username || null }, ...records].slice(0, 250);
 
   await db.from("state").upsert([
     { key: "dispatch_records", value: JSON.stringify(records) },
+    { key: "generation_active_meta", value: JSON.stringify(activeRunMeta) },
+    { key: "current_job_id", value: "" },
     { key: "generation_status", value: "queued" },
     {
       key: "generation_stage",
@@ -3788,6 +3886,8 @@ async function cancelActiveQueue(session: any, req: Request, device: any = {}) {
     { key: "generation_progress", value: "0" },
     { key: "generation_error", value: "" },
     { key: "generation_updated_at", value: now },
+    { key: "generation_active_meta", value: "" },
+    { key: "current_job_id", value: "" },
   ]);
 
   await db
