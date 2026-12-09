@@ -1765,10 +1765,16 @@ function Header({
           disabled={manualRefreshing}
           aria-label="Refresh"
           title="Refresh"
-          style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+          style={{
+            display: "inline-grid",
+            placeItems: "center",
+            width: "38px",
+            height: "38px",
+            padding: 0,
+            borderRadius: "10px",
+          }}
         >
           <RefreshArrowIcon spinning={manualRefreshing} />
-          <span>Refresh</span>
         </button>
 
         <div className="profile-dropdown-wrap" ref={menuRef}>
@@ -2165,7 +2171,8 @@ function SectionSkeleton({ page = "Overview" }) {
   return <PageStructureSkeleton page={page} />;
 }
 
-function Overview({ data, settings, navigate, user, session, notify, reload }) {
+function Overview({ data, jobs = [], settings, navigate, user, session, notify, reload }) {
+  const [selectedRunIdx, setSelectedRunIdx] = useState(0);
   const [triggering, setTriggering] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const current = data.selection || {};
@@ -2266,10 +2273,62 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
   const activeProvider = settings?.llm_provider || "groq";
   const activeModel = getModelForProvider(activeProvider, settings);
 
+  // Collect all concurrent active runs (e.g. an uploading video + a preparing runner) so neither gets hidden
+  const activeRunItems = [];
+  if (isRunningNow) {
+    activeRunItems.push({
+      id: data.current_job?.id || "live-runner",
+      label: data.status === "uploading" ? "Uploading" : "Preparing runner",
+      title: data.current_job?.title || data.stage || "Active video run",
+      status: data.status,
+      stage: data.stage || "In progress",
+      progress,
+      started_at: data.started_at,
+      updated_at: data.updated_at,
+    });
+  }
+  for (const j of Array.isArray(jobs) ? jobs : []) {
+    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
+      if (!activeRunItems.some((item) => item.id === j.id)) {
+        activeRunItems.push({
+          id: j.id,
+          label:
+            j.status === "uploading"
+              ? "Uploading"
+              : j.status === "awaiting_approval"
+              ? "Awaiting approval"
+              : "Preparing",
+          title: j.title || j.topic || "Video job",
+          status: j.status,
+          stage: j.status === "uploading" ? `Uploading: ${j.title || "video"}` : j.title || j.status,
+          progress: j.status === "uploading" ? 95 : j.status === "awaiting_approval" ? 100 : 45,
+          started_at: j.created_at,
+          updated_at: j.updated_at || j.created_at,
+        });
+      }
+    }
+  }
+  const activeView = activeRunItems[selectedRunIdx] || activeRunItems[0] || null;
+
   return (
     <>
       <section className="overview-grid">
         <article className="panel status-panel">
+          {activeRunItems.length > 1 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px" }}>
+              {activeRunItems.map((item, idx) => (
+                <button
+                  key={item.id || idx}
+                  type="button"
+                  onClick={() => setSelectedRunIdx(idx)}
+                  className={idx === (selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0) ? "primary compact-btn" : "secondary compact-btn"}
+                  style={{ padding: "4px 10px", fontSize: "0.76rem", borderRadius: "999px" }}
+                >
+                  {item.label}: {String(item.title || "").slice(0, 26)}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="status-line">
             <StatusPill
               status={
@@ -2304,7 +2363,7 @@ function Overview({ data, settings, navigate, user, session, notify, reload }) {
               ? data.stage && !/progress|running|queued/i.test(data.stage)
                 ? data.stage
                 : "Video generation failed"
-              : displayHeadline}
+              : (activeRunItems.length > 1 && selectedRunIdx > 0 && activeView ? `${activeView.label}: ${activeView.title}` : displayHeadline)}
           </h2>
           <p>
             {isRunningNow
@@ -9978,6 +10037,7 @@ export function App() {
     Overview: (
       <Overview
         data={store.overview}
+        jobs={store.jobs}
         settings={store.settings}
         navigate={navigateTo}
         user={store.user}
