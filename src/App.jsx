@@ -2621,16 +2621,21 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     return "";
   };
 
-  // Collect ONLY genuinely in-progress runs (NEVER attach a previously uploaded/completed job's title or metadata!)
+  // Unified multi-tab active items across Superadmin (sees all studio runs & pending approvals),
+  // Viewer (sees all studio runs read-only), and Operator (sees strictly their own runs & pending approvals).
   const trackedLocalRuns = readTrackedRuns();
   const activeRunItems = [];
-  if (isRunningNow) {
+
+  if (Array.isArray(data.active_runs) && data.active_runs.length > 0) {
+    for (const srvItem of data.active_runs) {
+      activeRunItems.push({ ...srvItem });
+    }
+  } else if (isRunningNow) {
     const isUploadState = ["approved", "uploading"].includes(data.status) || /upload|publish/i.test(String(data.stage || ""));
     const ar = data.active_run || null;
     const startedMs = data.started_at ? new Date(data.started_at).getTime() : 0;
     const cjRaw = data.current_job || null;
-    // CRITICAL: Only trust `data.current_job` if it is ACTUALLY an active upload job OR was created AFTER `data.started_at`!
-    // Never use an old `uploaded` or old `awaiting_approval` video's title/category while a brand-new video is generating!
+    // CRITICAL: Never use an older `uploaded` or `awaiting_approval` video's title inside the `Generating` tab!
     const cjMatchesThisRun =
       cjRaw &&
       (isUploadState
@@ -2669,29 +2674,43 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
       llm_provider: ar?.llm_provider || safeCj.llm_provider || activeProvider || "",
       llm_model: ar?.llm_model || safeCj.llm_model || activeModel || "",
       upload_target: ar?.upload_target || safeCj.upload_target || "",
+      username: ar?.username || null,
     });
-  } else if (data.status === "idle" || isFailedState) {
-    // Pipeline is idle/finished -> wipe any leftover browser-tab placeholders immediately
+  }
+
+  if (!isRunningNow && (data.status === "idle" || isFailedState)) {
     if (trackedLocalRuns.length > 0) clearTrackedRuns();
   }
 
-  // Add ONLY actively executing DB jobs (`queued`, `running`, `uploading`, `approved`) — NOT finished `uploaded` or passive `awaiting_approval` drafts!
+  // Merge active DB jobs AND awaiting_approval videos as separate clickable tabs so Superadmin, Operator & Viewer
+  // ALL get the clean multi-tab switcher (Generating / Uploading / Awaiting approval) without polluting each other's titles!
   for (const j of Array.isArray(jobs) ? jobs : []) {
-    if (["queued", "running", "uploading", "approved"].includes(j.status)) {
+    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
       const isUp = ["uploading", "approved"].includes(j.status);
-      const duplicateKind = activeRunItems.some(
-        (item) => item.id === j.id || (item.kind === (isUp ? "upload" : "generate") && item.title === j.title)
+      const isAwait = j.status === "awaiting_approval";
+      const jKind = isUp ? "upload" : isAwait ? "approval" : "generate";
+      const existingIdx = activeRunItems.findIndex(
+        (item) => String(item.id) === String(j.id) || (!isAwait && item.kind === jKind && item.title === j.title)
       );
-      if (!duplicateKind) {
+      if (existingIdx >= 0) {
+        // Enrich server item with any extra History fields (created_by_username, llm_model, video_path)
+        activeRunItems[existingIdx] = {
+          ...j,
+          ...activeRunItems[existingIdx],
+          username: activeRunItems[existingIdx].username || j.created_by_username || null,
+          llm_model: activeRunItems[existingIdx].llm_model || j.llm_model || "",
+          video_path: j.video_path || activeRunItems[existingIdx].video_path || "",
+        };
+      } else {
         activeRunItems.push({
           id: j.id,
-          kind: isUp ? "upload" : "generate",
-          label: isUp ? "Uploading" : "Generating",
+          kind: jKind,
+          label: isUp ? "Uploading" : isAwait ? "Awaiting approval" : "Generating",
           title: j.title || j.topic || "Video job",
           topic: j.topic || "Video job",
           status: j.status,
-          stage: isUp ? `Uploading: ${j.title || "video"}` : j.title || j.status,
-          progress: isUp ? 92 : 45,
+          stage: isUp ? `Uploading: ${j.title || "video"}` : isAwait ? "Rendered & ready for approval" : (j.title || j.status),
+          progress: isUp ? 92 : isAwait ? 100 : 45,
           started_at: j.created_at,
           updated_at: j.updated_at || j.created_at,
           narration_language: j.narration_language || "",
@@ -2702,12 +2721,14 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
           llm_provider: j.llm_provider || "",
           llm_model: j.llm_model || "",
           upload_target: j.upload_target || "",
+          video_path: j.video_path || "",
+          username: j.created_by_username || null,
         });
       }
     }
   }
 
-  // Only include local tracked run if another run is currently occupying `data.status` (e.g. Uploading while Generating just dispatched < 3 min ago)
+  // Include local tracked run if another run is currently occupying `data.status` (e.g. Uploading while Generating just dispatched < 3 min ago)
   if (isRunningNow) {
     for (const tr of trackedLocalRuns) {
       if (Date.now() - Number(tr.ts || 0) > 3 * 60_000) continue;
@@ -2726,9 +2747,16 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
       }
     }
   }
+
   const safeRunIdx = selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0;
   const activeView = activeRunItems[safeRunIdx] || null;
-  const showingAltRun = activeRunItems.length > 1 && safeRunIdx > 0 && Boolean(activeView);
+  const showingAltRun = Boolean(activeView) && (safeRunIdx > 0 || (!isRunningNow && activeView.status === "awaiting_approval"));
+  const viewingApprovalTab = activeView?.status === "awaiting_approval";
+  const viewStepIndex = viewingApprovalTab
+    ? 3
+    : showingAltRun && ["approved", "uploading"].includes(activeView?.status)
+    ? 4
+    : active;
   const compactTopicText = (raw, maxLen = 84) => {
     const clean = String(raw || "")
       .replace(/\[(?:OVERRIDE_LOCATION|AI_FILM_MODE)[^\]]*\]/gi, "")
@@ -2737,14 +2765,12 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
       .trim();
     return clean.length > maxLen ? `${clean.slice(0, maxLen).trim()}…` : clean;
   };
-  const headlineText = isFailedState
+  const headlineText = isFailedState && !showingAltRun
     ? data.stage && !/progress|running|queued/i.test(data.stage)
       ? compactTopicText(data.stage, 90)
       : "Video generation failed"
-    : showingAltRun
+    : activeView && (isRunningNow || activeRunItems.length > 0)
     ? `${activeView.label}: ${compactTopicText(activeView.title, 78)}`
-    : isRunningNow
-    ? `${activeView?.label || "Generating"}: ${compactTopicText(activeView?.title || displayHeadline, 78)}`
     : displayHeadline;
 
   return (
@@ -2766,11 +2792,13 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
               ))}
             </div>
           )}
-          <div className="status-line">
+          <div className="status-line" style={{ flexWrap: "wrap", gap: "8px" }}>
             <StatusPill
               status={
-                isRunningNow
-                  ? (showingAltRun ? activeView.status : data.status)
+                activeView
+                  ? activeView.status
+                  : isRunningNow
+                  ? data.status
                   : isFailedState
                   ? "failed"
                   : latestUploaded
@@ -2778,7 +2806,9 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
                   : "idle"
               }
               label={
-                isRunningNow
+                activeView
+                  ? undefined
+                  : isRunningNow
                   ? undefined
                   : isFailedState
                   ? looksStuck && data.status !== "failed"
@@ -2789,8 +2819,15 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
                   : undefined
               }
             />
-            {isRunningNow && (showingAltRun ? activeView.started_at : data.started_at) ? (
-              <span>Started {formatDate(showingAltRun ? activeView.started_at : data.started_at)}</span>
+            {activeView?.username && user?.role === "superadmin" && (
+              <span className="pill" style={{ fontSize: "0.74rem", padding: "2px 8px", background: "rgba(37,99,235,0.10)", color: "#1d4ed8", fontWeight: 600 }}>
+                by @{activeView.username}
+              </span>
+            )}
+            {activeView?.started_at ? (
+              <span>{viewingApprovalTab ? "Created" : "Started"} {formatDate(activeView.started_at)}</span>
+            ) : isRunningNow && data.started_at ? (
+              <span>Started {formatDate(data.started_at)}</span>
             ) : (
               data.started_at && <span>Last run {formatDate(data.updated_at || data.started_at)}</span>
             )}
@@ -2845,7 +2882,9 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
             </details>
           )}
           <p>
-            {isRunningNow
+            {viewingApprovalTab
+              ? "This video finished rendering (100%) and is waiting for your review & approval before publishing."
+              : isRunningNow
               ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
               : isFailedState
               ? "The latest run did not finish normally. Review the error below or clear it to run again."
@@ -2853,7 +2892,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
               ? `Automatic schedule is set for ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}) using your ${formatDurationTag(settings?.duration ?? current.duration ?? 45)} default.`
               : "Automatic schedule is paused. Create a video anytime or enable daily scheduling."}
           </p>
-          {isRunningNow && (
+          {isRunningNow && !viewingApprovalTab && (
             <div className="live-progress">
               <div>
                 <span>{showingAltRun ? `${activeView.label} progress` : "Overall progress"}</span>
@@ -2877,7 +2916,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     {isRunningNow
       ? `Active generation: ${data.stage || "Preparing new video..."}`
       : data.pending > 0 || data.status === "awaiting_approval"
-      ? `Previous video awaiting approval: ${data.current_job?.title || data.latest_job?.title || "Latest video"}`
+      ? `Awaiting approval: ${activeView?.title || data.current_job?.title || data.latest_job?.title || "Latest video"}`
       : latestUploaded
       ? `Last completed video: ${data.latest_job?.title || data.current_job?.title || "Latest video"}`
       : "No active generation"}
@@ -2890,23 +2929,47 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
 
           <ol className="stage-track">
             {steps.map((label, index) => (
-              <li key={label} className={index < active ? "done" : index === active ? "active" : ""}>
-                <span>{index < active ? "✓" : index + 1}</span>
+              <li key={label} className={index < viewStepIndex ? "done" : index === viewStepIndex ? "active" : ""}>
+                <span>{index < viewStepIndex ? "✓" : index + 1}</span>
                 <small>{label}</small>
               </li>
             ))}
           </ol>
           <div className="button-row">
-            <button className="primary" onClick={() => navigate("Generate")}>Create video</button>
+            {user?.role !== "viewer" && (
+              <button className="primary" onClick={() => navigate("Generate")}>Create video</button>
+            )}
+            {viewingApprovalTab && activeView?.id && user?.role !== "viewer" && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  try {
+                    const res = await callApi("approve_and_upload", { job_id: activeView.id }, session);
+                    notify(res.message || "Approved! Upload started.");
+                    reload?.();
+                  } catch (err) {
+                    notify(err.message, "error");
+                  }
+                }}
+              >
+                ✓ Approve &amp; Upload
+              </button>
+            )}
+            {viewingApprovalTab && activeView?.video_path?.startsWith("http") && (
+              <a className="secondary button-link" href={activeView.video_path} target="_blank" rel="noreferrer">
+                Preview MP4
+              </a>
+            )}
             {user?.role === "superadmin" && (
               <button className="secondary" onClick={() => navigate("Schedule")}>
                 {sched?.enabled ? `Scheduled · ${sched.time} IST` : "Set up schedule"}
               </button>
             )}
-            {!isRunningNow && data.current_job && (
+            {(viewingApprovalTab || (!isRunningNow && data.current_job)) && (
               <button className="secondary" onClick={() => navigate("History", "adhoc")}>View in History</button>
             )}
-            {canCancelQueue && (
+            {canCancelQueue && !viewingApprovalTab && (
               <button className="danger" disabled={cancelling} onClick={cancelQueue}>
                 {cancelling ? "Stopping…" : "Cancel queue"}
               </button>
@@ -10625,7 +10688,7 @@ export function App() {
         jobs={store.jobs}
         settings={store.settings}
         navigate={navigateTo}
-        user={store.user}
+        user={store.user || readCachedUser()}
         session={session}
         notify={notify}
         reload={() => load({}, false)}
