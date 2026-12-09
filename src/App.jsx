@@ -1040,9 +1040,18 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
 
 const ACTIVE_RUNS_STORAGE_KEY = "studio_concurrent_runs_v1";
 
+const getTrackedRunsKey = () => {
+  try {
+    const u = JSON.parse(localStorage.getItem("admin_user") || "null");
+    return u?.username ? `${ACTIVE_RUNS_STORAGE_KEY}_${u.username.toLowerCase()}` : ACTIVE_RUNS_STORAGE_KEY;
+  } catch {
+    return ACTIVE_RUNS_STORAGE_KEY;
+  }
+};
+
 const readTrackedRuns = () => {
   try {
-    const raw = JSON.parse(sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY) || "[]");
+    const raw = JSON.parse(sessionStorage.getItem(getTrackedRunsKey()) || "[]");
     const cutoff = Date.now() - 15 * 60_000;
     return Array.isArray(raw) ? raw.filter((r) => r && Number(r.ts || 0) > cutoff) : [];
   } catch {
@@ -1054,12 +1063,13 @@ const recordTrackedRun = (entry) => {
   try {
     const prev = readTrackedRuns().filter((r) => r.id !== entry.id && !(r.kind === entry.kind && r.title === entry.title));
     const next = [{ ...entry, ts: Date.now() }, ...prev].slice(0, 5);
-    sessionStorage.setItem(ACTIVE_RUNS_STORAGE_KEY, JSON.stringify(next));
+    sessionStorage.setItem(getTrackedRunsKey(), JSON.stringify(next));
   } catch {}
 };
 
 const clearTrackedRuns = () => {
   try {
+    sessionStorage.removeItem(getTrackedRunsKey());
     sessionStorage.removeItem(ACTIVE_RUNS_STORAGE_KEY);
   } catch {}
 };
@@ -2600,45 +2610,88 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   const activeProvider = settings?.llm_provider || "groq";
   const activeModel = getModelForProvider(activeProvider, settings);
 
-  // Collect all concurrent active runs (live overview state + jobs table + recently queued generation) so neither hides the other
+  // Helper: extract topic from stage like `MANUAL · AI FILM: kids tangling legs (20s) — GitHub runner starting`
+  const parseTopicFromStage = (stageStr) => {
+    const raw = String(stageStr || "").trim();
+    if (!raw) return "";
+    const dispatchMatch = raw.match(/^(?:ADHOC|MANUAL|SCHEDULED)(?:\s*·\s*AI FILM)?:\s*(.+?)(?:\s*\(\d+s\))?(?:\s*—.*)?$/i);
+    if (dispatchMatch?.[1]) return dispatchMatch[1].trim();
+    const quotedMatch = raw.match(/"([^"]{3,120})"/);
+    if (quotedMatch?.[1]) return quotedMatch[1].trim();
+    return "";
+  };
+
+  // Collect ONLY genuinely in-progress runs (NEVER attach a previously uploaded/completed job's title or metadata!)
+  const trackedLocalRuns = readTrackedRuns();
   const activeRunItems = [];
   if (isRunningNow) {
-    const isUploadState = ["approved", "uploading"].includes(data.status) || /upload/i.test(String(data.stage || ""));
-    const cj = data.current_job || {};
+    const isUploadState = ["approved", "uploading"].includes(data.status) || /upload|publish/i.test(String(data.stage || ""));
+    const ar = data.active_run || null;
+    const startedMs = data.started_at ? new Date(data.started_at).getTime() : 0;
+    const cjRaw = data.current_job || null;
+    // CRITICAL: Only trust `data.current_job` if it is ACTUALLY an active upload job OR was created AFTER `data.started_at`!
+    // Never use an old `uploaded` or old `awaiting_approval` video's title/category while a brand-new video is generating!
+    const cjMatchesThisRun =
+      cjRaw &&
+      (isUploadState
+        ? ["approved", "uploading"].includes(cjRaw.status)
+        : !["uploaded", "failed", "upload_failed", "rejected", "expired", "awaiting_approval"].includes(cjRaw.status) &&
+          startedMs > 0 &&
+          new Date(cjRaw.created_at || 0).getTime() >= startedMs - 5000);
+    const safeCj = cjMatchesThisRun ? cjRaw : {};
+
+    const matchingTracked = trackedLocalRuns.find((tr) => tr.kind === (isUploadState ? "upload" : "generate"));
+    const parsedStageTopic = parseTopicFromStage(data.stage);
+    const resolvedLiveTitle =
+      ar?.title ||
+      safeCj.title ||
+      parsedStageTopic ||
+      matchingTracked?.title ||
+      data.stage ||
+      (isUploadState ? "Publishing video" : "Active video generation");
+
     activeRunItems.push({
-      id: cj.id || "live-runner",
+      id: ar?.id || safeCj.id || "live-runner",
       kind: isUploadState ? "upload" : "generate",
       label: isUploadState ? "Uploading" : "Generating",
-      title: cj.title || data.stage || "Active video run",
-      topic: cj.topic || (isUploadState ? "Publishing" : "Video generation"),
+      title: resolvedLiveTitle,
+      topic: ar?.topic || safeCj.topic || (isUploadState ? "Publishing" : data.trigger || "Video generation"),
       status: data.status,
       stage: data.stage || "In progress",
       progress,
       started_at: data.started_at,
       updated_at: data.updated_at,
-      narration_language: cj.narration_language || current.audio || "",
-      subtitle_language: cj.subtitle_language || current.subtitles || "",
-      privacy_status: cj.privacy_status || current.privacy || "",
-      voice_label: cj.voice_label || current.voice || "",
-      visual_mode: cj.visual_mode || current.visuals || "",
-      llm_provider: cj.llm_provider || activeProvider || "",
-      llm_model: cj.llm_model || activeModel || "",
-      upload_target: cj.upload_target || "",
+      narration_language: ar?.narration_language || safeCj.narration_language || matchingTracked?.narration_language || current.audio || "",
+      subtitle_language: ar?.subtitle_language || safeCj.subtitle_language || matchingTracked?.subtitle_language || current.subtitles || "",
+      privacy_status: ar?.privacy_status || safeCj.privacy_status || matchingTracked?.privacy_status || current.privacy || "",
+      voice_label: ar?.voice_label || safeCj.voice_label || current.voice || "",
+      visual_mode: ar?.visual_mode || safeCj.visual_mode || "",
+      llm_provider: ar?.llm_provider || safeCj.llm_provider || activeProvider || "",
+      llm_model: ar?.llm_model || safeCj.llm_model || activeModel || "",
+      upload_target: ar?.upload_target || safeCj.upload_target || "",
     });
+  } else if (data.status === "idle" || isFailedState) {
+    // Pipeline is idle/finished -> wipe any leftover browser-tab placeholders immediately
+    if (trackedLocalRuns.length > 0) clearTrackedRuns();
   }
+
+  // Add ONLY actively executing DB jobs (`queued`, `running`, `uploading`, `approved`) — NOT finished `uploaded` or passive `awaiting_approval` drafts!
   for (const j of Array.isArray(jobs) ? jobs : []) {
-    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
-      if (!activeRunItems.some((item) => item.id === j.id)) {
-        const isUp = ["uploading", "approved"].includes(j.status);
+    if (["queued", "running", "uploading", "approved"].includes(j.status)) {
+      const isUp = ["uploading", "approved"].includes(j.status);
+      const duplicateKind = activeRunItems.some(
+        (item) => item.id === j.id || (item.kind === (isUp ? "upload" : "generate") && item.title === j.title)
+      );
+      if (!duplicateKind) {
         activeRunItems.push({
           id: j.id,
           kind: isUp ? "upload" : "generate",
-          label: isUp ? "Uploading" : j.status === "awaiting_approval" ? "Awaiting approval" : "Generating",
+          label: isUp ? "Uploading" : "Generating",
           title: j.title || j.topic || "Video job",
           topic: j.topic || "Video job",
           status: j.status,
           stage: isUp ? `Uploading: ${j.title || "video"}` : j.title || j.status,
-          progress: isUp ? 92 : j.status === "awaiting_approval" ? 100 : 45,
+          progress: isUp ? 92 : 45,
           started_at: j.created_at,
           updated_at: j.updated_at || j.created_at,
           narration_language: j.narration_language || "",
@@ -2653,21 +2706,24 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
       }
     }
   }
-  // Include recently dispatched generation/upload runs that haven't created a DB job row yet
-  for (const tr of readTrackedRuns()) {
-    if (isRunningNow && activeRunItems.some((item) => item.kind === tr.kind)) continue;
-    const alreadyInJobs = (Array.isArray(jobs) ? jobs : []).some(
-      (j) => new Date(j.created_at || 0).getTime() > Number(tr.ts || 0) - 5000
-    );
-    const alreadyShown = activeRunItems.some((item) => item.kind === tr.kind && item.title === tr.title);
-    if (!alreadyInJobs && !alreadyShown) {
-      activeRunItems.push({
-        topic: tr.kind === "upload" ? "Publishing" : "Queued generation",
-        narration_language: current.audio || "",
-        subtitle_language: current.subtitles || "",
-        privacy_status: current.privacy || "",
-        ...tr,
-      });
+
+  // Only include local tracked run if another run is currently occupying `data.status` (e.g. Uploading while Generating just dispatched < 3 min ago)
+  if (isRunningNow) {
+    for (const tr of trackedLocalRuns) {
+      if (Date.now() - Number(tr.ts || 0) > 3 * 60_000) continue;
+      if (activeRunItems.some((item) => item.kind === tr.kind)) continue;
+      const alreadyInJobs = (Array.isArray(jobs) ? jobs : []).some(
+        (j) => new Date(j.created_at || 0).getTime() > Number(tr.ts || 0) - 5000
+      );
+      if (!alreadyInJobs) {
+        activeRunItems.push({
+          topic: tr.kind === "upload" ? "Publishing" : "Queued generation",
+          narration_language: current.audio || "",
+          subtitle_language: current.subtitles || "",
+          privacy_status: current.privacy || "",
+          ...tr,
+        });
+      }
     }
   }
   const safeRunIdx = selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0;
@@ -2922,15 +2978,15 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
         <Metric label="Failed / Needs attention" value={data.failed} />
       </section>
 
-      {data.current_job && (
+      {(data.latest_job || data.current_job) && (
         <article className="panel current-job">
           <div>
-            <span className="section-label">LATEST COMPLETED / ACTIVE VIDEO</span>
-            <h3>{data.current_job.title}</h3>
-            <p>{data.current_job.topic || "Video generation"} · {formatDate(data.current_job.created_at)}</p>
+            <span className="section-label">LATEST COMPLETED VIDEO</span>
+            <h3>{(data.latest_job || data.current_job).title}</h3>
+            <p>{((data.latest_job || data.current_job).topic || "Video generation").slice(0, 90)} · {formatDate((data.latest_job || data.current_job).created_at)}</p>
           </div>
           <div>
-            <StatusPill status={data.current_job.status} />
+            <StatusPill status={(data.latest_job || data.current_job).status} />
             <button className="text-action" onClick={() => navigate("History", "adhoc")}>View details</button>
           </div>
         </article>
@@ -10295,6 +10351,7 @@ export function App() {
       if (session && !PREVIEW) await callApi("logout", {}, session);
     } catch {}
     const savedPrefs = readPrefs();
+    clearTrackedRuns();
     localStorage.removeItem("admin_session");
     localStorage.removeItem("admin_user");
     localStorage.removeItem("admin_active_page");
