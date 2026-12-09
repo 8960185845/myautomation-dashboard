@@ -271,12 +271,12 @@ const buildDurationPacingDirective = (durationVal, audioLang = "English", isFilm
 
   const sec = Math.max(20, Number(durationVal || 45));
   const targetWords = Math.max(45, Math.round((sec / 60) * wpm));
-  const beatCount = Math.max(4, Math.min(36, Math.round(sec / 7.5)));
+  const beatCount = Math.max(4, Math.min(48, Math.round(sec / 8.0)));
   const secPerBeat = Math.round(sec / beatCount);
   if (isFilm) {
-    return `[EXACT DURATION & PACING MANDATE: Total duration = ${sec} seconds (${beatCount} continuous shots, ~${secPerBeat}s per shot, ~${targetWords} spoken words total in ${audioLang}). Even if the user entered 1 word or a short phrase, expand it into a complete, concrete, richly detailed ${sec}-second ${beatCount}-shot 9:16 film script with real named subjects/facts, camera movement, lighting, and full spoken narration long enough to fill the entire ${sec}s. ${todayAnchor}]`;
+    return `[STRICT DURATION MANDATE: Total duration = ~${sec} seconds (+/- 5-10s is fine; DO NOT stop early at 60s or 90s!). Write ${beatCount} continuous shots (~${secPerBeat}s per shot, ~${targetWords} spoken words total in ${audioLang}) with timestamps reaching ${Math.max(20, sec - 10)}-${sec}s. Expand into a complete, richly detailed ${sec}-second 9:16 film script. ${todayAnchor}]`;
   }
-  return `[EXACT DURATION & DEPTH MANDATE: Target video length = ${sec} seconds (${beatCount} distinct scene beats, ~${secPerBeat}s per beat, ~${targetWords} spoken words total in ${audioLang}). Even if the seed is a single word or short request, expand it into a full, concrete, fact-rich ${sec}-second script with ${beatCount} complete spoken beats (2–3 full sentences per beat) and specific visual descriptions for every scene. ${todayAnchor}]`;
+  return `[STRICT DURATION & DEPTH MANDATE: Target video length = ~${sec} seconds (+/- 5-10s is fine; DO NOT stop early at 60s or 90s!). Write ${beatCount} distinct scene beats (~${secPerBeat}s per beat, ~${targetWords} spoken words total in ${audioLang}) with timestamps running all the way from 0s to ${Math.max(20, sec - 10)}-${sec}s. Add deeper storytelling, examples, and visual cues per beat to naturally fill ${sec}s. ${todayAnchor}]`;
 };
 
 function DurationPicker({ label = "Duration", value, onChange, disabled = false }) {
@@ -2945,7 +2945,7 @@ ${pacingNote}`
                 ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt…"
                 : `Leave blank to use your Default Editorial Rule above, or click '✨ Generate AI Idea' / type custom direction…`
             }
-            maxLength="1800"
+            maxLength="6000"
             rows={6}
           />
 
@@ -4110,6 +4110,15 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
               )}
               {job.instagram_url && (
                 <a className="secondary button-link compact-btn" href={job.instagram_url} target="_blank" rel="noreferrer">Instagram</a>
+              )}
+              {(!job.youtube_url || job.youtube_url === "#") && job.video_path?.startsWith("https://") && src !== "instagram_sync" && user?.role !== "viewer" && (
+                <button
+                  className="secondary compact-btn"
+                  disabled={Boolean(working)}
+                  onClick={() => act(job.status === "awaiting_approval" ? "approve_and_upload" : "retry_upload", job)}
+                >
+                  ▶ Post to YT
+                </button>
               )}
               {!job.instagram_media_id && job.video_path?.startsWith("https://") && src !== "youtube_sync" && user?.role !== "viewer" && (
                 <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => publishToInstagram(job)}>
@@ -6918,7 +6927,7 @@ ${pacingNote}`
               </div>
               <textarea
                 rows={6}
-                maxLength="1800"
+                maxLength="6000"
                 value={runPrefs.guidance}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
                 placeholder={
