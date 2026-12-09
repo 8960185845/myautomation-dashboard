@@ -2633,6 +2633,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   }
   // Include recently dispatched generation/upload runs that haven't created a DB job row yet
   for (const tr of readTrackedRuns()) {
+    if (isRunningNow && activeRunItems.some((item) => item.kind === tr.kind)) continue;
     const alreadyInJobs = (Array.isArray(jobs) ? jobs : []).some(
       (j) => new Date(j.created_at || 0).getTime() > Number(tr.ts || 0) - 5000
     );
