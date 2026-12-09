@@ -6905,7 +6905,12 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const [catFilter, setCatFilter] = useState("essential_api");
   const [locFilter, setLocFilter] = useState("all");
   const [tzScope, setTzScope] = useState("all");
-  const [tzChoice, setTzChoice] = useState(() => readPrefs().timezone || "Asia/Kolkata");
+  const [tzChoice, setTzChoice] = useState(() => settings?.default_timezone || settings?.timezone || readPrefs().timezone || "Asia/Kolkata");
+
+  useEffect(() => {
+    const syncedTz = settings?.default_timezone || settings?.timezone || readPrefs().timezone;
+    if (syncedTz) setTzChoice(syncedTz);
+  }, [settings?.default_timezone, settings?.timezone]);
   const [auditDays, setAuditDays] = useState(3);
   const [auditAuto, setAuditAuto] = useState(true);
 
@@ -8472,7 +8477,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
   const [bulkScope, setBulkScope] = useState("all");
   const [bulkMinutes, setBulkMinutes] = useState(() => Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
   const [tzBulkScope, setTzBulkScope] = useState("all");
-  const [tzBulkValue, setTzBulkValue] = useState("Asia/Kolkata");
+  const [tzBulkValue, setTzBulkValue] = useState(() => readPrefs().timezone || "Asia/Kolkata");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -8480,7 +8485,8 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
       const u = await callApi("list_users", {}, session);
       setUsers(u.users || []);
       setBulkMinutes(u.default_session_timeout_minutes || Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
-      if (u.default_timezone) setTzBulkValue(u.default_timezone);
+      const resolvedTz = u.default_timezone || readPrefs().timezone;
+      if (resolvedTz) setTzBulkValue(resolvedTz);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -8539,7 +8545,11 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           ? { scope: "all", timezone: tzBulkValue }
           : { scope: "role", role: tzBulkScope, timezone: tzBulkValue };
       const res = await callApi("set_user_timezone", payload, session);
-      notify(res.message || "Timezone updated.");
+      if (tzBulkScope === "all") {
+        const cur = readPrefs();
+        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzBulkValue }));
+      }
+      notify(res.message || `Timezone updated to ${tzBulkValue}.`);
       onTimeoutUpdated?.();
       await load();
     } catch (error) {
