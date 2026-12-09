@@ -23,6 +23,17 @@ const validPages = new Set([
   "Security audit",
 ]);
 
+const getAllowedPagesForRole = (role) => {
+  if (role === "superadmin") {
+    return [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"];
+  }
+  if (role === "operator") {
+    return baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
+  }
+  // viewer OR unverified/loading session: strictly read-only pages only
+  return ["Overview", "History", "Analytics"];
+};
+
 const PAGE_TO_SLUG = {
   Overview: "overview",
   Generate: "generate",
@@ -1053,12 +1064,17 @@ const clearTrackedRuns = () => {
   } catch {}
 };
 
-const readPrefs = () => {
+const readPrefs = (forUser = null) => {
   try {
-    const parsed = JSON.parse(localStorage.getItem("studio_prefs") || "{}");
+    const activeUser = forUser || JSON.parse(localStorage.getItem("admin_user") || "null");
+    const role = activeUser?.role || "";
+    const userKey = activeUser?.username ? `studio_prefs_${activeUser.username.toLowerCase()}` : "studio_prefs";
+    const parsed = JSON.parse(localStorage.getItem(userKey) || localStorage.getItem("studio_prefs") || "{}");
+    const allowed = role ? getAllowedPagesForRole(role) : Array.from(validPages);
+    const rawLanding = parsed.landingPage;
     return {
-      timezone: parsed.timezone || "Asia/Kolkata",
-      landingPage: validPages.has(parsed.landingPage) ? parsed.landingPage : "Overview",
+      timezone: parsed.timezone || activeUser?.timezone || "Asia/Kolkata",
+      landingPage: allowed.includes(rawLanding) ? rawLanding : (allowed[0] || "Overview"),
     };
   } catch {
     return { timezone: "Asia/Kolkata", landingPage: "Overview" };
@@ -1144,10 +1160,13 @@ const readCachedUser = () => {
 };
 
 const readSavedPage = () => {
+  const cachedUser = readCachedUser();
+  const allowed = cachedUser?.role ? getAllowedPagesForRole(cachedUser.role) : Array.from(validPages);
   const fromUrl = parseRouteFromHash();
-  if (fromUrl?.page) return fromUrl.page;
-  const saved = localStorage.getItem("admin_active_page") || readPrefs().landingPage || "Overview";
-  return validPages.has(saved) ? saved : "Overview";
+  if (fromUrl?.page && allowed.includes(fromUrl.page)) return fromUrl.page;
+  const prefsLanding = readPrefs(cachedUser).landingPage;
+  const saved = localStorage.getItem("admin_active_page") || prefsLanding || "Overview";
+  return allowed.includes(saved) ? saved : (allowed.includes(prefsLanding) ? prefsLanding : "Overview");
 };
 
 const deviceMeta = () => {
@@ -1686,15 +1705,18 @@ function RefreshArrowIcon({ spinning }) {
 }
 
 function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overview", "History", "Analytics"] }) {
-  const safePages = Array.isArray(allowedPages) && allowedPages.length ? allowedPages : ["Overview"];
-  const [draft, setDraft] = useState(prefs);
+  const safePages = Array.isArray(allowedPages) && allowedPages.length ? allowedPages : ["Overview", "History", "Analytics"];
+  const [draft, setDraft] = useState(() => ({
+    timezone: prefs?.timezone || "Asia/Kolkata",
+    landingPage: safePages.includes(prefs?.landingPage) ? prefs.landingPage : safePages[0],
+  }));
 
   useEffect(() => {
     if (open) {
       const safeLanding = safePages.includes(prefs?.landingPage) ? prefs.landingPage : safePages[0];
-      setDraft({ ...prefs, landingPage: safeLanding });
+      setDraft({ timezone: prefs?.timezone || "Asia/Kolkata", landingPage: safeLanding });
     }
-  }, [open, prefs]);
+  }, [open, prefs, allowedPages]);
 
   if (!open) return null;
 
@@ -2851,7 +2873,9 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
             <div><dt>Voice</dt><dd>{current.voice || "Automatic"}</dd></div>
             <div><dt>Length / coverage</dt><dd>{formatDurationTag(current.duration ?? 45)} · {current.city || "Nationwide"}</dd></div>
           </dl>
-          <button className="text-action" onClick={() => navigate("Customization")}>Change defaults & models</button>
+          {user?.role === "superadmin" && (
+            <button className="text-action" onClick={() => navigate("Customization")}>Change defaults & models</button>
+          )}
         </article>
       </section>
 
@@ -3307,7 +3331,7 @@ ${pacingNote}`
                       Copy into script box
                     </button>
                   )}
-                  {navigate && (
+                  {navigate && readCachedUser()?.role === "superadmin" && (
                     <button
                       type="button"
                       className="secondary compact-btn"
@@ -10116,7 +10140,9 @@ export function App() {
   const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
-    const targetPage = validPages.has(nextPage) ? nextPage : "Overview";
+    const currentRole = store.user?.role || readCachedUser()?.role || "";
+    const allowedNow = currentRole ? getAllowedPagesForRole(currentRole) : Array.from(validPages);
+    const targetPage = allowedNow.includes(nextPage) ? nextPage : (allowedNow[0] || "Overview");
     setPage((prev) => {
       if (prev !== targetPage) {
         setSubPageBusy(false);
@@ -10136,7 +10162,7 @@ export function App() {
       window.history.pushState(null, "", nextHref);
     }
     setMenu(false);
-  }, []);
+  }, [store.user?.role]);
 
   useEffect(() => {
     // Ensure initial URL always shows the dedicated section hash path and syncs Back/Forward/New Tab
@@ -10147,6 +10173,15 @@ export function App() {
     const onHashChange = () => {
       const parsed = parseRouteFromHash();
       if (parsed?.page) {
+        const cachedRole = readCachedUser()?.role || "";
+        const allowedForHash = cachedRole ? getAllowedPagesForRole(cachedRole) : Array.from(validPages);
+        if (!allowedForHash.includes(parsed.page)) {
+          const safeFallback = allowedForHash[0] || "Overview";
+          setPage(safeFallback);
+          localStorage.setItem("admin_active_page", safeFallback);
+          window.history.replaceState(null, "", buildPageHref(safeFallback));
+          return;
+        }
         setPage((prev) => {
           if (prev !== parsed.page) {
             setSubPageBusy(false);
@@ -10204,14 +10239,20 @@ export function App() {
   }, []);
 
   const savePrefs = (nextPrefs) => {
+    const activeUser = store.user || readCachedUser();
+    const allowed = getAllowedPagesForRole(activeUser?.role || "viewer");
+    const safeLanding = allowed.includes(nextPrefs?.landingPage) ? nextPrefs.landingPage : (allowed[0] || "Overview");
     const cleanPrefs = {
       timezone: nextPrefs?.timezone || "Asia/Kolkata",
-      landingPage: validPages.has(nextPrefs?.landingPage) ? nextPrefs.landingPage : "Overview",
+      landingPage: safeLanding,
     };
     setPrefs(cleanPrefs);
     setPage(cleanPrefs.landingPage);
+    const userPrefKey = activeUser?.username ? `studio_prefs_${activeUser.username.toLowerCase()}` : "studio_prefs";
+    localStorage.setItem(userPrefKey, JSON.stringify(cleanPrefs));
     localStorage.setItem("studio_prefs", JSON.stringify(cleanPrefs));
     localStorage.setItem("admin_active_page", cleanPrefs.landingPage);
+    window.history.replaceState(null, "", buildPageHref(cleanPrefs.landingPage));
     if (session && !PREVIEW) {
       callApi("set_user_timezone", { scope: "self", timezone: cleanPrefs.timezone }, session).catch(() => {});
     }
@@ -10219,20 +10260,27 @@ export function App() {
   };
 
   const login = (token, user, timeoutMins = 15) => {
-    const latestPrefs = readPrefs();
-    if (user?.timezone) {
-      latestPrefs.timezone = user.timezone;
-      localStorage.setItem("studio_prefs", JSON.stringify(latestPrefs));
-    }
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
+    const allowedForUser = getAllowedPagesForRole(user?.role || "viewer");
+    const latestPrefs = readPrefs(user);
+    if (!allowedForUser.includes(latestPrefs.landingPage)) {
+      latestPrefs.landingPage = allowedForUser[0] || "Overview";
+    }
+    if (user?.timezone) {
+      latestPrefs.timezone = user.timezone;
+    }
+    const userPrefKey = user?.username ? `studio_prefs_${user.username.toLowerCase()}` : "studio_prefs";
+    localStorage.setItem(userPrefKey, JSON.stringify(latestPrefs));
+    localStorage.setItem("studio_prefs", JSON.stringify(latestPrefs));
     const mins = Math.max(5, Number(timeoutMins || 15));
     localStorage.setItem("admin_timeout_minutes", String(mins));
     setSessionTimeoutMinutes(mins);
     deadlineRef.current = Date.now() + mins * 60 * 1000;
     setRemainingSec(mins * 60);
-    const urlTarget = parseRouteFromHash()?.page;
-    const landing = urlTarget || latestPrefs.landingPage;
+    const rawUrlTarget = parseRouteFromHash()?.page;
+    const urlTarget = rawUrlTarget && allowedForUser.includes(rawUrlTarget) ? rawUrlTarget : "";
+    const landing = urlTarget || latestPrefs.landingPage || "Overview";
     setPrefs(latestPrefs);
     setPage(landing);
     localStorage.setItem("admin_active_page", landing);
@@ -10307,7 +10355,19 @@ export function App() {
         );
 
         if (byAction.me?.user) {
-          localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
+          const freshUser = byAction.me.user;
+          localStorage.setItem("admin_user", JSON.stringify(freshUser));
+          const allowedForMe = getAllowedPagesForRole(freshUser.role);
+          const mePrefs = readPrefs(freshUser);
+          if (!allowedForMe.includes(mePrefs.landingPage)) {
+            const fixedP = { ...mePrefs, landingPage: allowedForMe[0] || "Overview" };
+            const uKey = freshUser.username ? `studio_prefs_${freshUser.username.toLowerCase()}` : "studio_prefs";
+            localStorage.setItem(uKey, JSON.stringify(fixedP));
+            localStorage.setItem("studio_prefs", JSON.stringify(fixedP));
+            setPrefs(fixedP);
+          } else {
+            setPrefs(mePrefs);
+          }
         }
         const serverTz = byAction.me?.timezone || byAction.me?.user?.timezone;
         if (serverTz) {
@@ -10588,22 +10648,29 @@ export function App() {
       />
     ),
     "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} onBusyChange={setSubPageBusy} />,
-  }[store.user?.role && !((store.user.role === "superadmin" ? [...baseNav, "Schedule", "Users & roles", "Security audit"] : store.user.role === "viewer" ? ["Overview", "History", "Analytics"] : ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"]).includes(page)) ? "Overview" : page];
+  }[getAllowedPagesForRole(store.user?.role || readCachedUser()?.role || "viewer").includes(page) ? page : "Overview"];
 
-  const navItems =
-    store.user?.role === "superadmin"
-      ? [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"]
-      : store.user?.role === "viewer"
-      ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
-      : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
+  const effectiveRole = store.user?.role || readCachedUser()?.role || "viewer";
+  const navItems = getAllowedPagesForRole(effectiveRole);
+  const safeActivePage = navItems.includes(page) ? page : (navItems[0] || "Overview");
 
   useEffect(() => {
-    if (store.user?.role && !navItems.includes(page)) {
-      setPage("Overview");
-      localStorage.setItem("admin_active_page", "Overview");
-      window.location.hash = buildPageHref("Overview");
+    const allowedNow = getAllowedPagesForRole(effectiveRole);
+    if (!allowedNow.includes(page)) {
+      const fallbackPage = allowedNow.includes(prefs?.landingPage) ? prefs.landingPage : (allowedNow[0] || "Overview");
+      setPage(fallbackPage);
+      localStorage.setItem("admin_active_page", fallbackPage);
+      window.history.replaceState(null, "", buildPageHref(fallbackPage));
     }
-  }, [store.user?.role, page]);
+    if (prefs?.landingPage && !allowedNow.includes(prefs.landingPage)) {
+      const fixedPrefs = { ...prefs, landingPage: allowedNow[0] || "Overview" };
+      setPrefs(fixedPrefs);
+      const activeU = store.user || readCachedUser();
+      const uKey = activeU?.username ? `studio_prefs_${activeU.username.toLowerCase()}` : "studio_prefs";
+      localStorage.setItem(uKey, JSON.stringify(fixedPrefs));
+      localStorage.setItem("studio_prefs", JSON.stringify(fixedPrefs));
+    }
+  }, [effectiveRole, page, prefs?.landingPage]);
 
   const showMasterSkeleton = !ready || switchingSkeleton;
 
@@ -10722,8 +10789,8 @@ export function App() {
         <div
           className="brand"
           style={{ cursor: "pointer" }}
-          onClick={() => navigateTo(prefs.landingPage || "Overview")}
-          title={`Go to default landing page (${prefs.landingPage || "Overview"})`}
+          onClick={() => navigateTo(navItems.includes(prefs.landingPage) ? prefs.landingPage : "Overview")}
+          title={`Go to default landing page (${navItems.includes(prefs.landingPage) ? prefs.landingPage : "Overview"})`}
         >
           <span className="brand-mark">AM</span>
           <div>
@@ -10777,8 +10844,8 @@ export function App() {
 
       <main className="workspace">
         <Header
-          title={page}
-          subtitle={descriptions[page]}
+          title={safeActivePage}
+          subtitle={descriptions[safeActivePage]}
           user={store.user}
           theme={theme}
           prefs={prefs}
@@ -10794,7 +10861,7 @@ export function App() {
         />
         {error && <p className="notice error global-error">{error}</p>}
         <div className="page-content">
-          {showMasterSkeleton ? <PageStructureSkeleton page={page} /> : content}
+          {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
         </div>
         <footer
           style={{
@@ -10811,7 +10878,7 @@ export function App() {
           }}
         >
           <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
-          <span>YouTube Shorts &amp; Instagram Reels Automation · {page}</span>
+          <span>YouTube Shorts &amp; Instagram Reels Automation · {safeActivePage}</span>
         </footer>
       </main>
       {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
