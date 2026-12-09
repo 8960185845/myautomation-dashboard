@@ -2865,9 +2865,9 @@ ${pacingNote}`
             </select>
           </label>
 
-          <label style={{ opacity: isFilm ? 0.42 : 1 }}>
-            Subtitles / Captions {isFilm ? "(Disabled in Film)" : ""}
-            <select disabled={isFilm} value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
+          <label>
+            Subtitles / Captions
+            <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
               <option value="Hindi">Hindi</option>
               <option value="English">English</option>
               <option value="None">None (No captions on video)</option>
@@ -6577,9 +6577,9 @@ ${pacingNote}`
               </select>
             </label>
 
-            <label style={{ opacity: isFilm ? 0.4 : 1 }}>
-              Scheduled subtitles / captions {isFilm ? "(Disabled in Film)" : ""}
-              <select disabled={isFilm} value={runPrefs.subtitle_language} onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}>
+            <label>
+              Scheduled subtitles / captions
+              <select value={runPrefs.subtitle_language} onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}>
                 <option value="Hindi">Hindi</option>
                 <option value="English">English</option>
                 <option value="None">None (No captions on video)</option>
