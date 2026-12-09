@@ -1027,6 +1027,32 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
 }
 `;
 
+const ACTIVE_RUNS_STORAGE_KEY = "studio_concurrent_runs_v1";
+
+const readTrackedRuns = () => {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY) || "[]");
+    const cutoff = Date.now() - 15 * 60_000;
+    return Array.isArray(raw) ? raw.filter((r) => r && Number(r.ts || 0) > cutoff) : [];
+  } catch {
+    return [];
+  }
+};
+
+const recordTrackedRun = (entry) => {
+  try {
+    const prev = readTrackedRuns().filter((r) => r.id !== entry.id && !(r.kind === entry.kind && r.title === entry.title));
+    const next = [{ ...entry, ts: Date.now() }, ...prev].slice(0, 5);
+    sessionStorage.setItem(ACTIVE_RUNS_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+};
+
+const clearTrackedRuns = () => {
+  try {
+    sessionStorage.removeItem(ACTIVE_RUNS_STORAGE_KEY);
+  } catch {}
+};
+
 const readPrefs = () => {
   try {
     const parsed = JSON.parse(localStorage.getItem("studio_prefs") || "{}");
@@ -2234,6 +2260,16 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     setTriggering(true);
     try {
       const res = await callApi("run_schedule_now", {}, session);
+      recordTrackedRun({
+        id: `sched-${Date.now()}`,
+        kind: "generate",
+        label: "Generating",
+        title: "Scheduled video run",
+        status: "running",
+        stage: "Scheduled video generation started",
+        progress: 10,
+        started_at: new Date().toISOString(),
+      });
       notify(res.message || "Scheduled video generation started now!");
       reload?.();
     } catch (e) {
@@ -2248,6 +2284,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     setCancelling(true);
     try {
       const res = await callApi("cancel_queue", {}, session);
+      clearTrackedRuns();
       notify(res.message || "Queue cleared.");
       reload?.();
     } catch (e) {
@@ -2273,12 +2310,14 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   const activeProvider = settings?.llm_provider || "groq";
   const activeModel = getModelForProvider(activeProvider, settings);
 
-  // Collect all concurrent active runs (e.g. an uploading video + a preparing runner) so neither gets hidden
+  // Collect all concurrent active runs (live overview state + jobs table + recently queued generation) so neither hides the other
   const activeRunItems = [];
   if (isRunningNow) {
+    const isUploadState = ["approved", "uploading"].includes(data.status) || /upload/i.test(String(data.stage || ""));
     activeRunItems.push({
       id: data.current_job?.id || "live-runner",
-      label: data.status === "uploading" ? "Uploading" : "Preparing runner",
+      kind: isUploadState ? "upload" : "generate",
+      label: isUploadState ? "Uploading" : "Generating",
       title: data.current_job?.title || data.stage || "Active video run",
       status: data.status,
       stage: data.stage || "In progress",
@@ -2290,25 +2329,34 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   for (const j of Array.isArray(jobs) ? jobs : []) {
     if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
       if (!activeRunItems.some((item) => item.id === j.id)) {
+        const isUp = ["uploading", "approved"].includes(j.status);
         activeRunItems.push({
           id: j.id,
-          label:
-            j.status === "uploading"
-              ? "Uploading"
-              : j.status === "awaiting_approval"
-              ? "Awaiting approval"
-              : "Preparing",
+          kind: isUp ? "upload" : "generate",
+          label: isUp ? "Uploading" : j.status === "awaiting_approval" ? "Awaiting approval" : "Generating",
           title: j.title || j.topic || "Video job",
           status: j.status,
-          stage: j.status === "uploading" ? `Uploading: ${j.title || "video"}` : j.title || j.status,
-          progress: j.status === "uploading" ? 95 : j.status === "awaiting_approval" ? 100 : 45,
+          stage: isUp ? `Uploading: ${j.title || "video"}` : j.title || j.status,
+          progress: isUp ? 92 : j.status === "awaiting_approval" ? 100 : 45,
           started_at: j.created_at,
           updated_at: j.updated_at || j.created_at,
         });
       }
     }
   }
-  const activeView = activeRunItems[selectedRunIdx] || activeRunItems[0] || null;
+  // Include recently dispatched generation/upload runs that haven't created a DB job row yet
+  for (const tr of readTrackedRuns()) {
+    const alreadyInJobs = (Array.isArray(jobs) ? jobs : []).some(
+      (j) => new Date(j.created_at || 0).getTime() > Number(tr.ts || 0) - 5000
+    );
+    const alreadyShown = activeRunItems.some((item) => item.kind === tr.kind && item.title === tr.title);
+    if (!alreadyInJobs && !alreadyShown) {
+      activeRunItems.push(tr);
+    }
+  }
+  const safeRunIdx = selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0;
+  const activeView = activeRunItems[safeRunIdx] || null;
+  const showingAltRun = activeRunItems.length > 1 && safeRunIdx > 0 && Boolean(activeView);
 
   return (
     <>
@@ -2363,7 +2411,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
               ? data.stage && !/progress|running|queued/i.test(data.stage)
                 ? data.stage
                 : "Video generation failed"
-              : (activeRunItems.length > 1 && selectedRunIdx > 0 && activeView ? `${activeView.label}: ${activeView.title}` : displayHeadline)}
+              : (showingAltRun ? `${activeView.label}: ${activeView.title}` : displayHeadline)}
           </h2>
           <p>
             {isRunningNow
@@ -2377,10 +2425,10 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
           {isRunningNow && (
             <div className="live-progress">
               <div>
-                <span>Overall progress</span>
-                <strong>{progress}%</strong>
+                <span>{showingAltRun ? `${activeView.label} progress` : "Overall progress"}</span>
+                <strong>{showingAltRun ? activeView.progress : progress}%</strong>
               </div>
-              <progress max="100" value={progress} />
+              <progress max="100" value={showingAltRun ? activeView.progress : progress} />
               <small>Last update: {formatDate(data.updated_at || data.started_at)}</small>
             </div>
           )}
@@ -2773,6 +2821,16 @@ ${pacingNote}`
         ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
       };
       const result = await callApi("generate", { inputs: payload }, session);
+      recordTrackedRun({
+        id: `gen-${Date.now()}`,
+        kind: "generate",
+        label: "Generating",
+        title: payload.manual_topic || payload.story_background || "New video generation",
+        status: "running",
+        stage: `Generating: ${payload.manual_topic || payload.story_background || "New video"}`,
+        progress: 12,
+        started_at: new Date().toISOString(),
+      });
       notify(result.message || "Generation queued in GitHub Actions.");
       onDone?.();
     } catch (err) {
@@ -3935,6 +3993,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     setWorking("cancel_live");
     try {
       const res = await callApi("cancel_queue", {}, session);
+      clearTrackedRuns();
       notify(res.message || "Queue cleared.");
       await reload();
     } catch (e) {
@@ -3945,9 +4004,10 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   };
 
   const getJobThumbnail = (job) => {
-    if (job.thumbnail_path && String(job.thumbnail_path).startsWith("http")) return job.thumbnail_path;
+    // Always prefer permanent YouTube CDN thumbnail first (survives Cloudinary auto-cleanup!)
     const ytId = extractYtId(job.youtube_url);
     if (ytId) return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    if (job.thumbnail_path && String(job.thumbnail_path).startsWith("http")) return job.thumbnail_path;
     const vp = String(job.video_path || "");
     if (vp.includes("res.cloudinary.com") && vp.includes("/video/upload/")) {
       return vp
@@ -4014,13 +4074,31 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           {thumbUrl ? (
             <img
               src={thumbUrl}
-              alt={job.title || "Video thumbnail"}
+              alt=""
               loading="lazy"
+              onError={(e) => {
+                const ytFallbackId = extractYtId(job.youtube_url);
+                const ytThumb = ytFallbackId ? `https://i.ytimg.com/vi/${ytFallbackId}/hqdefault.jpg` : "";
+                if (ytThumb && e.currentTarget.src !== ytThumb) {
+                  e.currentTarget.src = ytThumb;
+                } else {
+                  e.currentTarget.style.display = "none";
+                  if (e.currentTarget.nextSibling) e.currentTarget.nextSibling.style.display = "inline";
+                }
+              }}
               style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
             />
-          ) : (
-            <span style={{ color: "#93c5fd", fontSize: "1.25rem", fontWeight: 700 }}>▶</span>
-          )}
+          ) : null}
+          <span
+            style={{
+              display: thumbUrl ? "none" : "inline",
+              color: "#93c5fd",
+              fontSize: "1.25rem",
+              fontWeight: 700,
+            }}
+          >
+            ▶
+          </span>
         </a>
         <div className="history-main">
           <div className="history-title">
