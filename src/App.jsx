@@ -1742,10 +1742,13 @@ function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overv
   );
 }
 
-function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch }) {
+function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch, session = "", notify }) {
   const [playing, setPlaying] = useState(false);
+  const [loadingAudio, setLoadingAudio] = useState(false);
   const playingRef = useRef(false);
   const restartTimerRef = useRef(null);
+  const audioRef = useRef(null);
+  const elCacheRef = useRef({});
   const [browserVoices, setBrowserVoices] = useState(() =>
     typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis.getVoices() || [] : []
   );
@@ -1760,6 +1763,7 @@ function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], v
 
   const selectedObj = (voices || []).find((v) => String(v.id) === String(voiceId));
   const selectedLabel = selectedObj ? selectedObj.name : "Expressive Shorts voice (Auto)";
+  const isElevenLabs = Boolean(selectedObj && (selectedObj.provider === "ElevenLabs" || /^\d+$/.test(String(selectedObj.id))));
 
   const getVoiceProfile = () => {
     const all = browserVoices.length ? browserVoices : (typeof window !== "undefined" && window.speechSynthesis?.getVoices?.() || []);
@@ -1838,13 +1842,74 @@ function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], v
     window.speechSynthesis.speak(utter);
   }, [language, voiceId, selectedLabel, browserVoices]);
 
-  const togglePreview = () => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    if (playingRef.current) {
-      clearTimeout(restartTimerRef.current);
+  const stopAllAudio = useCallback(() => {
+    clearTimeout(restartTimerRef.current);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
-      playingRef.current = false;
-      setPlaying(false);
+    }
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
+      audioRef.current = null;
+    }
+    playingRef.current = false;
+    setPlaying(false);
+  }, []);
+
+  const playElevenLabsPreview = async () => {
+    if (!session) {
+      speakNow(voiceSpeed, voicePitch);
+      return;
+    }
+    stopAllAudio();
+    const cacheKey = `${voiceId}|${language}`;
+    setLoadingAudio(true);
+    try {
+      let srcUrl = elCacheRef.current[cacheKey];
+      if (!srcUrl) {
+        const res = await callApi("preview_voice", { voice_id: String(voiceId), language, mode: "free" }, session);
+        if (res?.audio_url) {
+          srcUrl = res.audio_url;
+        } else if (res?.audio_base64) {
+          srcUrl = `data:${res.mime || "audio/mpeg"};base64,${res.audio_base64}`;
+        } else {
+          throw new Error(res?.error || "No preview audio returned.");
+        }
+        elCacheRef.current[cacheKey] = srcUrl;
+      }
+      const audio = new Audio(srcUrl);
+      audio.playbackRate = Math.max(0.7, Math.min(1.5, Number(voiceSpeed || 1.05)));
+      audioRef.current = audio;
+      audio.onended = () => {
+        playingRef.current = false;
+        setPlaying(false);
+        audioRef.current = null;
+      };
+      audio.onerror = () => {
+        playingRef.current = false;
+        setPlaying(false);
+        audioRef.current = null;
+      };
+      playingRef.current = true;
+      setPlaying(true);
+      await audio.play();
+    } catch (err) {
+      notify?.(err.message || "ElevenLabs preview unavailable; using browser preview.", "error");
+      speakNow(voiceSpeed, voicePitch);
+    } finally {
+      setLoadingAudio(false);
+    }
+  };
+
+  const togglePreview = () => {
+    if (playingRef.current) {
+      stopAllAudio();
+      return;
+    }
+    if (isElevenLabs && session) {
+      playElevenLabsPreview();
       return;
     }
     speakNow(voiceSpeed, voicePitch);
@@ -1853,21 +1918,22 @@ function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], v
   // Live-update playback immediately when tempo, pitch, or selected voice changes while playing
   useEffect(() => {
     if (!playingRef.current) return;
+    if (audioRef.current) {
+      audioRef.current.playbackRate = Math.max(0.7, Math.min(1.5, Number(voiceSpeed || 1.05)));
+      return;
+    }
     clearTimeout(restartTimerRef.current);
     restartTimerRef.current = setTimeout(() => {
-      if (playingRef.current) speakNow(voiceSpeed, voicePitch);
+      if (playingRef.current && !audioRef.current) speakNow(voiceSpeed, voicePitch);
     }, 160);
     return () => clearTimeout(restartTimerRef.current);
   }, [voiceSpeed, voicePitch, voiceId, language, speakNow]);
 
   useEffect(() => {
-    return () => {
-      clearTimeout(restartTimerRef.current);
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
+    stopAllAudio();
+  }, [voiceId, language, stopAllAudio]);
+
+  useEffect(() => () => stopAllAudio(), [stopAllAudio]);
 
   const { chosen, poolCount } = getVoiceProfile();
   const pct = Math.round((Number(voiceSpeed || 1.05) - 1) * 100);
@@ -1895,9 +1961,10 @@ function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], v
           type="button"
           className={playing ? "danger compact-btn" : "secondary compact-btn"}
           style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+          disabled={loadingAudio}
           onClick={togglePreview}
         >
-          {playing ? "⏹ Stop Preview" : "▶ Test Voice"}
+          {loadingAudio ? "⏳ Loading…" : playing ? "⏹ Stop Preview" : isElevenLabs ? "▶ Test ElevenLabs" : "▶ Test Voice"}
         </button>
       </div>
       <div className="two-col" style={{ gap: "10px" }}>
@@ -1925,7 +1992,9 @@ function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], v
         </label>
       </div>
       <small className="muted" style={{ fontSize: "0.73rem" }}>
-        {poolCount <= 1
+        {isElevenLabs
+          ? `Real ElevenLabs voice preview (0 credits · live tempo slider): ${selectedLabel}`
+          : poolCount <= 1
           ? `Browser has ${poolCount || 0} ${language} voice (${chosen?.name || "system default"}) — simulated pitch preview. Final video uses exact ${selectedLabel}.`
           : `Live preview: ${chosen?.name || selectedLabel}`}
       </small>
@@ -3378,6 +3447,8 @@ ${pacingNote}`
               voicePitch={form.voice_pitch}
               onChangeSpeed={(v) => set("voice_speed", v)}
               onChangePitch={(v) => set("voice_pitch", v)}
+              session={session}
+              notify={notify}
             />
             <label className="span-two">
               Credit savings: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
@@ -7292,6 +7363,8 @@ ${pacingNote}`
                 voicePitch={runPrefs.voice_pitch}
                 onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
                 onChangePitch={(v) => setRunPrefs((p) => ({ ...p, voice_pitch: v }))}
+                session={session}
+                notify={notify}
               />
               <label className="span-two">
                 Scheduled credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
