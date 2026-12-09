@@ -1,1 +1,10663 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const PUBLIC_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
+const API_URL = `${SUPABASE_URL}/functions/v1/admin-api`;
+const PREVIEW = new URLSearchParams(location.search).get("preview") === "1";
+
+const baseNav = [
+  "Overview",
+  "Generate",
+  "Manual upload",
+  "History",
+  "Analytics",
+  "Voice profiles",
+  "Customization",
+  "Secrets",
+];
+
+const validPages = new Set([
+  ...baseNav,
+  "Schedule",
+  "Users & roles",
+  "Security audit",
+]);
+
+const PAGE_TO_SLUG = {
+  Overview: "overview",
+  Generate: "generate",
+  Schedule: "schedule",
+  "Manual upload": "manual-upload",
+  History: "history",
+  Analytics: "analytics",
+  "Voice profiles": "voices",
+  Customization: "customization",
+  Secrets: "secrets",
+  "Users & roles": "users",
+  "Security audit": "security-audit",
+};
+
+const SLUG_TO_PAGE = Object.fromEntries(Object.entries(PAGE_TO_SLUG).map(([k, v]) => [v, k]));
+
+const buildPageHref = (pageName, subTab = "") => {
+  const slug = PAGE_TO_SLUG[pageName] || "overview";
+  return subTab ? `#/${slug}/${encodeURIComponent(subTab)}` : `#/${slug}`;
+};
+
+const parseRouteFromHash = () => {
+  const raw = String(window.location.hash || "").replace(/^#\/?/, "").trim();
+  if (!raw) return null;
+  const [slugPart, subPart = ""] = raw.split("/");
+  const matchedPage = SLUG_TO_PAGE[slugPart.toLowerCase()];
+  if (!matchedPage || !validPages.has(matchedPage)) return null;
+  return { page: matchedPage, subTab: decodeURIComponent(subPart || "") };
+};
+
+const FALLBACK_TIMEZONES = [
+  "UTC",
+  "Pacific/Honolulu",
+  "America/Anchorage",
+  "America/Los_Angeles",
+  "America/Denver",
+  "America/Chicago",
+  "America/New_York",
+  "America/Toronto",
+  "America/Sao_Paulo",
+  "Atlantic/Azores",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Africa/Cairo",
+  "Africa/Johannesburg",
+  "Europe/Moscow",
+  "Asia/Riyadh",
+  "Asia/Dubai",
+  "Asia/Karachi",
+  "Asia/Kolkata",
+  "Asia/Kathmandu",
+  "Asia/Dhaka",
+  "Asia/Bangkok",
+  "Asia/Singapore",
+  "Asia/Hong_Kong",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Australia/Sydney",
+  "Pacific/Auckland",
+];
+
+const buildAllTimezoneOptions = () => {
+  const now = new Date();
+  let rawZones = FALLBACK_TIMEZONES;
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+      const supported = Intl.supportedValuesOf("timeZone");
+      if (Array.isArray(supported) && supported.length > 20) {
+        rawZones = supported.includes("UTC") ? supported : ["UTC", ...supported];
+      }
+    }
+  } catch {}
+
+  const parseOffsetMins = (gmtStr) => {
+    const m = String(gmtStr || "").match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+    if (!m) return 0;
+    const sign = m[1] === "-" ? -1 : 1;
+    return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3] || "0", 10));
+  };
+
+  return rawZones
+    .map((tz) => {
+      let gmt = "GMT+00:00";
+      let shortName = "";
+      try {
+        const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(now);
+        const off = parts.find((p) => p.type === "timeZoneName")?.value || "GMT+00:00";
+        gmt = off === "GMT" ? "GMT+00:00" : off;
+      } catch {}
+      try {
+        const sp = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" }).formatToParts(now);
+        const sn = sp.find((p) => p.type === "timeZoneName")?.value || "";
+        if (sn && !sn.startsWith("GMT") && !sn.startsWith("UTC")) shortName = sn;
+      } catch {}
+      const prettyZone = tz.replaceAll("_", " ");
+      const label = tz === "UTC"
+        ? "GMT+00:00 · UTC (Coordinated Universal Time)"
+        : shortName
+        ? `${gmt} · ${prettyZone} (${shortName})`
+        : `${gmt} · ${prettyZone}`;
+      return { value: tz, label, offsetMins: parseOffsetMins(gmt) };
+    })
+    .sort((a, b) => a.offsetMins - b.offsetMins || a.value.localeCompare(b.value));
+};
+
+const TIMEZONE_OPTIONS = buildAllTimezoneOptions();
+
+function LiveClockBadge({ timezone }) {
+  const tz = timezone || "Asia/Kolkata";
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  let timeStr = "";
+  let shortTz = tz;
+  try {
+    timeStr = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    }).format(now);
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" }).formatToParts(now);
+    const sn = parts.find((p) => p.type === "timeZoneName")?.value;
+    const city = tz.includes("/") ? tz.split("/").pop().replaceAll("_", " ") : tz;
+    shortTz = sn ? `${city} (${sn})` : city;
+  } catch {
+    timeStr = now.toLocaleTimeString();
+  }
+
+  return (
+    <span
+      className="tz-label"
+      title={`Current live time in ${tz}`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        fontVariantNumeric: "tabular-nums",
+        fontWeight: 600,
+      }}
+    >
+      <span>🕒 {timeStr}</span>
+      <span style={{ opacity: 0.72, fontWeight: 500 }}>· {shortTz}</span>
+    </span>
+  );
+}
+
+const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DURATION_OPTIONS = [
+  { value: "auto", label: "Auto / Random (20s+ based on content)" },
+  { value: 20, label: "20 seconds (Quick short)" },
+  { value: 30, label: "30 seconds (Crisp brief)" },
+  { value: 45, label: "45 seconds (Standard Short)" },
+  { value: 60, label: "60 seconds (1 min)" },
+  { value: 90, label: "90 seconds (1.5 min)" },
+  { value: 120, label: "120 seconds (2 min)" },
+  { value: 180, label: "180 seconds (3 min)" },
+  { value: 240, label: "240 seconds (4 min)" },
+  { value: 300, label: "300 seconds (5 min)" },
+  { value: 420, label: "420 seconds (7 min)" },
+  { value: 600, label: "600 seconds (10 min)" },
+];
+const PRESET_DURATIONS = [20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600];
+const parseDurationChoice = (v) => {
+  if (String(v) === "auto" || String(v) === "0") return "auto";
+  const num = Number(v);
+  if (!Number.isFinite(num) || num <= 0) return 45;
+  return Math.max(20, Math.round(num));
+};
+const formatDurationTag = (v) => {
+  if (String(v) === "auto" || String(v) === "0") return "Auto (20s+)";
+  const n = Math.max(20, Number(v || 45));
+  return n >= 60 ? `${n % 60 === 0 ? `${n / 60}m` : `${(n / 60).toFixed(1)}m`} (${n}s)` : `${n}s`;
+};
+
+const parseBriefDurationOverride = (rawText, currentDuration) => {
+  const txt = String(rawText || "");
+  const minMatch = txt.match(/\b(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b/i);
+  if (minMatch) return Math.max(20, Math.round(parseFloat(minMatch[1]) * 60));
+  const secMatch = txt.match(/\b(\d{2,4})\s*(?:s|sec|secs|second|seconds)\b/i);
+  if (secMatch) return Math.max(20, Math.round(parseFloat(secMatch[1])));
+  return currentDuration === "auto" || String(currentDuration) === "0"
+    ? "auto"
+    : Math.max(20, Number(currentDuration || 45));
+};
+
+// Pure creative/fiction stories bypass live web search; EVERYTHING ELSE (news, entertainment, Bigg Boss, promos, spoilers, sports, tech, finance) uses live web/Tavily search!
+const isPureCreativeFictionIntent = (rawText) => {
+  const t = String(rawText || "").trim();
+  if (!t) return false;
+  return /\b(kids?\s+rhyme|nursery\s+rhyme|rhyme|poem|poetry|fairy\s*tale|moral\s+story|bedtime\s+story|fable|folktale|parable|fictional\s+story|sci[-\s]?fi\s+story|fantasy\s+story|lullaby)\b/i.test(t);
+};
+
+// True when user asks for generic daily/today's rolling news (e.g. in Schedule so tomorrow fetches tomorrow's headlines)
+const isGenericDailyNewsDigest = (rawText) => {
+  const t = String(rawText || "").trim();
+  if (!t) return false;
+  return /\b(today'?s\s+news|daily\s+news|most\s+important\s+news|top\s+news\s+today|breaking\s+news\s+today|latest\s+headlines|आज\s+का\s+.*समाचार|आज\s+की\s+.*खबर)\b/i.test(t);
+};
+
+// True whenever the prompt is about real-world facts, entertainment, TV/reality shows, movies, sports, politics, tech, or news
+const isLiveSearchTopicIntent = (rawText) => {
+  const t = String(rawText || "").trim();
+  if (!t) return false;
+  if (isPureCreativeFictionIntent(t)) return false;
+  return true;
+};
+
+// Extract parsed duration from AI's response when Duration === "auto" (e.g. last timestamp `72-85s` or `90-second`)
+const inferAutoDurationFromScript = (guidanceText) => {
+  const txt = String(guidanceText || "");
+  let maxEndSec = 0;
+  const rangeMatches = txt.matchAll(/\b(\d{1,3})\s*[-–—to]+\s*(\d{2,4})\s*s(?:ec|ecs|econds)?\b/gi);
+  for (const m of rangeMatches) {
+    const endVal = Number(m[2]);
+    if (Number.isFinite(endVal) && endVal >= 20 && endVal <= 3600 && endVal > maxEndSec) {
+      maxEndSec = endVal;
+    }
+  }
+  if (maxEndSec >= 20) return maxEndSec;
+  const wordCount = txt.split(/\s+/).filter(Boolean).length;
+  if (wordCount >= 60) {
+    return Math.max(25, Math.min(600, Math.round((wordCount / 135) * 60)));
+  }
+  return 0;
+};
+
+const buildDurationPacingDirective = (durationVal, audioLang = "English", isFilm = false, rawContext = "") => {
+  const isAuto = String(durationVal) === "auto" || String(durationVal) === "0";
+  const wpm = String(audioLang).toLowerCase() === "hindi" ? 130 : 145;
+  const todayAnchor = "Current date context: December 2026. STRICT FACTUALITY RULE: Use ONLY verified real-world names, real dates, and live facts—NEVER invent fake October premiere dates, unnamed 'controversial influencers', generic 'Power vs Secrets' themes, or 'school assembly / Your Daily Brief' filler.";
+
+  if (isAuto) {
+    if (isFilm) {
+      return `[AUTO DURATION & PACING MANDATE: Duration is set to AUTO (unbounded 20s+ — do NOT default to 60s!). Dynamically choose the ideal natural film length based on topic depth (e.g., 28s, 42s, 75s, 95s, 135s, or 180s+ at ~${wpm} spoken words/min in ${audioLang}, ~7–8s per shot). State your exact shot timestamps up to your chosen total duration, expand even a 1-word seed into a complete concrete 9:16 film script with real named subjects, camera motion, lighting, and full spoken narration. ${todayAnchor}]`;
+    }
+    return `[AUTO DURATION & DEPTH MANDATE: Duration is set to AUTO (unbounded 20s+ — do NOT cap or default to 60s!). Dynamically pick the exact natural duration that fits all key facts of "${String(rawContext || "this topic").slice(0, 80)}" (whether 32s for a quick update, 75s–110s for a full promo/spoiler/news breakdown, or 150s+ for a deep explainer, at ~${wpm} words/min in ${audioLang}, ~7–8s per beat). Label every beat with exact timestamps (0-4s, 4-12s, ... up to your chosen end second), write 2–3 complete fact-packed spoken sentences + concrete visual scene cue per beat. ${todayAnchor}]`;
+  }
+
+  const sec = Math.max(20, Number(durationVal || 45));
+  const targetWords = Math.max(45, Math.round((sec / 60) * wpm));
+  const beatCount = Math.max(4, Math.min(48, Math.round(sec / 8.0)));
+  const secPerBeat = Math.round(sec / beatCount);
+  if (isFilm) {
+    return `[STRICT DURATION MANDATE: Total duration = ~${sec} seconds (+/- 5-10s is fine; DO NOT stop early at 60s or 90s!). Write ${beatCount} continuous shots (~${secPerBeat}s per shot, ~${targetWords} spoken words total in ${audioLang}) with timestamps reaching ${Math.max(20, sec - 10)}-${sec}s. Expand into a complete, richly detailed ${sec}-second 9:16 film script. ${todayAnchor}]`;
+  }
+  return `[STRICT DURATION & DEPTH MANDATE: Target video length = ~${sec} seconds (+/- 5-10s is fine; DO NOT stop early at 60s or 90s!). Write ${beatCount} distinct scene beats (~${secPerBeat}s per beat, ~${targetWords} spoken words total in ${audioLang}) with timestamps running all the way from 0s to ${Math.max(20, sec - 10)}-${sec}s. Add deeper storytelling, examples, and visual cues per beat to naturally fill ${sec}s. ${todayAnchor}]`;
+};
+
+function DurationPicker({ label = "Duration", value, onChange, disabled = false }) {
+  const isAuto = String(value) === "auto" || String(value) === "0";
+  const numericVal = isAuto ? 45 : Math.max(20, Number(value || 45));
+  const [unit, setUnit] = useState(() => (!isAuto && numericVal >= 120 && numericVal % 60 === 0 ? "min" : "sec"));
+  const [customDraft, setCustomDraft] = useState(() =>
+    isAuto ? "" : String(unit === "min" ? numericVal / 60 : numericVal)
+  );
+  const [showCustom, setShowCustom] = useState(() => !isAuto && !PRESET_DURATIONS.includes(numericVal));
+
+  useEffect(() => {
+    if (String(value) === "auto" || String(value) === "0") return;
+    const secNow = Math.max(20, Number(value || 45));
+    setCustomDraft(String(unit === "min" ? Number((secNow / 60).toFixed(2)) : secNow));
+  }, [value, unit]);
+
+  const applyCustom = (rawStr, curUnit) => {
+    setCustomDraft(rawStr);
+    const parsed = parseFloat(rawStr);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const seconds = curUnit === "min" ? Math.round(parsed * 60) : Math.round(parsed);
+    onChange(Math.max(20, seconds));
+  };
+
+  return (
+    <label style={{ opacity: disabled ? 0.55 : 1 }}>
+      <span className="duration-label-row">
+        <span>{label}</span>
+        <button
+          type="button"
+          className="duration-toggle-btn"
+          disabled={disabled}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!showCustom) {
+              const base = isAuto ? 90 : numericVal;
+              setShowCustom(true);
+              setCustomDraft(String(unit === "min" ? Number((base / 60).toFixed(2)) : base));
+              onChange(Math.max(20, base));
+            } else {
+              setShowCustom(false);
+            }
+          }}
+        >
+          {showCustom ? "Presets" : "Custom"}
+        </button>
+      </span>
+
+      {!showCustom ? (
+        <select
+          disabled={disabled}
+          value={isAuto ? "auto" : numericVal}
+          onChange={(e) => onChange(parseDurationChoice(e.target.value))}
+        >
+          {DURATION_OPTIONS.map((d) => (
+            <option value={d.value} key={d.value}>{d.label}</option>
+          ))}
+        </select>
+      ) : (
+        <div className="duration-custom-grid">
+          <input
+            type="number"
+            min={unit === "min" ? "0.4" : "20"}
+            step={unit === "min" ? "0.25" : "1"}
+            disabled={disabled}
+            value={customDraft}
+            onChange={(e) => applyCustom(e.target.value, unit)}
+            onBlur={() => {
+              const parsed = parseFloat(customDraft);
+              const sec = unit === "min" ? (Number.isFinite(parsed) ? Math.round(parsed * 60) : 90) : (Number.isFinite(parsed) ? Math.round(parsed) : 90);
+              const clamped = Math.max(20, sec);
+              onChange(clamped);
+              setCustomDraft(String(unit === "min" ? Number((clamped / 60).toFixed(2)) : clamped));
+            }}
+            placeholder={unit === "min" ? "e.g. 2.5" : "e.g. 90"}
+          />
+          <select
+            disabled={disabled}
+            value={unit}
+            onChange={(e) => {
+              const nextUnit = e.target.value;
+              setUnit(nextUnit);
+              const curSec = Math.max(20, Number(value === "auto" ? 90 : value || 90));
+              setCustomDraft(String(nextUnit === "min" ? Number((curSec / 60).toFixed(2)) : curSec));
+            }}
+          >
+            <option value="sec">Sec</option>
+            <option value="min">Min</option>
+          </select>
+        </div>
+      )}
+    </label>
+  );
+}
+
+const BASE_CINEMATIC_MODELS = [
+  {
+    value: "free-flux-cinema",
+    label: "Free Flux Photoreal 9:16 + Cinema Motion & SFX (100% Free · Recommended)",
+  },
+  {
+    value: "fal-wan-video",
+    label: "Wan 2.1 True AI Video · fal-ai/wan-t2v (Requires FAL_KEY · Low cost)",
+  },
+  {
+    value: "fal-kling-pro",
+    label: "Kling v2 Master Cinema · fal-ai/kling-video (Requires FAL_KEY · Ultra-real Reels)",
+  },
+  {
+    value: "gemini-veo",
+    label: "Google Veo 2 · veo-2.0-generate-001 (Requires Paid GEMINI_API_KEY)",
+  },
+];
+
+const BASE_PROVIDER_CONFIG = {
+  groq: {
+    label: "Groq",
+    secretKey: "GROQ_API_KEY",
+    defaultModel: "openai/gpt-oss-120b",
+    models: [
+      { value: "openai/gpt-oss-120b", label: "openai/gpt-oss-120b (Free · Recommended)" },
+      { value: "openai/gpt-oss-20b", label: "openai/gpt-oss-20b (Free · Ultra-fast)" },
+      { value: "llama-3.1-8b-instant", label: "llama-3.1-8b-instant (Free · Lightweight)" },
+    ],
+  },
+  gemini: {
+    label: "Gemini",
+    secretKey: "GEMINI_API_KEY",
+    defaultModel: "gemini-3.5-flash-lite",
+    models: [
+      { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Active · Recommended)" },
+      { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Active · Pro Replacement)" },
+      { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (Legacy Lite · If Enabled)" },
+    ],
+  },
+  openrouter: {
+    label: "OpenRouter",
+    secretKey: "OPENROUTER_API_KEY",
+    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+    models: [
+      { value: "meta-llama/llama-3.3-70b-instruct:free", label: "meta-llama/llama-3.3-70b-instruct:free (Recommended)" },
+      { value: "google/gemma-3-27b-it:free", label: "google/gemma-3-27b-it:free (Fast & stable)" },
+      { value: "qwen/qwen3-235b-a22b:free", label: "qwen/qwen3-235b-a22b:free (High quality)" },
+      { value: "deepseek/deepseek-chat-v3-0324:free", label: "deepseek/deepseek-chat-v3-0324:free" },
+      { value: "openrouter/free", label: "openrouter/free (Auto router — can rate-limit)" },
+    ],
+  },
+  openai: {
+    label: "OpenAI",
+    secretKey: "OPENAI_API_KEY",
+    defaultModel: "gpt-4o-mini",
+    models: [
+      { value: "gpt-4o-mini", label: "gpt-4o-mini" },
+      { value: "gpt-4.1-mini", label: "gpt-4.1-mini" },
+    ],
+  },
+  anthropic: {
+    label: "Anthropic",
+    secretKey: "ANTHROPIC_API_KEY",
+    defaultModel: "claude-sonnet-4-5",
+    models: [
+      { value: "claude-sonnet-4-5", label: "claude-sonnet-4-5" },
+      { value: "claude-haiku-4-5", label: "claude-haiku-4-5" },
+    ],
+  },
+};
+
+function buildProviderConfig(src = {}) {
+  const merged = { ...BASE_PROVIDER_CONFIG };
+  const customList = Array.isArray(src?.custom_ai_providers) ? src.custom_ai_providers : [];
+  for (const item of customList) {
+    if (!item?.id) continue;
+    const key = String(item.id).startsWith("custom:") ? String(item.id) : `custom:${String(item.id)}`;
+    const defaultModel = String(item.default_model || "default").trim();
+    merged[key] = {
+      label: key,
+      secretKey: String(item.secret_key || "CUSTOM_AI_KEY").trim().toUpperCase(),
+      defaultModel,
+      models: [{ value: defaultModel, label: `${defaultModel} (${item.display_name || key})` }],
+      customMeta: item,
+    };
+  }
+  return merged;
+}
+
+function buildCinematicModels(src = {}) {
+  const list = [...BASE_CINEMATIC_MODELS];
+  const customVideos = Array.isArray(src?.custom_video_generators) ? src.custom_video_generators : [];
+  for (const vid of customVideos) {
+    if (!vid?.id) continue;
+    const val = String(vid.id);
+    if (!list.some((x) => x.value === val)) {
+      list.push({
+        value: val,
+        label: `${vid.display_name || val} · Custom Video API (${vid.secret_key || "API Key"})`,
+      });
+    }
+  }
+  return list;
+}
+
+const MOBILE_AND_ENHANCEMENT_CSS = `
+@keyframes amRefreshSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+.appearance-submenu {
+  margin: 4px 10px 8px 22px;
+  padding: 6px;
+  border-radius: 10px;
+  border-left: 3px solid var(--accent, #2563eb);
+  background: rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.appearance-submenu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+.appearance-submenu button:hover { background: rgba(37, 99, 235, 0.14); }
+.appearance-submenu button.active { background: var(--accent, #2563eb); color: #fff; font-weight: 600; }
+.session-timer-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+  white-space: nowrap;
+}
+.session-timer-pill.warn {
+  border-color: rgba(220, 38, 38, 0.5);
+  background: rgba(220, 38, 38, 0.14);
+  color: #ef4444;
+}
+.idea-field-block { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.idea-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ai-idea-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: linear-gradient(180deg, rgba(37,99,235,0.10), rgba(37,99,235,0.18));
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ai-idea-btn:hover:not(:disabled) { background: rgba(37, 99, 235, 0.24); }
+.ai-idea-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.headline-pills { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.headline-pill {
+  font-size: 0.82rem;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--surface, #fff);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.headline-pill:hover:not(:disabled) {
+  border-color: var(--blue, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
+}
+.upload-dropzone {
+  border: 2px dashed var(--input-border, #ced9e8);
+  border-radius: 14px;
+  padding: 24px 18px;
+  text-align: center;
+  background: var(--surface-subtle, #f8fafd);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.upload-dropzone.dragging,
+.upload-dropzone:hover {
+  border-color: var(--blue, #2563eb);
+  background: rgba(37, 99, 235, 0.05);
+}
+.info-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line, #dbe3f0);
+  background: var(--surface-subtle, #f8fafd);
+  color: var(--muted, #64748b);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0;
+}
+.info-icon-btn:hover {
+  border-color: var(--blue, #2563eb);
+  color: var(--blue, #2563eb);
+}
+
+.secret-setup-card {
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line, #dbe3f0);
+  background: var(--surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.secret-subbox {
+  padding: 13px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  background: rgba(37, 99, 235, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.secret-field {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+  margin: 0 !important;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: inherit;
+  min-width: 0;
+}
+.secret-field-hint {
+  font-size: 0.77rem;
+  font-weight: 400;
+  color: var(--muted, #64748b);
+  line-height: 1.4;
+}
+.secret-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.secret-input-row > input,
+.secret-field > input,
+.secret-field > select {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  height: 40px !important;
+  padding: 8px 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--input-border, #cbd5e1) !important;
+  background: var(--surface, #ffffff) !important;
+  color: inherit !important;
+  font-size: 0.87rem !important;
+  font-weight: 400 !important;
+  box-sizing: border-box !important;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.secret-input-row > input[readonly],
+.secret-field > input[readonly] {
+  background: var(--surface-subtle, #f8fafc) !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  font-size: 0.81rem !important;
+}
+.secret-input-row > input:focus,
+.secret-field > input:focus,
+.secret-field > select:focus {
+  border-color: var(--blue, #2563eb) !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12) !important;
+}
+.secret-input-row > button {
+  flex-shrink: 0 !important;
+  height: 40px !important;
+  white-space: nowrap !important;
+}
+.secret-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.secret-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.secret-pill.ok { background: rgba(15, 159, 110, 0.14); color: #0f766e; }
+.secret-pill.warn { background: rgba(245, 158, 11, 0.15); color: #b45309; }
+.secret-pill.err { background: rgba(220, 38, 38, 0.13); color: #b91c1c; }
+.secret-pill.neutral { background: rgba(148, 163, 184, 0.16); color: #475569; }
+
+.conflict-box {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+@keyframes studioShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.page-refresh-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+  font-size: 0.81rem;
+  font-weight: 500;
+  color: var(--muted, #64748b);
+}
+.shimmer-line {
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(148,163,184,0.12) 25%, rgba(148,163,184,0.24) 50%, rgba(148,163,184,0.12) 75%);
+  background-size: 200% 100%;
+  animation: studioShimmer 1.35s ease-in-out infinite;
+}
+.shimmer-block {
+  height: 86px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(148,163,184,0.10) 25%, rgba(148,163,184,0.22) 50%, rgba(148,163,184,0.10) 75%);
+  background-size: 200% 100%;
+  animation: studioShimmer 1.35s ease-in-out infinite;
+}
+
+/* YouTube-style top loading progress bar + Overview shadow skeleton shimmer */
+@keyframes ytProgressIndeterminate {
+  0% { transform: translateX(-100%) scaleX(0.35); }
+  50% { transform: translateX(15%) scaleX(0.65); }
+  100% { transform: translateX(120%) scaleX(0.4); }
+}
+.yt-top-progress-track {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 9999;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+.yt-top-progress-bar {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb, #38bdf8, #2563eb);
+  transform-origin: left center;
+  animation: ytProgressIndeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Unified Overview-style shadow skeleton structure for ALL pages */
+.loading-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+.loading-skeleton .skeleton-card,
+.loading-skeleton .skeleton-box {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: linear-gradient(
+    90deg,
+    var(--surface, #ffffff) 0%,
+    var(--surface-subtle, #f1f5f9) 48%,
+    var(--surface, #ffffff) 100%
+  ) !important;
+  background-size: 220% 100% !important;
+  animation: studioShimmer 1.45s ease-in-out infinite !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+}
+[data-theme="dark"] .loading-skeleton .skeleton-card,
+[data-theme="dark"] .loading-skeleton .skeleton-box {
+  background: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.72) 0%,
+    rgba(51, 65, 85, 0.88) 50%,
+    rgba(30, 41, 59, 0.72) 100%
+  ) !important;
+  background-size: 220% 100% !important;
+}
+.loading-skeleton .skeleton-card {
+  min-height: 210px;
+}
+.loading-skeleton .skeleton-card.tall {
+  min-height: 290px;
+}
+.loading-skeleton .skeleton-card.compact {
+  min-height: 78px;
+}
+.loading-skeleton .skeleton-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.loading-skeleton .skeleton-two-col {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+}
+.loading-skeleton .skeleton-three-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.loading-skeleton .skeleton-box {
+  min-height: 112px;
+}
+
+/* Sidebar dark navigation anchor links — exact native button look, zero underlines or purple/blue link colors! */
+.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sidebar nav a.nav-link-item,
+.sidebar nav a.nav-link-item:link,
+.sidebar nav a.nav-link-item:visited {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  text-align: left !important;
+  text-decoration: none !important;
+  padding: 10px 14px !important;
+  border-radius: 10px !important;
+  font-family: inherit !important;
+  font-size: 0.92rem !important;
+  font-weight: 500 !important;
+  line-height: 1.35 !important;
+  color: rgba(226, 232, 240, 0.82) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  cursor: pointer !important;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
+  box-sizing: border-box !important;
+  outline: none !important;
+}
+.sidebar nav a.nav-link-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+  text-decoration: none !important;
+}
+.sidebar nav a.nav-link-item.active {
+  background: rgba(37, 99, 235, 0.24) !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-color: rgba(96, 165, 250, 0.34) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  text-decoration: none !important;
+}
+
+/* Minimal ChatGPT-style neutral monochrome Users & Roles + Security Audit UI (no loud blue filter pills!) */
+.gpt-minimal-panel {
+  border: 1px solid var(--line, #e5e7eb) !important;
+  box-shadow: none !important;
+}
+.gpt-minimal-panel .primary {
+  background: #111827 !important;
+  border-color: #111827 !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+.gpt-minimal-panel .primary:hover:not(:disabled) {
+  background: #1f2937 !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .primary {
+  background: #f3f4f6 !important;
+  border-color: #f3f4f6 !important;
+  color: #111827 !important;
+}
+.gpt-minimal-panel .lm-pill-select {
+  background: var(--surface-subtle, #f8fafc) !important;
+  color: var(--ink, #111827) !important;
+  border: 1px solid var(--line, #e2e8f0) !important;
+  border-radius: 8px !important;
+  padding: 4px 10px !important;
+  box-shadow: none !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .lm-pill-select {
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: #e5e7eb !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+.gpt-minimal-panel .lm-pill-select span {
+  color: var(--muted, #64748b) !important;
+  font-weight: 500 !important;
+}
+.gpt-minimal-panel .lm-pill-select select {
+  background: transparent !important;
+  color: inherit !important;
+  font-weight: 600 !important;
+  border: none !important;
+}
+.gpt-minimal-panel .lm-search-box {
+  background: var(--surface, #ffffff) !important;
+  border: 1px solid var(--line, #e2e8f0) !important;
+  border-radius: 8px !important;
+}
+[data-theme="dark"] .gpt-minimal-panel .lm-search-box {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+.gpt-role-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: capitalize;
+  border: 1px solid var(--line, #e5e7eb);
+  background: var(--surface-subtle, #f9fafb);
+  color: inherit;
+}
+.gpt-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  border: 1px solid var(--line, #e5e7eb);
+  background: transparent;
+  color: inherit;
+}
+.gpt-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+.gpt-status-dot.active { background: #10a37f; }
+.gpt-status-dot.suspended { background: #9ca3af; }
+.gpt-status-dot.deleted { background: #ef4444; }
+
+.editorial-rule-preview {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #dbe3f0);
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.07));
+  font-size: 0.81rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 820px) {
+  html { font-size: 14px; }
+  .login-shell { grid-template-columns: 1fr !important; padding: 16px !important; gap: 16px !important; }
+  .workspace { padding: 12px !important; width: 100% !important; max-width: 100vw !important; overflow-x: hidden !important; }
+  .sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: min(272px, 82vw) !important;
+    z-index: 1200 !important;
+    transform: translateX(-104%);
+    transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    overflow-y: auto !important;
+  }
+  .sidebar.open {
+    transform: translateX(0) !important;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45) !important;
+  }
+  .page-header { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; padding-bottom: 12px !important; }
+  .header-actions { display: flex !important; flex-wrap: wrap !important; justify-content: space-between !important; gap: 8px !important; width: 100% !important; }
+  .tz-label { display: none !important; }
+  .overview-grid, .generate-layout, .analytics-grid, .two-col, .metrics-grid, .secret-grid, .voice-grid,
+  .loading-skeleton .skeleton-metrics, .loading-skeleton .skeleton-two-col, .loading-skeleton .skeleton-three-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  .lm-toolbar, .lm-filter-group {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .lm-search-box, .lm-pill-select {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  .lm-pill-select {
+    justify-content: space-between !important;
+  }
+  .modal-card {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    max-height: 90vh !important;
+    overflow-y: auto !important;
+    padding: 16px !important;
+  }
+  .lm-tabs {
+    display: flex !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    white-space: nowrap !important;
+    max-width: 100% !important;
+    padding-bottom: 4px !important;
+  }
+  .button-row, .live-check-bar {
+    flex-wrap: wrap !important;
+    width: 100% !important;
+  }
+  .span-two { grid-column: span 1 !important; }
+  .panel { padding: 14px !important; border-radius: 12px !important; max-width: 100% !important; overflow-x: hidden !important; }
+  .table-scroll { width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+}
+`;
+
+const ACTIVE_RUNS_STORAGE_KEY = "studio_concurrent_runs_v1";
+
+const readTrackedRuns = () => {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY) || "[]");
+    const cutoff = Date.now() - 15 * 60_000;
+    return Array.isArray(raw) ? raw.filter((r) => r && Number(r.ts || 0) > cutoff) : [];
+  } catch {
+    return [];
+  }
+};
+
+const recordTrackedRun = (entry) => {
+  try {
+    const prev = readTrackedRuns().filter((r) => r.id !== entry.id && !(r.kind === entry.kind && r.title === entry.title));
+    const next = [{ ...entry, ts: Date.now() }, ...prev].slice(0, 5);
+    sessionStorage.setItem(ACTIVE_RUNS_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+};
+
+const clearTrackedRuns = () => {
+  try {
+    sessionStorage.removeItem(ACTIVE_RUNS_STORAGE_KEY);
+  } catch {}
+};
+
+const readPrefs = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("studio_prefs") || "{}");
+    return {
+      timezone: parsed.timezone || "Asia/Kolkata",
+      landingPage: validPages.has(parsed.landingPage) ? parsed.landingPage : "Overview",
+    };
+  } catch {
+    return { timezone: "Asia/Kolkata", landingPage: "Overview" };
+  }
+};
+
+const formatDate = (value) => {
+  if (!value) return "—";
+  const tz = readPrefs().timezone || "Asia/Kolkata";
+  try {
+    return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: tz }).format(
+      new Date(value)
+    );
+  } catch {
+    return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  }
+};
+
+const getModelForProvider = (provider, src = {}) => {
+  const cfgMap = buildProviderConfig(src);
+  if (String(provider || "").startsWith("custom:")) {
+    return src?.custom_ai_models?.[provider] || cfgMap[provider]?.defaultModel || "default";
+  }
+  if (provider === "anthropic") return src.anthropic_model || BASE_PROVIDER_CONFIG.anthropic.defaultModel;
+  if (provider === "groq") {
+    const m = src.groq_model || BASE_PROVIDER_CONFIG.groq.defaultModel;
+    return m === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : m;
+  }
+  if (provider === "openrouter") return src.openrouter_model || BASE_PROVIDER_CONFIG.openrouter.defaultModel;
+  if (provider === "openai") return src.openai_model || BASE_PROVIDER_CONFIG.openai.defaultModel;
+  return src.gemini_model || BASE_PROVIDER_CONFIG.gemini.defaultModel;
+};
+
+function getUpcomingRunsIST(schedule, count = 3) {
+  if (!schedule?.enabled) return [];
+  const allowedDays = Array.isArray(schedule.days) && schedule.days.length ? schedule.days : [0, 1, 2, 3, 4, 5, 6];
+  const [hh, mm] = String(schedule.time || "09:00").split(":").map(Number);
+  const now = new Date();
+  const results = [];
+
+  for (let offset = 0; offset < 14 && results.length < count; offset++) {
+    const candidate = new Date(now.getTime() + offset * 86400_000);
+    const istParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(candidate);
+    const runDate = new Date(`${istParts}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+05:30`);
+    const istWeekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
+      new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", weekday: "short" }).format(runDate)
+    );
+    if (allowedDays.includes(istWeekday) && runDate.getTime() > now.getTime()) {
+      results.push(runDate);
+    }
+  }
+  return results;
+}
+
+const parseCities = (settings) => {
+  if (Array.isArray(settings?.cities)) return settings.cities.filter(Boolean);
+  if (typeof settings?.city === "string" && settings.city.trim()) {
+    return settings.city
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+};
+
+const formatCitySummary = (cities, country = "IN") => {
+  if (!cities || !cities.length) return `Nationwide (${country || "IN"})`;
+  return cities.join(", ");
+};
+
+const readCachedUser = () => {
+  try {
+    const raw = localStorage.getItem("admin_user");
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+const readSavedPage = () => {
+  const fromUrl = parseRouteFromHash();
+  if (fromUrl?.page) return fromUrl.page;
+  const saved = localStorage.getItem("admin_active_page") || readPrefs().landingPage || "Overview";
+  return validPages.has(saved) ? saved : "Overview";
+};
+
+const deviceMeta = () => {
+  let id = localStorage.getItem("admin_device_id");
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem("admin_device_id", id);
+  }
+  return {
+    id,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    language: navigator.language,
+    platform: navigator.userAgentData?.platform || navigator.platform || "unknown",
+    browser:
+      navigator.userAgentData?.brands?.map((x) => `${x.brand} ${x.version}`).join(", ") ||
+      navigator.userAgent.slice(0, 160),
+    screen: `${screen.width}x${screen.height}`,
+  };
+};
+
+const emptyStore = {
+  overview: {
+    status: "idle",
+    stage: "Ready for a new video",
+    total: 0,
+    pending: 0,
+    approved: 0,
+    uploaded: 0,
+    failed: 0,
+    current_job: null,
+    latest_job: null,
+    schedule: { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
+    selection: {
+      audio: "English",
+      subtitles: "Hindi",
+      privacy: "private",
+      visuals: "Multi-source images",
+      voice: "Automatic",
+      duration: 45,
+      city: "Nationwide (IN)",
+    },
+  },
+  jobs: [],
+  scheduleHistory: [],
+  analytics: {
+    usage_daily: [],
+    job_daily: [],
+    failure_daily: [],
+    failures: [],
+    recent_failures: [],
+    status_totals: [],
+    providers: [],
+    metrics: [],
+    summary: [],
+    events_log: [],
+  },
+  voices: [],
+  settings: {
+    audio_language: "English",
+    subtitle_language: "Hindi",
+    privacy: "private",
+    duration: 45,
+    country: "IN",
+    city: "",
+    cities: [],
+    visual_mode: "multi_source",
+    cinematic_model: "free-flux-cinema",
+    llm_provider: "groq",
+    gemini_model: "gemini-3.5-flash-lite",
+    gemini_fallback_model: "gemini-3.5-flash-lite",
+    anthropic_model: "claude-sonnet-4-5",
+    groq_model: "openai/gpt-oss-120b",
+    openrouter_model: "openrouter/free",
+    openai_model: "gpt-4o-mini",
+    tts_provider: "local",
+    ai_savings_percent: 0,
+    family_safe: true,
+    custom_ai_providers: [],
+    custom_ai_models: {},
+    custom_video_generators: [],
+    publish_to_youtube: true,
+    publish_to_instagram: false,
+    instagram_share_to_feed: true,
+  },
+  secrets: {},
+  secretLocations: {},
+  secretDetails: {},
+  workflowCron: "",
+  secretsCheckedAt: "",
+  user: readCachedUser(),
+};
+
+const demo = {
+  ...emptyStore,
+  overview: {
+    ...emptyStore.overview,
+    status: "idle",
+    stage: "Latest video published on YouTube",
+    total: 1,
+    uploaded: 1,
+    schedule: { enabled: true, time: "09:00", days: [1, 2, 3, 4, 5], github_synced: true },
+    latest_job: {
+      id: "sample-2",
+      title: "Mumbai Assembly Adjourned Amid Severe Monsoon",
+      topic: "news",
+      status: "uploaded",
+      created_at: new Date().toISOString(),
+    },
+    current_job: {
+      id: "sample-2",
+      title: "Mumbai Assembly Adjourned Amid Severe Monsoon",
+      topic: "news",
+      status: "uploaded",
+      created_at: new Date().toISOString(),
+    },
+  },
+  user: { username: "superadmin", display_name: "Super Administrator", role: "superadmin" },
+};
+
+async function callApi(action, payload = {}, session = "") {
+  if (PREVIEW) {
+    if (action === "history") return { jobs: demo.jobs, schedule_history: demo.scheduleHistory };
+    if (action === "secrets_status")
+      return { secrets: demo.secrets, locations: {}, details: {}, checked_at: new Date().toISOString() };
+    if (action === "me") return { user: demo.user, session_timeout_minutes: 15 };
+    if (action === "request_password_otp") return { challenge_id: "demo-cid" };
+    if (action === "generate_idea") {
+      return {
+        topic: payload.selected_headline || "Pune Metro Phase 2 Corridor Expansion Approved",
+        guidance: "Start with daily commuter time saved, highlight 3 station milestones with verified figures, close with expected launch timeline.",
+        headlines: ["Pune Metro Phase 2 Corridor Expansion Approved"],
+        provider: "Groq",
+        model: "openai/gpt-oss-120b",
+      };
+    }
+    return demo[action] ?? { ok: true };
+  }
+  if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
+
+  const controller = new AbortController();
+  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
+    ? 45000
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
+    ? 25000
+    : 12000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(API_URL, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: PUBLIC_KEY,
+        ...(session ? { Authorization: `Bearer ${session}` } : {}),
+      },
+      body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (
+        session &&
+        (response.status === 401 ||
+          body?.force_logout ||
+          /suspended|disabled|session expired|signed in elsewhere/i.test(String(body?.error || "")))
+      ) {
+        window.dispatchEvent(
+          new CustomEvent("studio:force-logout", { detail: body?.error || "Session ended." })
+        );
+      }
+      throw new Error(body.error || `Request failed (${response.status})`);
+    }
+    return body;
+  } catch (err) {
+    if (err.name === "AbortError") throw new Error(`Request timed out (${action}).`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ToastBanner({ toast, onClose }) {
+  if (!toast?.text) return null;
+  return (
+    <div className={`top-toast ${toast.type || "success"}`} role="status" aria-live="polite">
+      <span className="toast-icon">{toast.type === "error" ? "!" : "✓"}</span>
+      <span className="toast-message">{toast.text}</span>
+      <button type="button" className="toast-close" aria-label="Dismiss notification" onClick={onClose}>
+        ×
+      </button>
+    </div>
+  );
+}
+
+function CityMultiInput({ cities = [], onChange, country = "IN" }) {
+  const [draft, setDraft] = useState("");
+
+  const addCity = (raw) => {
+    const parts = String(raw || "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (!parts.length) return;
+    const next = [...cities];
+    for (const p of parts) {
+      if (!next.some((existing) => existing.toLowerCase() === p.toLowerCase())) {
+        next.push(p);
+      }
+    }
+    onChange(next);
+    setDraft("");
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      addCity(draft);
+    } else if (e.key === "Backspace" && !draft && cities.length > 0) {
+      onChange(cities.slice(0, -1));
+    }
+  };
+
+  return (
+    <div className="city-multi-wrap">
+      <div className="city-chip-box">
+        {cities.map((c) => (
+          <span className="city-chip" key={c}>
+            {c}
+            <button type="button" onClick={() => onChange(cities.filter((x) => x !== c))} aria-label={`Remove ${c}`}>
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={() => draft.trim() && addCity(draft)}
+          placeholder={
+            cities.length === 0
+              ? `Leave blank for nationwide (${country || "IN"}), or type city + Enter…`
+              : "Add another city + Enter…"
+          }
+        />
+      </div>
+      <small className="muted">
+        {cities.length === 0
+          ? `Blank covers stories across all of ${country || "IN"} nationwide.`
+          : `Covering ${cities.length} ${cities.length === 1 ? "city" : "cities"}: ${cities.join(", ")}.`}
+      </small>
+    </div>
+  );
+}
+
+function Login({ onLogin }) {
+  const [mode, setMode] = useState("login");
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(null);
+  const [credentials, setCredentials] = useState({ username: "", password: "" });
+  const [nextPassword, setNextPassword] = useState({ password: "", confirm: "" });
+
+  const requestOtp = async () => {
+    setBusy(true);
+    setError("");
+    setConflict(null);
+    try {
+      const data = await callApi("request_otp", credentials);
+      setChallenge(data.challenge_id);
+      setNotice(`6-digit OTP sent instantly via ${data.delivered_via || "Telegram / WhatsApp"} (valid 15 min on this device).`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitOtpVerification = async (takeover = false) => {
+    setBusy(true);
+    setError("");
+    try {
+      const data = PREVIEW
+        ? { session_token: "preview", user: demo.user, session_timeout_minutes: 15 }
+        : await callApi("verify_otp", { challenge_id: challenge, code, takeover });
+
+      if (data?.session_conflict) {
+        setConflict(data);
+        return;
+      }
+
+      if (mode === "change") {
+        if (nextPassword.password !== nextPassword.confirm) throw new Error("New passwords do not match.");
+        await callApi(
+          "change_own_password",
+          { current_password: credentials.password, new_password: nextPassword.password },
+          data.session_token
+        );
+        await callApi("logout", {}, data.session_token);
+        setChallenge("");
+        setCode("");
+        setConflict(null);
+        setMode("login");
+        setCredentials({ username: credentials.username, password: "" });
+        setNextPassword({ password: "", confirm: "" });
+        setNotice("Password changed and notified on Telegram. Sign in with your new password.");
+        return;
+      }
+      onLogin(data.session_token, data.user, data.session_timeout_minutes || 15);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verify = async (event) => {
+    event.preventDefault();
+    await submitOtpVerification(false);
+  };
+
+  return (
+    <main className="login-shell">
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
+      <section className="login-brand">
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "12px", marginBottom: "14px" }}>
+          <span className="brand-mark" style={{ boxShadow: "0 10px 28px rgba(37,99,235,0.38)" }}>AM</span>
+          <span
+            style={{
+              padding: "5px 13px",
+              borderRadius: "999px",
+              border: "1px solid rgba(56,189,248,0.38)",
+              background: "rgba(56,189,248,0.12)",
+              color: "#7dd3fc",
+              fontSize: "0.79rem",
+              fontWeight: 700,
+              letterSpacing: "0.03em",
+            }}
+          >
+            @arshadMediaStudio
+          </span>
+        </div>
+        <p style={{ letterSpacing: "0.14em", color: "#94a3b8", fontWeight: 700, fontSize: "0.76rem" }}>
+          BROADCAST &amp; AI CINEMA STUDIO
+        </p>
+        <h1 style={{ letterSpacing: "-0.02em", marginBottom: "10px" }}>Arshad Media Studio</h1>
+        <p className="login-copy" style={{ maxWidth: "430px", lineHeight: 1.55, opacity: 0.9 }}>
+          Automated 9:16 Shorts &amp; Instagram Reels production, approvals, and live analytics.
+        </p>
+        <div
+          style={{
+            marginTop: "22px",
+            paddingTop: "14px",
+            borderTop: "1px solid rgba(148,163,184,0.18)",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "0.77rem",
+            color: "#cbd5e1",
+          }}
+        >
+          <span>🎬 YouTube Shorts</span>
+          <span>·</span>
+          <span>📸 Instagram Reels</span>
+          <span>·</span>
+          <span>⚡ Instant OTP Security</span>
+        </div>
+      </section>
+      <section className="login-card">
+        <span className="eyebrow">STUDIO ACCESS</span>
+        <h2>{mode === "change" ? "Change password" : "Sign in"}</h2>
+        <p className="muted" style={{ fontSize: "0.86rem" }}>
+          {mode === "change"
+            ? "Verify with instant OTP to update your password."
+            : "Instant Telegram / WhatsApp OTP · Single active session."}
+        </p>
+        {!challenge ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (mode === "change" && nextPassword.password !== nextPassword.confirm) {
+                setError("New passwords do not match.");
+                return;
+              }
+              PREVIEW ? onLogin("preview", demo.user, 15) : requestOtp();
+            }}
+          >
+            <label>
+              Username
+              <input
+                autoComplete="username"
+                required
+                value={credentials.username}
+                onChange={(e) => setCredentials({ ...credentials, username: e.target.value })}
+              />
+            </label>
+            <label>
+              {mode === "change" ? "Current password" : "Password"}
+              <input
+                type="password"
+                autoComplete="current-password"
+                required
+                minLength="12"
+                value={credentials.password}
+                onChange={(e) => setCredentials({ ...credentials, password: e.target.value })}
+              />
+            </label>
+            {mode === "change" && (
+              <>
+                <label>
+                  New password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength="12"
+                    value={nextPassword.password}
+                    onChange={(e) => setNextPassword({ ...nextPassword, password: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Confirm new password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength="12"
+                    value={nextPassword.confirm}
+                    onChange={(e) => setNextPassword({ ...nextPassword, confirm: e.target.value })}
+                  />
+                </label>
+              </>
+            )}
+            <button className="primary wide" disabled={busy}>
+              {busy ? "Sending OTP…" : PREVIEW ? "Open preview dashboard" : "Send Instant OTP"}
+            </button>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setMode(mode === "login" ? "change" : "login");
+                setError("");
+                setNotice("");
+              }}
+            >
+              {mode === "login" ? "Change my password" : "Back to sign in"}
+            </button>
+          </form>
+        ) : conflict ? (
+          <div className="conflict-box">
+            <h3 style={{ margin: "0 0 8px" }}>Active session already open</h3>
+            <p className="muted" style={{ margin: "0 0 12px" }}>
+              {conflict.message || "Another session is currently active for this account."}
+              {conflict.last_seen_at ? ` (Last active: ${formatDate(conflict.last_seen_at)})` : ""}
+            </p>
+            <div className="button-row">
+              <button type="button" className="primary" disabled={busy} onClick={() => submitOtpVerification(true)}>
+                {busy ? "Taking over…" : "Take over session"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setConflict(null);
+                  setChallenge("");
+                  setCode("");
+                  setNotice("Sign-in cancelled. The existing session remains active.");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={verify}>
+            <label>
+              6-digit code
+              <input
+                autoFocus
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                maxLength="6"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="000000"
+              />
+            </label>
+            <button className="primary wide" disabled={busy || code.length !== 6}>
+              {busy ? "Checking…" : mode === "change" ? "Verify and change password" : "Verify and login"}
+            </button>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setChallenge("");
+                setCode("");
+                setConflict(null);
+                setNotice("");
+              }}
+            >
+              Use different login details
+            </button>
+          </form>
+        )}
+        {notice && <p className="notice success">{notice}</p>}
+        {error && <p className="notice error">{error}</p>}
+        {!PUBLIC_KEY && !PREVIEW && (
+          <p className="notice warning">
+            Deployment is waiting for the public Supabase key. Add the GitHub repository variable, then redeploy Pages.
+          </p>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function RefreshArrowIcon({ spinning }) {
+  return (
+    <svg
+      className={`refresh-icon ${spinning ? "is-spinning" : ""}`}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
+}
+
+function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overview", "History", "Analytics"] }) {
+  const safePages = Array.isArray(allowedPages) && allowedPages.length ? allowedPages : ["Overview"];
+  const [draft, setDraft] = useState(prefs);
+
+  useEffect(() => {
+    if (open) {
+      const safeLanding = safePages.includes(prefs?.landingPage) ? prefs.landingPage : safePages[0];
+      setDraft({ ...prefs, landingPage: safeLanding });
+    }
+  }, [open, prefs]);
+
+  if (!open) return null;
+
+  const submit = (e) => {
+    e.preventDefault();
+    const safeLanding = safePages.includes(draft.landingPage) ? draft.landingPage : safePages[0];
+    onSave({ ...draft, landingPage: safeLanding });
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Dashboard preferences</h3>
+          <button type="button" className="toast-close" onClick={onClose}>×</button>
+        </div>
+        <form onSubmit={submit}>
+          <label>
+            Display timezone
+            <select value={draft.timezone} onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}>
+              {TIMEZONE_OPTIONS.map((tz) => (
+                <option value={tz.value} key={tz.value}>{tz.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Default landing page
+            <select
+              value={safePages.includes(draft.landingPage) ? draft.landingPage : safePages[0]}
+              onChange={(e) => setDraft({ ...draft, landingPage: e.target.value })}
+            >
+              {safePages.map((p) => (
+                <option value={p} key={p}>{p}</option>
+              ))}
+            </select>
+          </label>
+          <div className="button-row form-actions-row">
+            <button className="primary">Save preferences</button>
+            <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch }) {
+  const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(false);
+  const restartTimerRef = useRef(null);
+  const [browserVoices, setBrowserVoices] = useState(() =>
+    typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis.getVoices() || [] : []
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const load = () => setBrowserVoices(window.speechSynthesis.getVoices() || []);
+    load();
+    window.speechSynthesis.addEventListener?.("voiceschanged", load);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", load);
+  }, []);
+
+  const selectedObj = (voices || []).find((v) => String(v.id) === String(voiceId));
+  const selectedLabel = selectedObj ? selectedObj.name : "Expressive Shorts voice (Auto)";
+
+  const getVoiceProfile = () => {
+    const all = browserVoices.length ? browserVoices : (typeof window !== "undefined" && window.speechSynthesis?.getVoices?.() || []);
+    const isHi = String(language || "").toLowerCase() === "hindi";
+    const idLow = String(voiceId || "").toLowerCase();
+    const nameLow = String(selectedLabel || "").toLowerCase();
+    const wantMale = /madhur|arjun|prabhat|andrew|ryan|male|en-in-m|roger|adam|josh|daniel|rishi/.test(`${idLow} ${nameLow}`);
+    const wantFemale = /swara|aarti|neerja|female|en-in-f|hi-f|rachel|bella|lekha|samantha/.test(`${idLow} ${nameLow}`);
+
+    let chosen = null;
+    const nameTokens = ["swara", "madhur", "aarti", "arjun", "neerja", "prabhat", "andrew", "ryan", "lekha", "rishi", "hemant", "kalpana"];
+    for (const tok of nameTokens) {
+      if (nameLow.includes(tok) || idLow.includes(tok)) {
+        const hit = all.find((v) => v.name.toLowerCase().includes(tok));
+        if (hit) {
+          chosen = hit;
+          break;
+        }
+      }
+    }
+
+    let wantLang = isHi ? "hi" : "en-in";
+    if (idLow.includes("en-gb") || nameLow.includes("uk")) wantLang = "en-gb";
+    else if (idLow.includes("en-us") || nameLow.includes("us")) wantLang = "en-us";
+    else if (idLow.includes("en-in") || nameLow.includes("india")) wantLang = isHi ? "hi" : "en-in";
+
+    const langPool = all.filter((v) => v.lang?.toLowerCase().startsWith(wantLang));
+    const fallbackPool = langPool.length ? langPool : all.filter((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en"));
+
+    if (!chosen && fallbackPool.length) {
+      if (wantMale) {
+        chosen = fallbackPool.find((v) => /male|madhur|prabhat|rishi|hemant|daniel|alex|ryan|andrew|david|mark|arjun/i.test(v.name)) || null;
+      } else if (wantFemale) {
+        chosen = fallbackPool.find((v) => /female|swara|neerja|lekha|kalpana|samantha|victoria|zira|aria|aarti/i.test(v.name)) || null;
+      }
+      if (!chosen) {
+        const idx = Math.abs(Array.from(String(voiceId || selectedLabel)).reduce((a, c) => a + c.charCodeAt(0), 0)) % fallbackPool.length;
+        chosen = fallbackPool[idx];
+      }
+    }
+
+    // If the OS only has 1 voice for this language (common for Hindi on macOS/Chrome),
+    // apply a distinct gender/character pitch offset so switching voices is audibly distinct.
+    let basePitchOffset = 0;
+    if (fallbackPool.length <= 1) {
+      if (wantMale) basePitchOffset = idLow.includes("arjun") ? -0.16 : -0.24;
+      else if (wantFemale) basePitchOffset = idLow.includes("aarti") ? 0.12 : 0.04;
+    }
+
+    return { chosen, poolCount: fallbackPool.length, basePitchOffset };
+  };
+
+  const speakNow = useCallback((spdVal, pitchVal) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const isHi = String(language || "").toLowerCase() === "hindi";
+    const sample = isHi
+      ? "नमस्ते, यह आपकी वीडियो वॉइस का लाइव प्रीव्यू है। आप यहाँ से स्पीड और पिच सेट कर सकते हैं।"
+      : "Hello, this is a live voice pacing preview for your video. Adjust tempo and pitch right here.";
+    const { chosen, basePitchOffset } = getVoiceProfile();
+    const utter = new SpeechSynthesisUtterance(sample);
+    utter.lang = chosen?.lang || (isHi ? "hi-IN" : "en-IN");
+    utter.rate = Math.max(0.65, Math.min(1.6, Number(spdVal || 1.05)));
+    utter.pitch = Math.max(0.5, Math.min(1.8, 1.0 + basePitchOffset + Number(pitchVal || 0) * 0.1));
+    if (chosen) utter.voice = chosen;
+    utter.onend = () => {
+      playingRef.current = false;
+      setPlaying(false);
+    };
+    utter.onerror = () => {
+      playingRef.current = false;
+      setPlaying(false);
+    };
+    playingRef.current = true;
+    setPlaying(true);
+    window.speechSynthesis.speak(utter);
+  }, [language, voiceId, selectedLabel, browserVoices]);
+
+  const togglePreview = () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (playingRef.current) {
+      clearTimeout(restartTimerRef.current);
+      window.speechSynthesis.cancel();
+      playingRef.current = false;
+      setPlaying(false);
+      return;
+    }
+    speakNow(voiceSpeed, voicePitch);
+  };
+
+  // Live-update playback immediately when tempo, pitch, or selected voice changes while playing
+  useEffect(() => {
+    if (!playingRef.current) return;
+    clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = setTimeout(() => {
+      if (playingRef.current) speakNow(voiceSpeed, voicePitch);
+    }, 160);
+    return () => clearTimeout(restartTimerRef.current);
+  }, [voiceSpeed, voicePitch, voiceId, language, speakNow]);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(restartTimerRef.current);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const { chosen, poolCount } = getVoiceProfile();
+  const pct = Math.round((Number(voiceSpeed || 1.05) - 1) * 100);
+  const pctLabel = `${pct >= 0 ? "+" : ""}${pct}%`;
+  const pitchNum = Number(voicePitch || 0);
+  const pitchLabel = `${pitchNum >= 0 ? "+" : ""}${pitchNum}Hz`;
+
+  return (
+    <div
+      className="span-two"
+      style={{
+        padding: "10px 12px",
+        borderRadius: "10px",
+        border: "1px solid var(--line, #dbe3f0)",
+        background: "var(--surface-subtle, rgba(148,163,184,0.06))",
+        display: "grid",
+        gap: "8px",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <span style={{ fontSize: "0.82rem", fontWeight: 600 }}>
+          Voice Tempo ({Number(voiceSpeed || 1.05).toFixed(2)}x · {pctLabel}) &amp; Pitch ({pitchLabel})
+        </span>
+        <button
+          type="button"
+          className={playing ? "danger compact-btn" : "secondary compact-btn"}
+          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+          onClick={togglePreview}
+        >
+          {playing ? "⏹ Stop Preview" : "▶ Test Voice"}
+        </button>
+      </div>
+      <div className="two-col" style={{ gap: "10px" }}>
+        <label style={{ margin: 0, fontSize: "0.78rem" }}>
+          Tempo / Speed: <strong>{Number(voiceSpeed || 1.05).toFixed(2)}x</strong>
+          <input
+            type="range"
+            min="0.85"
+            max="1.25"
+            step="0.05"
+            value={Number(voiceSpeed || 1.05)}
+            onChange={(e) => onChangeSpeed(Number(e.target.value))}
+          />
+        </label>
+        <label style={{ margin: 0, fontSize: "0.78rem" }}>
+          Pitch: <strong>{pitchLabel}</strong>
+          <input
+            type="range"
+            min="-4"
+            max="4"
+            step="1"
+            value={pitchNum}
+            onChange={(e) => onChangePitch(Number(e.target.value))}
+          />
+        </label>
+      </div>
+      <small className="muted" style={{ fontSize: "0.73rem" }}>
+        {poolCount <= 1
+          ? `Browser has ${poolCount || 0} ${language} voice (${chosen?.name || "system default"}) — simulated pitch preview. Final video uses exact ${selectedLabel}.`
+          : `Live preview: ${chosen?.name || selectedLabel}`}
+      </small>
+    </div>
+  );
+}
+
+function Header({
+  title,
+  subtitle,
+  user,
+  theme,
+  prefs,
+  remainingSec,
+  onToggleTheme,
+  onRefresh,
+  onLogout,
+  manualRefreshing,
+  onMenu,
+  onOpenPasswordModal,
+  onOpenPreferencesModal,
+  onNavigate,
+}) {
+  const [openMenu, setOpenMenu] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    const close = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setOpenMenu(false);
+        setAppearanceOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, []);
+
+  const tzLabel = TIMEZONE_OPTIONS.find((t) => t.value === prefs?.timezone)?.label || "GMT+05:30 (IST)";
+  const mins = Math.floor(Math.max(0, remainingSec) / 60);
+  const secs = String(Math.max(0, remainingSec) % 60).padStart(2, "0");
+
+  return (
+    <header className="page-header">
+      <div>
+        <button className="menu-button" onClick={onMenu}>☰ Menu</button>
+        <h1>{title}</h1>
+        <p>{subtitle}</p>
+      </div>
+      <div className="header-actions">
+        <LiveClockBadge timezone={prefs?.timezone} />
+        <span
+          className={`session-timer-pill ${remainingSec <= 120 ? "warn" : ""}`}
+          title="Session auto-logout countdown (resets on activity)"
+        >
+          ⏱ {mins}m {secs}s
+        </span>
+        <button
+          type="button"
+          className="secondary"
+          onClick={onRefresh}
+          disabled={manualRefreshing}
+          aria-label="Refresh"
+          title="Refresh"
+          style={{
+            display: "inline-grid",
+            placeItems: "center",
+            width: "38px",
+            height: "38px",
+            padding: 0,
+            borderRadius: "10px",
+          }}
+        >
+          <RefreshArrowIcon spinning={manualRefreshing} />
+        </button>
+
+        <div className="profile-dropdown-wrap" ref={menuRef}>
+          <button
+            type="button"
+            className={`profile-trigger ${openMenu ? "open" : ""}`}
+            onClick={() => setOpenMenu(!openMenu)}
+            aria-expanded={openMenu}
+          >
+            <span className="profile-avatar-icon">
+              {(user?.display_name || user?.username || "U").slice(0, 1).toUpperCase()}
+            </span>
+            <span className="profile-trigger-name">{user?.username || "admin"}</span>
+            <span className="chevron-sm">▾</span>
+          </button>
+
+          {openMenu && (
+            <div className="profile-menu">
+              <div className="profile-menu-head">
+                <span className="menu-icon">👤</span>
+                <div>
+                  <strong>{user?.display_name || "Administrator"}</strong>
+                  <small>@{user?.username || "user"} · {user?.role || "admin"}</small>
+                </div>
+              </div>
+
+              {user?.role === "superadmin" && (
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setOpenMenu(false);
+                    onNavigate("Users & roles");
+                  }}
+                >
+                  <span className="menu-icon">⚙️</span>
+                  <span>Users & Roles</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="profile-menu-item"
+                onClick={() => {
+                  setOpenMenu(false);
+                  onOpenPreferencesModal();
+                }}
+              >
+                <span className="menu-icon">🧭</span>
+                <span>Preferences</span>
+              </button>
+
+              <button
+                type="button"
+                className="profile-menu-item"
+                onClick={() => {
+                  setOpenMenu(false);
+                  onOpenPasswordModal();
+                }}
+              >
+                <span className="menu-icon">🔒</span>
+                <span>Change Password (OTP)</span>
+              </button>
+
+              <button
+                type="button"
+                className="profile-menu-item"
+                onClick={() => setAppearanceOpen(!appearanceOpen)}
+              >
+                <span className="menu-icon">🎨</span>
+                <span>Appearance</span>
+                <span className="menu-right-arrow">{appearanceOpen ? "▴" : "▾"}</span>
+              </button>
+
+              {appearanceOpen && (
+                <div className="appearance-submenu">
+                  <button
+                    type="button"
+                    className={theme === "light" ? "active" : ""}
+                    onClick={() => onToggleTheme("light")}
+                  >
+                    <span>☀️ Light theme</span>
+                    {theme === "light" && <span>✓</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className={theme === "dark" ? "active" : ""}
+                    onClick={() => onToggleTheme("dark")}
+                  >
+                    <span>🌙 Dark theme</span>
+                    {theme === "dark" && <span>✓</span>}
+                  </button>
+                </div>
+              )}
+
+              {user?.role === "superadmin" && (
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setOpenMenu(false);
+                    onNavigate("Security audit");
+                  }}
+                >
+                  <span className="menu-icon">🛡️</span>
+                  <span>Security Audit</span>
+                </button>
+              )}
+
+              <div className="profile-menu-divider" />
+              <button
+                type="button"
+                className="profile-menu-item logout-item"
+                onClick={() => {
+                  setOpenMenu(false);
+                  onLogout();
+                }}
+              >
+                <span className="menu-icon">↪</span>
+                <span>Log Out</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function PasswordModal({ open, onClose, session, notify }) {
+  const [own, setOwn] = useState({ current_password: "", new_password: "", confirm: "" });
+  const [challengeId, setChallengeId] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setChallengeId("");
+      setOtpCode("");
+      setOwn({ current_password: "", new_password: "", confirm: "" });
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const requestOtpStep = async (e) => {
+    e.preventDefault();
+    if (own.new_password !== own.confirm) {
+      notify("New passwords do not match.", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await callApi(
+        "request_password_otp",
+        { current_password: own.current_password, new_password: own.new_password },
+        session
+      );
+      setChallengeId(res.challenge_id);
+      notify("6-digit verification OTP sent to your Telegram.");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmOtpStep = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await callApi(
+        "change_own_password",
+        {
+          current_password: own.current_password,
+          new_password: own.new_password,
+          challenge_id: challengeId,
+          code: otpCode,
+          require_otp: true,
+        },
+        session
+      );
+      notify("Password updated after OTP verification. Security confirmation sent to Telegram.");
+      onClose();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>{challengeId ? "Enter Telegram OTP to confirm" : "Change password (requires Telegram OTP)"}</h3>
+          <button type="button" className="toast-close" onClick={onClose}>×</button>
+        </div>
+
+        {!challengeId ? (
+          <>
+            <p className="muted">
+              Step 1 of 2: Verify your current password and choose a new password. We will send a 6-digit OTP to Telegram before applying the change.
+            </p>
+            <form onSubmit={requestOtpStep}>
+              <label>
+                Current password
+                <input
+                  type="password"
+                  required
+                  minLength="12"
+                  autoComplete="current-password"
+                  value={own.current_password}
+                  onChange={(e) => setOwn({ ...own, current_password: e.target.value })}
+                />
+              </label>
+              <label>
+                New password (min 12 characters)
+                <input
+                  type="password"
+                  required
+                  minLength="12"
+                  autoComplete="new-password"
+                  value={own.new_password}
+                  onChange={(e) => setOwn({ ...own, new_password: e.target.value })}
+                />
+              </label>
+              <label>
+                Confirm new password
+                <input
+                  type="password"
+                  required
+                  minLength="12"
+                  autoComplete="new-password"
+                  value={own.confirm}
+                  onChange={(e) => setOwn({ ...own, confirm: e.target.value })}
+                />
+              </label>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={saving}>
+                  {saving ? "Sending OTP…" : "Send Telegram OTP →"}
+                </button>
+                <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+              </div>
+            </form>
+          </>
+        ) : (
+          <>
+            <p className="muted">
+              Step 2 of 2: Enter the 6-digit OTP sent to your Telegram chat to finalize your password update.
+            </p>
+            <form onSubmit={confirmOtpStep}>
+              <label>
+                6-digit Telegram OTP
+                <input
+                  autoFocus
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength="6"
+                  required
+                  placeholder="000000"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                />
+              </label>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={saving || otpCode.length !== 6}>
+                  {saving ? "Verifying & updating…" : "Verify OTP & Save Password"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setChallengeId("")}>Back</button>
+              </div>
+            </form>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StatusPill({ status, label }) {
+  const key = String(status || "unknown").toLowerCase();
+  const text = label || key.replaceAll("_", " ");
+  const isGreen = ["active", "uploaded", "approved", "completed"].includes(key);
+  const isRed = ["deleted", "failed", "upload_failed", "rejected", "expired", "error", "blocked", "stale"].includes(key);
+
+  const badgeStyle = isGreen
+    ? { backgroundColor: "rgba(16, 185, 129, 0.18)", color: "#047857", border: "1px solid rgba(16, 185, 129, 0.42)" }
+    : isRed
+    ? { backgroundColor: "rgba(239, 68, 68, 0.18)", color: "#b91c1c", border: "1px solid rgba(239, 68, 68, 0.45)" }
+    : { backgroundColor: "rgba(245, 158, 11, 0.22)", color: "#b45309", border: "1px solid rgba(245, 158, 11, 0.48)" };
+
+  return (
+    <span className={`status ${key}`} style={badgeStyle}>
+      {text}
+    </span>
+  );
+}
+
+function Metric({ label, value, hint }) {
+  return (
+    <article className="metric">
+      <span>{label}</span>
+      <strong>{value ?? 0}</strong>
+      {hint && <small>{hint}</small>}
+    </article>
+  );
+}
+
+function PageStructureSkeleton({ page = "Overview" }) {
+  if (page === "Generate" || page === "Schedule") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="generate-layout" style={{ gap: "16px" }}>
+          <div className="skeleton-card" style={{ minHeight: "380px" }} />
+          <div className="skeleton-card" style={{ minHeight: "380px" }} />
+        </div>
+      </div>
+    );
+  }
+  if (page === "Users & roles" || page === "Security audit") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "84px" }} />
+        <div className="skeleton-card" style={{ minHeight: "320px" }} />
+      </div>
+    );
+  }
+  if (page === "Secrets") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "96px" }} />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+        </div>
+        <div className="skeleton-card" style={{ minHeight: "220px" }} />
+      </div>
+    );
+  }
+  if (page === "Analytics") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "76px" }} />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+          <div className="skeleton-box" />
+        </div>
+        <div className="analytics-grid" style={{ gap: "16px" }}>
+          <div className="skeleton-card" style={{ minHeight: "220px" }} />
+          <div className="skeleton-card" style={{ minHeight: "220px" }} />
+        </div>
+      </div>
+    );
+  }
+  if (page === "History" || page === "Voice profiles") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "76px" }} />
+        <div className="skeleton-metrics">
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+          <div className="skeleton-box" style={{ minHeight: "180px" }} />
+        </div>
+      </div>
+    );
+  }
+  if (page === "Customization" || page === "Manual upload") {
+    return (
+      <div className="loading-skeleton" aria-busy="true">
+        <div className="skeleton-card" style={{ minHeight: "180px" }} />
+        <div className="skeleton-card" style={{ minHeight: "220px" }} />
+      </div>
+    );
+  }
+  return (
+    <div className="loading-skeleton" aria-busy="true">
+      <div className="skeleton-card" />
+      <div className="skeleton-metrics">
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
+        <div className="skeleton-box" />
+      </div>
+    </div>
+  );
+}
+
+function SectionSkeleton({ page = "Overview" }) {
+  return <PageStructureSkeleton page={page} />;
+}
+
+function Overview({ data, jobs = [], settings, navigate, user, session, notify, reload }) {
+  const [selectedRunIdx, setSelectedRunIdx] = useState(0);
+  const [triggering, setTriggering] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const current = data.selection || {};
+  const steps = ["Queued", "Research", "Video", "Your approval", "YouTube"];
+  const progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
+
+  const sched = settings?.schedule || data.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6] };
+  const nextRuns = getUpcomingRunsIST(sched, 2);
+
+  const updatedAgeMs = data.updated_at || data.started_at
+    ? Date.now() - new Date(data.updated_at || data.started_at).getTime()
+    : 0;
+  const looksStuck =
+    ["queued", "running", "uploading"].includes(data.status) &&
+    (Boolean(data.error) || updatedAgeMs > 12 * 60 * 1000);
+
+  const isFailedState = data.status === "failed" || looksStuck;
+  const isRunningNow =
+    ["queued", "running", "approved", "uploading"].includes(data.status) && !isFailedState;
+
+  const canCancelQueue =
+    ["queued", "running", "uploading", "stale"].includes(data.status) &&
+    user?.role !== "viewer";
+  const canClearFailed =
+    (isFailedState || Boolean(data.error)) && user?.role !== "viewer";
+
+  const latestUploaded =
+    data.status === "uploaded" ||
+    (data.status === "idle" &&
+      (data.latest_job?.status === "uploaded" ||
+        data.current_job?.status === "uploaded" ||
+        /uploaded to youtube/i.test(String(data.stage || ""))));
+
+  const active = isRunningNow
+    ? ["approved", "uploading"].includes(data.status)
+      ? 4
+      : progress >= 94
+      ? 3
+      : progress >= 55
+      ? 2
+      : progress >= 5
+      ? 1
+      : 0
+    : data.pending > 0 || data.status === "awaiting_approval"
+    ? 3
+    : latestUploaded
+    ? 5
+    : -1;
+
+  const displayHeadline = isRunningNow
+    ? data.stage || "Video generation in progress"
+    : sched?.enabled && nextRuns[0]
+    ? `Next scheduled video: ${formatDate(nextRuns[0])}`
+    : latestUploaded
+    ? "Latest video published on YouTube"
+    : data.stage || "Ready for a new video";
+
+  const triggerScheduledNow = async () => {
+    setTriggering(true);
+    try {
+      const res = await callApi("run_schedule_now", {}, session);
+      recordTrackedRun({
+        id: `sched-${Date.now()}`,
+        kind: "generate",
+        label: "Generating",
+        title: "Scheduled video run",
+        status: "running",
+        stage: "Scheduled video generation started",
+        progress: 10,
+        started_at: new Date().toISOString(),
+      });
+      notify(res.message || "Scheduled video generation started now!");
+      reload?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setTriggering(false);
+    }
+  };
+
+  const cancelQueue = async () => {
+    if (!confirm("Stop active GitHub runner(s) and clear the current queue?")) return;
+    setCancelling(true);
+    try {
+      const res = await callApi("cancel_queue", {}, session);
+      clearTrackedRuns();
+      notify(res.message || "Queue cleared.");
+      reload?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const clearFailedStatus = async () => {
+    setCancelling(true);
+    try {
+      await callApi("cancel_queue", {}, session);
+      notify("Status cleared.");
+      reload?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const activeProvider = settings?.llm_provider || "groq";
+  const activeModel = getModelForProvider(activeProvider, settings);
+
+  // Collect all concurrent active runs (live overview state + jobs table + recently queued generation) so neither hides the other
+  const activeRunItems = [];
+  if (isRunningNow) {
+    const isUploadState = ["approved", "uploading"].includes(data.status) || /upload/i.test(String(data.stage || ""));
+    activeRunItems.push({
+      id: data.current_job?.id || "live-runner",
+      kind: isUploadState ? "upload" : "generate",
+      label: isUploadState ? "Uploading" : "Generating",
+      title: data.current_job?.title || data.stage || "Active video run",
+      status: data.status,
+      stage: data.stage || "In progress",
+      progress,
+      started_at: data.started_at,
+      updated_at: data.updated_at,
+    });
+  }
+  for (const j of Array.isArray(jobs) ? jobs : []) {
+    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
+      if (!activeRunItems.some((item) => item.id === j.id)) {
+        const isUp = ["uploading", "approved"].includes(j.status);
+        activeRunItems.push({
+          id: j.id,
+          kind: isUp ? "upload" : "generate",
+          label: isUp ? "Uploading" : j.status === "awaiting_approval" ? "Awaiting approval" : "Generating",
+          title: j.title || j.topic || "Video job",
+          status: j.status,
+          stage: isUp ? `Uploading: ${j.title || "video"}` : j.title || j.status,
+          progress: isUp ? 92 : j.status === "awaiting_approval" ? 100 : 45,
+          started_at: j.created_at,
+          updated_at: j.updated_at || j.created_at,
+        });
+      }
+    }
+  }
+  // Include recently dispatched generation/upload runs that haven't created a DB job row yet
+  for (const tr of readTrackedRuns()) {
+    const alreadyInJobs = (Array.isArray(jobs) ? jobs : []).some(
+      (j) => new Date(j.created_at || 0).getTime() > Number(tr.ts || 0) - 5000
+    );
+    const alreadyShown = activeRunItems.some((item) => item.kind === tr.kind && item.title === tr.title);
+    if (!alreadyInJobs && !alreadyShown) {
+      activeRunItems.push(tr);
+    }
+  }
+  const safeRunIdx = selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0;
+  const activeView = activeRunItems[safeRunIdx] || null;
+  const showingAltRun = activeRunItems.length > 1 && safeRunIdx > 0 && Boolean(activeView);
+
+  return (
+    <>
+      <section className="overview-grid">
+        <article className="panel status-panel">
+          {activeRunItems.length > 1 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px" }}>
+              {activeRunItems.map((item, idx) => (
+                <button
+                  key={item.id || idx}
+                  type="button"
+                  onClick={() => setSelectedRunIdx(idx)}
+                  className={idx === (selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0) ? "primary compact-btn" : "secondary compact-btn"}
+                  style={{ padding: "4px 10px", fontSize: "0.76rem", borderRadius: "999px" }}
+                >
+                  {item.label}: {String(item.title || "").slice(0, 26)}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="status-line">
+            <StatusPill
+              status={
+                isRunningNow
+                  ? data.status
+                  : isFailedState
+                  ? "failed"
+                  : latestUploaded
+                  ? "uploaded"
+                  : "idle"
+              }
+              label={
+                isRunningNow
+                  ? undefined
+                  : isFailedState
+                  ? looksStuck && data.status !== "failed"
+                    ? "failed / stalled"
+                    : "failed"
+                  : sched?.enabled && !latestUploaded
+                  ? "scheduled"
+                  : undefined
+              }
+            />
+            {isRunningNow && data.started_at ? (
+              <span>Started {formatDate(data.started_at)}</span>
+            ) : (
+              data.started_at && <span>Last run {formatDate(data.updated_at || data.started_at)}</span>
+            )}
+          </div>
+          <h2>
+            {isFailedState
+              ? data.stage && !/progress|running|queued/i.test(data.stage)
+                ? data.stage
+                : "Video generation failed"
+              : (showingAltRun ? `${activeView.label}: ${activeView.title}` : displayHeadline)}
+          </h2>
+          <p>
+            {isRunningNow
+              ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
+              : isFailedState
+              ? "The latest run did not finish normally. Review the error below or clear it to run again."
+              : sched?.enabled
+              ? `Automatic schedule is set for ${sched.time} IST (${(sched.days || []).map((d) => dayNames[d]).join(", ")}) using your ${formatDurationTag(settings?.duration ?? current.duration ?? 45)} default.`
+              : "Automatic schedule is paused. Create a video anytime or enable daily scheduling."}
+          </p>
+          {isRunningNow && (
+            <div className="live-progress">
+              <div>
+                <span>{showingAltRun ? `${activeView.label} progress` : "Overall progress"}</span>
+                <strong>{showingAltRun ? activeView.progress : progress}%</strong>
+              </div>
+              <progress max="100" value={showingAltRun ? activeView.progress : progress} />
+              <small>Last update: {formatDate(data.updated_at || data.started_at)}</small>
+            </div>
+          )}
+          {isFailedState && (
+            <p className="notice error">
+              {data.error ||
+                (looksStuck
+                  ? "Run stopped or timed out without reporting completion. Check GitHub Actions logs or click Clear error."
+                  : "Generation failed. Check GitHub Actions logs for details.")}
+            </p>
+          )}
+          {data.error && !isFailedState && <p className="notice error">{data.error}</p>}
+ <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px", marginBottom: "6px", fontSize: "0.82rem" }}>
+  <span style={{ fontWeight: 600 }}>
+    {isRunningNow
+      ? `Active generation: ${data.stage || "Preparing new video..."}`
+      : data.pending > 0 || data.status === "awaiting_approval"
+      ? `Previous video awaiting approval: ${data.current_job?.title || data.latest_job?.title || "Latest video"}`
+      : latestUploaded
+      ? `Last completed video: ${data.latest_job?.title || data.current_job?.title || "Latest video"}`
+      : "No active generation"}
+  </span>
+  <span className="muted">
+    {sched?.enabled && nextRuns[0] ? `Next schedule: ${formatDate(nextRuns[0])}` : ""}
+  </span>
+</div>
+
+
+          <ol className="stage-track">
+            {steps.map((label, index) => (
+              <li key={label} className={index < active ? "done" : index === active ? "active" : ""}>
+                <span>{index < active ? "✓" : index + 1}</span>
+                <small>{label}</small>
+              </li>
+            ))}
+          </ol>
+          <div className="button-row">
+            <button className="primary" onClick={() => navigate("Generate")}>Create video</button>
+            {user?.role === "superadmin" && (
+              <button className="secondary" onClick={() => navigate("Schedule")}>
+                {sched?.enabled ? `Scheduled · ${sched.time} IST` : "Set up schedule"}
+              </button>
+            )}
+            {!isRunningNow && data.current_job && (
+              <button className="secondary" onClick={() => navigate("History", "adhoc")}>View in History</button>
+            )}
+            {canCancelQueue && (
+              <button className="danger" disabled={cancelling} onClick={cancelQueue}>
+                {cancelling ? "Stopping…" : "Cancel queue"}
+              </button>
+            )}
+            {canClearFailed && (
+              <button className="secondary" disabled={cancelling} onClick={clearFailedStatus}>
+                {cancelling ? "Clearing…" : "Clear error"}
+              </button>
+            )}
+          </div>
+        </article>
+
+        <article className="panel selection-card">
+          <span className="section-label">CURRENT DEFAULTS</span>
+          <dl>
+            <div><dt>Audio</dt><dd>{current.audio || "English"}</dd></div>
+            <div><dt>Subtitles</dt><dd>{current.subtitles || "Hindi"}</dd></div>
+            <div><dt>Privacy</dt><dd>{current.privacy || "private"}</dd></div>
+            <div><dt>AI Writer & Model</dt><dd>{activeModel}</dd></div>
+            <div><dt>Voice</dt><dd>{current.voice || "Automatic"}</dd></div>
+            <div><dt>Length / coverage</dt><dd>{formatDurationTag(current.duration ?? 45)} · {current.city || "Nationwide"}</dd></div>
+          </dl>
+          <button className="text-action" onClick={() => navigate("Customization")}>Change defaults & models</button>
+        </article>
+      </section>
+
+      <article className="panel current-job schedule-overview-card">
+        <div>
+          <span className="section-label">SCHEDULED VIDEO AUTOMATION</span>
+          <h3>
+            {sched?.enabled
+              ? nextRuns[0]
+                ? `Upcoming run: ${formatDate(nextRuns[0])}`
+                : `Scheduled at ${sched.time} IST`
+              : "No automatic schedule enabled"}
+          </h3>
+          <p>
+            {sched?.enabled ? (
+              <>
+                Days: <strong>{(sched.days || []).map((d) => dayNames[d]).join(", ")}</strong> ·{" "}
+                <span style={{ color: "var(--green)" }}>Exact-minute scheduler active</span>
+                {data.last_scheduled_run_at && (
+                  <> · Last scheduled run: {formatDate(data.last_scheduled_run_at)} ({data.last_scheduled_status || "done"})</>
+                )}
+              </>
+            ) : (
+              "Turn on automatic scheduling to generate daily drafts at your preferred IST time."
+            )}
+          </p>
+        </div>
+        <div className="button-row">
+          {user?.role === "superadmin" && (
+            <>
+              <button className="secondary compact-btn" disabled={triggering} onClick={triggerScheduledNow}>
+                {triggering ? "Starting…" : "Run scheduled job now"}
+              </button>
+              <button className="primary compact-btn" onClick={() => navigate("Schedule")}>Configure schedule</button>
+            </>
+          )}
+        </div>
+      </article>
+
+      <section className="metrics-grid">
+        <Metric label="Completed videos" value={data.total} />
+        <Metric label="Awaiting your approval" value={data.pending} />
+        <Metric label="Uploaded" value={data.uploaded} />
+        <Metric label="Failed / Needs attention" value={data.failed} />
+      </section>
+
+      {data.current_job && (
+        <article className="panel current-job">
+          <div>
+            <span className="section-label">LATEST COMPLETED / ACTIVE VIDEO</span>
+            <h3>{data.current_job.title}</h3>
+            <p>{data.current_job.topic || "Video generation"} · {formatDate(data.current_job.created_at)}</p>
+          </div>
+          <div>
+            <StatusPill status={data.current_job.status} />
+            <button className="text-action" onClick={() => navigate("History", "adhoc")}>View details</button>
+          </div>
+        </article>
+      )}
+    </>
+  );
+}
+
+function Generate({ data, voices, session, onDone, notify, navigate }) {
+  const defaults = data || emptyStore.settings;
+  const providerConfig = buildProviderConfig(defaults);
+  const cinematicModels = buildCinematicModels(defaults);
+  const initialProvider = defaults.llm_provider || "groq";
+
+  const [form, setForm] = useState({
+    ai_film_mode: false,
+    topic_mode: "auto",
+    manual_topic: "",
+    story_background: "",
+    guidance: "",
+    audio_language: defaults.audio_language || "English",
+    subtitle_language: defaults.subtitle_language || "Hindi",
+    privacy: defaults.privacy || "private",
+    duration: parseDurationChoice(defaults.duration),
+    voice_id: "",
+    voice_speed: Number(defaults.voice_speed || 1.05),
+    voice_pitch: Number(defaults.voice_pitch ?? 1),
+    visual_mode: defaults.visual_mode || "multi_source",
+    llm_provider: initialProvider,
+    llm_model: getModelForProvider(initialProvider, defaults),
+    cities: parseCities(defaults),
+    country: defaults.country || "IN",
+    allow_another_today: true,
+    ai_savings_percent: Number(defaults.ai_savings_percent || 0),
+    cinematic_model: defaults.cinematic_model || "free-flux-cinema",
+    publish_to_youtube: defaults.publish_to_youtube !== false,
+    publish_to_instagram: Boolean(defaults.publish_to_instagram),
+    instagram_share_to_feed: defaults.instagram_share_to_feed !== false,
+    instagram_caption: "",
+  });
+
+  const [ideaBusy, setIdeaBusy] = useState(false);
+  const [ideaPreview, setIdeaPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    const prov = data.llm_provider || "groq";
+    setForm((prev) => ({
+      ...prev,
+      audio_language: data.audio_language || prev.audio_language,
+      subtitle_language: data.subtitle_language || prev.subtitle_language,
+      privacy: data.privacy || prev.privacy,
+      duration: parseDurationChoice(data.duration ?? prev.duration),
+      visual_mode: data.visual_mode || prev.visual_mode,
+      llm_provider: prov,
+      llm_model: getModelForProvider(prov, data),
+      country: data.country || prev.country || "IN",
+      cities: parseCities(data),
+      ai_savings_percent: Number(data.ai_savings_percent ?? prev.ai_savings_percent ?? 0),
+      cinematic_model: data.cinematic_model || prev.cinematic_model || "free-flux-cinema",
+      publish_to_youtube: data.publish_to_youtube !== undefined ? data.publish_to_youtube !== false : prev.publish_to_youtube,
+      publish_to_instagram: data.publish_to_instagram !== undefined ? Boolean(data.publish_to_instagram) : prev.publish_to_instagram,
+      instagram_share_to_feed: data.instagram_share_to_feed !== undefined ? data.instagram_share_to_feed !== false : prev.instagram_share_to_feed,
+    }));
+  }, [data]);
+
+  const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
+  const isFilm = Boolean(form.ai_film_mode);
+  const hasCustomBgText = Boolean((form.story_background || "").trim());
+  // Ignore stale AI-generated previous topic in `manual_topic` if user typed a brand-new brief in `story_background`!
+  const activeTopicOnly = hasCustomBgText && form.manual_topic === (ideaPreview?.topic || "")
+    ? ""
+    : (form.manual_topic || "").trim();
+  const combinedBrief = `${activeTopicOnly} ${(form.story_background || "").trim()}`.trim();
+  const bgIsGenericDailyNews = !isFilm && isGenericDailyNewsDigest(combinedBrief);
+  const bgIsCreativeFiction = !isFilm && isPureCreativeFictionIntent(combinedBrief);
+  const bgIsLiveSearchTopic = !isFilm && !bgIsCreativeFiction && isLiveSearchTopicIntent(combinedBrief);
+  // ALWAYS disable Target cities whenever AI Film is active OR anything is typed in Custom background (never flip back on!)
+  const hasBackgroundOverride = isFilm || hasCustomBgText;
+
+  const switchTopicMode = (mode) => {
+    if (mode === "auto") {
+      setIdeaPreview(null);
+      setForm((prev) => ({ ...prev, topic_mode: "auto", manual_topic: "" }));
+    } else {
+      setForm((prev) => ({ ...prev, topic_mode: "manual" }));
+    }
+  };
+
+  const handleGenerateIdea = async (selectedHeadline = "") => {
+    const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
+    setIdeaBusy(true);
+
+    const effectiveDuration = parseBriefDurationOverride(combinedBrief, form.duration);
+    if (effectiveDuration !== form.duration) {
+      setForm((prev) => ({ ...prev, duration: effectiveDuration }));
+    }
+
+    if (forced) {
+      setForm((prev) => ({
+        ...prev,
+        topic_mode: "manual",
+        manual_topic: forced.slice(0, 160),
+        guidance: "Writing tailored direction…",
+      }));
+    }
+
+    try {
+      const rawBg = (form.story_background || "").trim();
+      const rawTopic = rawBg && form.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (form.manual_topic || "").trim();
+      const rawGuid = rawBg && form.guidance === (ideaPreview?.guidance || "")
+        ? ""
+        : (form.guidance || "").trim();
+      const userSubject = forced || (rawTopic && rawBg ? `${rawTopic} — ${rawBg}` : rawBg || rawTopic);
+      const pacingMandate = buildDurationPacingDirective(effectiveDuration, form.audio_language, isFilm, userSubject || rawGuid);
+      const isRepeatClick = !forced && !rawBg && Boolean(ideaPreview) && (form.manual_topic || "").trim() === (ideaPreview.topic || "");
+
+      // CRITICAL:
+      // 1. Target cities stays 100% DISABLED & empty (`cities: []`) whenever Custom background has text (`hasBackgroundOverride`).
+      // 2. If `admin-api` only honors user's custom topic when `story_background` OR `selected_headline` is passed (otherwise picking random RSS like "Telangana Nipah Virus"),
+      //    we pass `userSubject` in BOTH `manual_topic` AND `story_background` (when non-generic-daily-news) so `admin-api` NEVER ignores your query or replaces it with random Telangana news!
+      const isSpecificUserQuery = Boolean(userSubject) && !bgIsGenericDailyNews && !isRepeatClick;
+
+      const effectiveStoryBg = (isFilm || bgIsCreativeFiction)
+        ? `${userSubject || rawGuid}
+
+${pacingMandate}`
+        : isSpecificUserQuery
+        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${userSubject}
+
+${pacingMandate}`
+        : "";
+
+      const effectiveManualTopic = forced
+        ? forced
+        : bgIsGenericDailyNews || isRepeatClick
+        ? ""
+        : userSubject;
+
+      const effectiveGuidanceSeed = (isFilm || bgIsCreativeFiction)
+        ? (rawGuid && !isRepeatClick ? rawGuid : pacingMandate)
+        : bgIsGenericDailyNews
+        ? `Fetch and cover today's most important verified live news (${userSubject || "top national & global stories"}). ${pacingMandate}`
+        : isSpecificUserQuery
+        ? `Write ONLY about "${userSubject}" using verified current December 2026 facts and real names—NEVER substitute unrelated news headlines. ${pacingMandate}`
+        : `${rawGuid && !isRepeatClick ? `${rawGuid}
+
+` : ""}${pacingMandate}`;
+
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "generate",
+          ai_film_mode: isFilm,
+          selected_headline: forced,
+          story_background: effectiveStoryBg,
+          manual_topic: effectiveManualTopic,
+          current_guidance: forced ? pacingMandate : effectiveGuidanceSeed,
+          cities: (hasBackgroundOverride || Boolean(effectiveManualTopic)) ? [] : form.cities,
+          country: form.country,
+          duration: effectiveDuration === "auto" ? "auto" : Number(effectiveDuration || 45),
+          duration_mode: effectiveDuration === "auto" ? "auto" : "fixed",
+          require_live_search: !isFilm && !bgIsCreativeFiction,
+          audio_language: form.audio_language,
+          llm_provider: form.llm_provider,
+          llm_model: form.llm_model,
+        },
+        session
+      );
+
+      const finalTopic = forced || res.topic || effectiveManualTopic || "";
+      let cleanedGuidance = String(res.guidance || "");
+      if (effectiveDuration !== "auto") {
+        cleanedGuidance = cleanedGuidance.replace(
+          /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
+          `${effectiveDuration}-second`
+        );
+      }
+      const autoInferredSec = effectiveDuration === "auto" ? inferAutoDurationFromScript(cleanedGuidance) : 0;
+
+      setIdeaPreview({
+        ...res,
+        topic: finalTopic,
+        guidance: cleanedGuidance,
+        inferred_seconds: autoInferredSec,
+        provider: res.provider || form.llm_provider,
+        model: res.model || form.llm_model,
+        headlines: isFilm ? [] : res.headlines || [],
+      });
+      setForm((prev) => ({
+        ...prev,
+        duration: effectiveDuration,
+        topic_mode: finalTopic ? "manual" : prev.topic_mode,
+        manual_topic: finalTopic || prev.manual_topic,
+        guidance: cleanedGuidance,
+      }));
+      const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider || form.llm_provider;
+      const durToast = effectiveDuration === "auto"
+        ? (autoInferredSec ? `Auto (~${autoInferredSec}s)` : "Auto (20s+)")
+        : `${effectiveDuration}s`;
+      notify(isFilm ? `🎬 ${durToast} AI Film prompt ready (${modelTag})!` : `✨ ${durToast} AI script ready (${modelTag})!`);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.publish_to_youtube && !form.publish_to_instagram) {
+      notify("Select at least YouTube or Instagram as a publish destination.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const rawStoryBg = (form.story_background || "").trim();
+      const cleanManualTopic = rawStoryBg && form.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (form.manual_topic || "").trim();
+      const subjectCombined = cleanManualTopic && rawStoryBg
+        ? `${cleanManualTopic} — ${rawStoryBg}`
+        : cleanManualTopic || rawStoryBg;
+      const pacingNote = buildDurationPacingDirective(form.duration, form.audio_language, isFilm, subjectCombined);
+
+      const cleanStoryBg = (isFilm || bgIsCreativeFiction) ? rawStoryBg : "";
+      const routedManualTopic = bgIsGenericDailyNews
+        ? ""
+        : (isFilm || bgIsCreativeFiction)
+        ? cleanManualTopic
+        : subjectCombined;
+
+      const hasPromptInput =
+        !bgIsGenericDailyNews &&
+        (hasBackgroundOverride || Boolean(routedManualTopic) || (form.guidance || "").trim().length >= 24);
+
+      const existingGuidance = (form.guidance || "").trim();
+      const mergedGuidance = existingGuidance
+        ? (existingGuidance.includes("DURATION &") ? existingGuidance : `${existingGuidance}
+
+${pacingNote}`)
+        : bgIsGenericDailyNews && rawStoryBg
+        ? `Cover today's most important verified breaking news (${rawStoryBg}).
+
+${pacingNote}`
+        : routedManualTopic && bgIsLiveSearchTopic
+        ? `Research live current facts and verified details for "${routedManualTopic}".
+
+${pacingNote}`
+        : pacingNote;
+
+      const isAutoDur = form.duration === "auto" || String(form.duration) === "0";
+      const payload = {
+        ...form,
+        duration: isAutoDur ? "auto" : Math.max(20, Number(form.duration || 45)),
+        duration_mode: isAutoDur ? "auto" : "fixed",
+        require_live_search: !isFilm && !bgIsCreativeFiction,
+        topic_mode: bgIsGenericDailyNews ? "auto" : hasPromptInput ? "manual" : form.topic_mode,
+        manual_topic: bgIsGenericDailyNews ? "" : hasPromptInput ? routedManualTopic : "",
+        story_background: cleanStoryBg,
+        guidance: mergedGuidance,
+        cities: (hasBackgroundOverride || hasPromptInput || Boolean(routedManualTopic)) ? [] : form.cities,
+        city: (hasBackgroundOverride || hasPromptInput || Boolean(routedManualTopic)) ? "" : form.cities.join(", "),
+        ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
+      };
+      const result = await callApi("generate", { inputs: payload }, session);
+      recordTrackedRun({
+        id: `gen-${Date.now()}`,
+        kind: "generate",
+        label: "Generating",
+        title: payload.manual_topic || payload.story_background || "New video generation",
+        status: "running",
+        stage: `Generating: ${payload.manual_topic || payload.story_background || "New video"}`,
+        progress: 12,
+        started_at: new Date().toISOString(),
+      });
+      notify(result.message || "Generation queued in GitHub Actions.");
+      onDone?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const compatible = voices.filter((v) => v.language === form.audio_language || v.language === "Multilingual");
+  const activeProviderCfg = providerConfig[form.llm_provider] || BASE_PROVIDER_CONFIG.groq;
+
+  return (
+    <form className="generate-layout" onSubmit={submit}>
+      <article className="panel form-panel">
+        <span className="section-label">CONTENT & AI STUDIO</span>
+        <h2>{isFilm ? "Create a 100% AI Cinematic Film" : "Create an engaging Short"}</h2>
+
+        <label
+          className="check"
+          style={{
+            padding: "12px 14px",
+            borderRadius: "12px",
+            border: isFilm ? "2px solid #7c3aed" : "1px solid rgba(148,163,184,0.35)",
+            background: isFilm ? "rgba(124, 58, 237, 0.09)" : "rgba(148,163,184,0.06)",
+            marginBottom: "14px",
+            cursor: "pointer",
+          }}
+        >
+          <input type="checkbox" checked={isFilm} onChange={(e) => set("ai_film_mode", e.target.checked)} />
+          <div>
+            <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
+              🎬 100% AI Cinematic Film Mode (Real-motion Reels / Movie Short — No slides or cards)
+            </strong>
+            <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+              Generates lifelike 9:16 cinema footage with camera movement, natural voice & ambient sound from your concept below. Standard news/slide settings are greyed out.
+            </small>
+          </div>
+        </label>
+
+        <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: 0, opacity: isFilm ? 0.42 : 1 }}>
+          <div className="segmented">
+            <button type="button" className={form.topic_mode === "auto" ? "active" : ""} onClick={() => switchTopicMode("auto")}>
+              ⚡ Automatic trending topic
+            </button>
+            <button type="button" className={form.topic_mode === "manual" ? "active" : ""} onClick={() => switchTopicMode("manual")}>
+              ✍️ Custom / picked topic
+            </button>
+          </div>
+        </fieldset>
+
+        {(form.topic_mode === "manual" || isFilm) && (
+          <label style={{ marginTop: "10px" }}>
+            {isFilm ? "Film title / core subject" : "Topic or title"}
+            <input
+              required={!hasBackgroundOverride}
+              value={form.manual_topic}
+              onChange={(e) => set("manual_topic", e.target.value)}
+              placeholder={isFilm ? "Example: Minimalist Matte-White Speaker at Dawn" : "Example: Twinkle Star Kids Rhyme or Pune Metro Update"}
+              maxLength="160"
+            />
+          </label>
+        )}
+
+        <label style={{ marginTop: "10px" }}>
+          {isFilm ? "Film concept / scene & mood brief (AI expands this into a full shot prompt)" : "Custom background / creative brief (kids rhyme, story, global topic — overrides cities)"}
+          <textarea
+            required={isFilm && !form.manual_topic.trim() && !form.guidance.trim()}
+            value={form.story_background}
+            onChange={(e) => set("story_background", e.target.value)}
+            placeholder={
+              isFilm
+                ? "Describe subject, mood, lighting, action, or spoken line (e.g. Compact matte-white speaker on stone desk at dawn, slow macro pullback, warm glow)…"
+                : "Enter a kids rhyme, story, product concept, or out-of-city facts. Non-news stays 100% creative (never turned into news) and ignores city filters…"
+            }
+            maxLength="1200"
+            rows={3}
+          />
+        </label>
+
+        <fieldset
+          disabled={hasBackgroundOverride}
+          style={{ border: "none", padding: 0, margin: "8px 0 0", opacity: hasBackgroundOverride ? 0.4 : 1 }}
+        >
+          <label>
+            Target cities <span className="optional">{hasBackgroundOverride ? "(disabled while custom background / AI Film is active)" : `(blank covers ${form.country || "IN"} nationwide)`}</span>
+            <CityMultiInput cities={form.cities} country={form.country} onChange={(next) => set("cities", next)} />
+          </label>
+        </fieldset>
+
+        <div className="idea-field-block">
+          {!isFilm && (
+            <details
+              style={{
+                marginBottom: "8px",
+                padding: "8px 12px",
+                borderRadius: "10px",
+                border: "1px solid var(--line, #dbe3f0)",
+                background: "var(--surface-subtle, #f8fafc)",
+                fontSize: "0.81rem",
+              }}
+            >
+              <summary style={{ cursor: "pointer", fontWeight: 600, listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                <span>▸ Video tone &amp; editorial rule {!form.guidance.trim() ? "(Using Customization default)" : "(Custom direction active)"}</span>
+                <span className="muted" style={{ fontWeight: 400, fontSize: "0.75rem" }}>Click to view</span>
+              </summary>
+              <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                <span className="muted" style={{ whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                  {(defaults.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
+                </span>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {!form.guidance.trim() && (defaults.editorial_rule || "").trim() && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "4px 10px", fontSize: "0.76rem" }}
+                      onClick={() => set("guidance", defaults.editorial_rule)}
+                    >
+                      Copy into script box
+                    </button>
+                  )}
+                  {navigate && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "4px 10px", fontSize: "0.76rem" }}
+                      onClick={() => navigate("Customization")}
+                    >
+                      Edit in Customization
+                    </button>
+                  )}
+                </div>
+              </div>
+            </details>
+          )}
+          <div
+            className="idea-header-row"
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}
+          >
+            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+              {isFilm ? "Cinematic Director Prompt (camera, lighting, dialogue & SFX)" : "Script & visual direction"}
+            </span>
+            <button
+              type="button"
+              className="ai-idea-btn"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "7px 14px",
+                fontSize: "0.82rem",
+                fontWeight: 600,
+                borderRadius: "999px",
+                border: "1px solid rgba(37, 99, 235, 0.35)",
+                background: "rgba(37, 99, 235, 0.1)",
+                color: "#2563eb",
+                cursor: ideaBusy ? "wait" : "pointer",
+              }}
+              disabled={ideaBusy}
+              onClick={() => handleGenerateIdea("")}
+            >
+              {ideaBusy ? "✨ Writing…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
+            </button>
+          </div>
+          <textarea
+            value={form.guidance}
+            onChange={(e) => set("guidance", e.target.value)}
+            placeholder={
+              isFilm
+                ? "Click '🎬 Generate AI Film Prompt' to craft a full 9:16 shot direction prompt…"
+                : `Leave blank to use your Default Editorial Rule above, or click '✨ Generate AI Idea' / type custom direction…`
+            }
+            maxLength="6000"
+            rows={6}
+          />
+
+          {ideaPreview && (
+            <div
+              className="ai-idea-box"
+              style={{
+                marginTop: "10px",
+                padding: "12px 14px",
+                borderRadius: "12px",
+                border: "1px solid rgba(37, 99, 235, 0.25)",
+                background: "rgba(37, 99, 235, 0.05)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                position: "relative",
+                zIndex: 1,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <small style={{ fontWeight: 600 }}>
+                  ✨ Generated by: <strong>{ideaPreview.provider}</strong>
+                  {ideaPreview.model ? <> · <code>{ideaPreview.model}</code></> : null}
+                </small>
+                <button
+                  type="button"
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    color: "#2563eb",
+                    fontWeight: 600,
+                    fontSize: "0.8rem",
+                    cursor: "pointer",
+                    padding: "2px 6px",
+                  }}
+                  onClick={() => setIdeaPreview(null)}
+                >
+                  Hide
+                </button>
+              </div>
+              {Array.isArray(ideaPreview.headlines) && ideaPreview.headlines.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <small className="muted">Or click a live headline to switch topic:</small>
+                  {ideaPreview.headlines.slice(0, 4).map((hl) => (
+                    <button
+                      type="button"
+                      key={hl}
+                      disabled={ideaBusy}
+                      onClick={() => handleGenerateIdea(hl)}
+                      style={{
+                        display: "block",
+                        width: "100%",
+                        textAlign: "left",
+                        fontSize: "0.82rem",
+                        lineHeight: 1.35,
+                        padding: "8px 11px",
+                        borderRadius: "8px",
+                        border: "1px solid rgba(148, 163, 184, 0.38)",
+                        background: "var(--surface, #ffffff)",
+                        color: "inherit",
+                        cursor: ideaBusy ? "wait" : "pointer",
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      📰 {hl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </article>
+
+      <aside className="panel form-panel">
+        <span className="section-label">OUTPUT</span>
+        <h2>{isFilm ? "AI Film output" : "Video settings"}</h2>
+
+        <div className="details-body two-col">
+          <label>
+            Audio / Dialogue language
+            <select
+              value={form.audio_language}
+              onChange={(e) => {
+                set("audio_language", e.target.value);
+                set("voice_id", "");
+              }}
+            >
+              <option>English</option>
+              <option>Hindi</option>
+            </select>
+          </label>
+
+          <label>
+            Subtitles / Captions
+            <select value={form.subtitle_language} onChange={(e) => set("subtitle_language", e.target.value)}>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+              <option value="None">None (No captions on video)</option>
+            </select>
+          </label>
+
+          <label>
+            AI Director / Writer
+            <select
+              value={form.llm_provider}
+              onChange={(e) => {
+                const nextProv = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  llm_provider: nextProv,
+                  llm_model: getModelForProvider(nextProv, defaults),
+                }));
+              }}
+            >
+              {Object.entries(providerConfig).map(([k, cfg]) => (
+                <option value={k} key={k}>{cfg.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            {activeProviderCfg.label} model
+            <input
+              list="generate-provider-models"
+              value={form.llm_model}
+              onChange={(e) => set("llm_model", e.target.value)}
+            />
+            <datalist id="generate-provider-models">
+              {(activeProviderCfg.models || []).map((m) => (
+                <option value={m.value} key={m.value}>{m.label}</option>
+              ))}
+            </datalist>
+          </label>
+
+          <DurationPicker
+            label="Duration"
+            value={form.duration}
+            onChange={(val) => set("duration", val)}
+          />
+
+          <label>
+            After approval
+            <select value={form.privacy} onChange={(e) => set("privacy", e.target.value)}>
+              <option value="private">Private</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+        </div>
+
+        <fieldset
+          disabled={isFilm}
+          style={{ border: "none", padding: 0, margin: "12px 0", opacity: isFilm ? 0.38 : 1 }}
+        >
+          <div className="two-col">
+            <label className="span-two">
+              Voice {isFilm ? "(Native AI Film Audio active)" : ""}
+              <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
+                <option value="">Expressive Shorts voice (Auto)</option>
+                {compatible.map((v) => (
+                  <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
+                ))}
+              </select>
+            </label>
+            <VoicePreviewControls
+              language={form.audio_language}
+              voiceId={form.voice_id}
+              voices={compatible}
+              voiceSpeed={form.voice_speed}
+              voicePitch={form.voice_pitch}
+              onChangeSpeed={(v) => set("voice_speed", v)}
+              onChangePitch={(v) => set("voice_pitch", v)}
+            />
+            <label className="span-two">
+              Credit savings: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
+              <input
+                type="range"
+                min="0"
+                max="90"
+                step="10"
+                value={isFilm ? 0 : form.ai_savings_percent || 0}
+                onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
+              />
+            </label>
+          </div>
+        </fieldset>
+
+        {isFilm && (
+          <label style={{ display: "block", marginBottom: "12px" }}>
+            🎬 Cinematic Video Engine
+            <select value={form.cinematic_model} onChange={(e) => set("cinematic_model", e.target.value)}>
+              {cinematicModels.map((cm) => (
+                <option value={cm.value} key={cm.value}>{cm.label}</option>
+              ))}
+            </select>
+            <small className="muted">
+              Prompt & dialogue are written by <strong>{activeProviderCfg.label} ({form.llm_model})</strong> with 4x auto-retry.
+            </small>
+          </label>
+        )}
+
+        <div
+          style={{
+            marginTop: "12px",
+            marginBottom: "14px",
+            padding: "12px",
+            borderRadius: "10px",
+            border: "1px solid rgba(148,163,184,0.35)",
+            background: "rgba(148,163,184,0.05)",
+          }}
+        >
+          <span className="section-label" style={{ display: "block", marginBottom: "8px" }}>
+            PUBLISH DESTINATIONS (AFTER APPROVAL)
+          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_youtube)}
+                onChange={(e) => set("publish_to_youtube", e.target.checked)}
+              />
+              <span>▶ YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => set("publish_to_instagram", e.target.checked)}
+              />
+              <span>📸 Instagram Professional Account (Reels)</span>
+            </label>
+          </div>
+          {form.publish_to_instagram && (
+            <div style={{ marginTop: "8px", display: "grid", gap: "8px" }}>
+              <label className="check" style={{ fontSize: "0.84rem" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.instagram_share_to_feed)}
+                  onChange={(e) => set("instagram_share_to_feed", e.target.checked)}
+                />
+                <span>Share Reel to main profile grid</span>
+              </label>
+              <label style={{ margin: 0, fontSize: "0.84rem" }}>
+                Instagram caption override <span className="optional">(optional — defaults to title + description)</span>
+                <textarea
+                  rows={2}
+                  maxLength={2200}
+                  value={form.instagram_caption}
+                  onChange={(e) => set("instagram_caption", e.target.value)}
+                  placeholder="Optional Reels caption & hashtags…"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <button className="primary wide" disabled={busy}>
+          {busy ? "Queuing…" : isFilm ? `🎬 Generate ${formatDurationTag(form.duration)} AI Cinematic Film` : `Generate ${formatDurationTag(form.duration)} Short`}
+        </button>
+      </aside>
+    </form>
+  );
+}
+
+function ManualUpload({ session, onDone, notify }) {
+  const [flow, setFlow] = useState("approval"); // "approval" (Cloudinary + Telegram approval) | "direct" (Publish immediately)
+  const [form, setForm] = useState({
+    title: "",
+    description: "",
+    privacy: "private",
+    file: null,
+    publish_to_youtube: true,
+    publish_to_instagram: false,
+    instagram_share_to_feed: true,
+    instagram_caption: "",
+  });
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const pickFile = (file) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".mp4") && file.type !== "video/mp4") {
+      notify("Please select an MP4 video file.", "error");
+      return;
+    }
+    setForm((prev) => ({
+      ...prev,
+      file,
+      title: prev.title || file.name.replace(/\.mp4$/i, "").replace(/[_-]+/g, " ").slice(0, 120),
+    }));
+  };
+
+  const uploadToCloudinary = async (file) => {
+    const signed = await callApi("manual_upload_signature", {}, session);
+    const body = new FormData();
+    body.append("file", file);
+    for (const key of ["api_key", "timestamp", "folder", "public_id", "signature"]) {
+      body.append(key, String(signed[key]));
+    }
+    return await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `https://api.cloudinary.com/v1_1/${signed.cloud_name}/video/upload`);
+      xhr.upload.onprogress = (event) =>
+        event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+      xhr.onload = () => {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || "{}");
+        } catch {}
+        if (xhr.status < 300) resolve(parsed);
+        else reject(new Error(parsed?.error?.message || `Cloudinary upload failed (${xhr.status}).`));
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading to Cloudinary."));
+      xhr.send(body);
+    });
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.file) {
+      notify("Choose an MP4 video file first.", "error");
+      return;
+    }
+    if (!form.publish_to_youtube && !form.publish_to_instagram) {
+      notify("Select at least YouTube Shorts or Instagram Reels.", "error");
+      return;
+    }
+    setBusy(true);
+    setProgress(0);
+    try {
+      // Fast direct browser upload when ONLY YouTube is selected in Direct mode
+      if (flow === "direct" && form.publish_to_youtube && !form.publish_to_instagram) {
+        const init = await callApi(
+          "manual_youtube_upload_init",
+          {
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+            file_size: form.file.size,
+          },
+          session
+        );
+        const ytRes = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", init.upload_url);
+          xhr.setRequestHeader("Content-Type", "video/mp4");
+          xhr.upload.onprogress = (event) =>
+            event.lengthComputable && setProgress(Math.round((event.loaded / event.total) * 100));
+          xhr.onload = () => {
+            let parsed = {};
+            try {
+              parsed = JSON.parse(xhr.responseText || "{}");
+            } catch {}
+            if (xhr.status < 300 && parsed.id) resolve(parsed);
+            else reject(new Error(parsed?.error?.message || `YouTube upload failed (${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error("Network error while uploading directly to YouTube."));
+          xhr.send(form.file);
+        });
+        await callApi(
+          "manual_youtube_upload_complete",
+          {
+            video_id: ytRes.id,
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+          },
+          session
+        );
+        notify("Uploaded directly to YouTube and sent confirmation to Telegram!");
+      } else {
+        // Cloudinary upload (required for Telegram approval and/or Instagram Reels public HTTPS URL)
+        const upload = await uploadToCloudinary(form.file);
+        const res = await callApi(
+          "manual_upload_complete",
+          {
+            title: form.title,
+            description: form.description,
+            privacy: form.privacy,
+            video_url: upload.secure_url,
+            public_id: upload.public_id,
+            publish_to_youtube: Boolean(form.publish_to_youtube),
+            publish_to_instagram: Boolean(form.publish_to_instagram),
+            instagram_share_to_feed: Boolean(form.instagram_share_to_feed),
+            instagram_caption: form.instagram_caption,
+            skip_approval: flow === "direct",
+          },
+          session
+        );
+        notify(
+          res.message ||
+            (flow === "direct"
+              ? "Video uploaded and direct publish started!"
+              : "Video uploaded to Cloudinary and sent to Telegram for approval.")
+        );
+      }
+
+      setForm({
+        title: "",
+        description: "",
+        privacy: "private",
+        file: null,
+        publish_to_youtube: true,
+        publish_to_instagram: false,
+        instagram_share_to_feed: true,
+        instagram_caption: "",
+      });
+      setProgress(0);
+      onDone?.();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fileSizeMb = form.file ? (form.file.size / (1024 * 1024)).toFixed(1) : "";
+  const destLabel =
+    form.publish_to_youtube && form.publish_to_instagram
+      ? "YouTube + Instagram Reels"
+      : form.publish_to_instagram
+      ? "Instagram Reels"
+      : "YouTube";
+
+  return (
+    <section className="panel form-panel" style={{ maxWidth: "820px" }}>
+      <span className="section-label">EXISTING MP4</span>
+      <h2>Upload a finished video</h2>
+
+      <div className="segmented" style={{ marginTop: "10px", marginBottom: "10px" }}>
+        <button type="button" className={flow === "approval" ? "active" : ""} onClick={() => setFlow("approval")}>
+          ☁️ Via Cloudinary + Telegram approval
+        </button>
+        <button type="button" className={flow === "direct" ? "active" : ""} onClick={() => setFlow("direct")}>
+          ⚡ Direct Publish (Skip Telegram approval)
+        </button>
+      </div>
+
+      <p className="muted">
+        {flow === "approval"
+          ? "Uploads your MP4 to Cloudinary and sends Approve / Reject buttons to Telegram before publishing to your selected platform(s)."
+          : form.publish_to_instagram
+          ? "Uploads via Cloudinary (required by Meta Reels API) and immediately publishes to your selected platform(s) without waiting for Telegram approval."
+          : "Streams your MP4 straight to YouTube, logs it in History, and sends the live link to Telegram."}
+      </p>
+
+      <form onSubmit={submit} style={{ display: "grid", gap: "14px", marginTop: "14px" }}>
+        <div
+          style={{
+            padding: "12px 14px",
+            borderRadius: "12px",
+            border: "1px solid rgba(148,163,184,0.35)",
+            background: "rgba(148,163,184,0.05)",
+          }}
+        >
+          <span className="section-label" style={{ display: "block", marginBottom: "6px" }}>
+            PUBLISH DESTINATIONS
+          </span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "18px", alignItems: "center" }}>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_youtube)}
+                onChange={(e) => setForm({ ...form, publish_to_youtube: e.target.checked })}
+              />
+              <span>▶ YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ minHeight: "34px" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => setForm({ ...form, publish_to_instagram: e.target.checked })}
+              />
+              <span>📸 Instagram Professional Account (Reels)</span>
+            </label>
+          </div>
+          {form.publish_to_instagram && (
+            <div style={{ marginTop: "8px", display: "grid", gap: "8px" }}>
+              <label className="check" style={{ minHeight: "30px", fontSize: "0.85rem" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.instagram_share_to_feed)}
+                  onChange={(e) => setForm({ ...form, instagram_share_to_feed: e.target.checked })}
+                />
+                <span>Share Reel to main profile grid</span>
+              </label>
+              <label style={{ margin: 0, fontSize: "0.85rem" }}>
+                Instagram caption override <span className="optional">(optional — defaults to title + description)</span>
+                <textarea
+                  rows={2}
+                  maxLength={2200}
+                  value={form.instagram_caption}
+                  onChange={(e) => setForm({ ...form, instagram_caption: e.target.value })}
+                  placeholder="Optional Reels caption & hashtags…"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <div
+          className={`upload-dropzone ${dragging ? "dragging" : ""}`}
+          style={{
+            border: dragging ? "2px dashed #2563eb" : "2px dashed #cbd5e1",
+            borderRadius: "14px",
+            padding: "22px 18px",
+            background: dragging ? "rgba(37,99,235,0.06)" : "var(--surface-subtle, #f8fafd)",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "10px",
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            pickFile(e.dataTransfer.files?.[0]);
+          }}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/mp4"
+            style={{ display: "none" }}
+            onChange={(e) => pickFile(e.target.files?.[0])}
+          />
+          {form.file ? (
+            <>
+              <strong style={{ fontSize: "0.96rem" }}>🎬 {form.file.name} ({fileSizeMb} MB)</strong>
+              <button type="button" className="secondary compact-btn" onClick={() => fileInputRef.current?.click()}>
+                Change MP4 file
+              </button>
+            </>
+          ) : (
+            <>
+              <strong style={{ fontSize: "0.96rem" }}>Drag & drop your MP4 video here</strong>
+              <small className="muted">Vertical 9:16 MP4 recommended for YouTube Shorts & Instagram Reels</small>
+              <button type="button" className="secondary compact-btn" onClick={() => fileInputRef.current?.click()}>
+                Browse MP4 file
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="two-col">
+          <label style={{ marginTop: 0 }}>
+            Video title
+            <input
+              required
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              placeholder="Enter a clear video title"
+            />
+          </label>
+          <label style={{ marginTop: 0 }}>
+            YouTube privacy
+            <select
+              disabled={!form.publish_to_youtube}
+              value={form.privacy}
+              onChange={(e) => setForm({ ...form, privacy: e.target.value })}
+            >
+              <option value="private">Private</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+        </div>
+
+        <label style={{ marginTop: 0 }}>
+          Description
+          <textarea
+            required
+            rows={4}
+            value={form.description}
+            onChange={(e) => setForm({ ...form, description: e.target.value })}
+            placeholder="Video description and hashtags…"
+          />
+        </label>
+
+        {busy && (
+          <div className="live-progress" style={{ margin: 0 }}>
+            <div>
+              <span>
+                {flow === "direct" && form.publish_to_youtube && !form.publish_to_instagram
+                  ? "Uploading directly to YouTube…"
+                  : "Uploading to Cloudinary…"}
+              </span>
+              <strong>{progress}%</strong>
+            </div>
+            <progress max="100" value={progress} />
+          </div>
+        )}
+
+        <div className="button-row">
+          <button className="primary" disabled={busy || !form.file}>
+            {busy
+              ? `Uploading ${progress}%…`
+              : flow === "direct"
+              ? `Publish directly to ${destLabel}`
+              : `Upload & request Telegram approval (${destLabel})`}
+          </button>
+          {form.file && !busy && (
+            <button type="button" className="secondary" onClick={() => setForm({ ...form, file: null })}>
+              Clear file
+            </button>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function History({ jobs, scheduleHistory = [], settings, user, session, reload, notify, initialTab, onConsumeTab }) {
+  const validTabs = ["adhoc", "youtube", "instagram", "failed", "schedule"];
+  const [tab, setTab] = useState(() => {
+    if (initialTab && validTabs.includes(initialTab)) return initialTab;
+    const saved = localStorage.getItem("admin_history_tab");
+    return saved && validTabs.includes(saved) ? saved : "adhoc";
+  });
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [ytSourceFilter, setYtSourceFilter] = useState("all");
+  const [igStatusFilter, setIgStatusFilter] = useState("all");
+  const [igSourceFilter, setIgSourceFilter] = useState("all");
+  const [working, setWorking] = useState("");
+  const [syncingYt, setSyncingYt] = useState(false);
+  const [syncingIg, setSyncingIg] = useState(false);
+  const [infoJob, setInfoJob] = useState(null);
+  const [igViewJob, setIgViewJob] = useState(null);
+  const [igEditJob, setIgEditJob] = useState(null);
+
+  useEffect(() => {
+    if (initialTab && validTabs.includes(initialTab)) {
+      setTab(initialTab);
+      setStatus("all");
+      localStorage.setItem("admin_history_tab", initialTab);
+      onConsumeTab?.();
+    }
+  }, [initialTab, onConsumeTab]);
+
+  // Auto-sync YouTube & Instagram quietly when opening History (3-minute cooldown; safe unmount tracking)
+  const autoSyncedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const reloadRef = useRef(reload);
+  useEffect(() => {
+    reloadRef.current = reload;
+  }, [reload]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (autoSyncedRef.current || !session || user?.role !== "superadmin" || PREVIEW) return;
+    const lastTs = Number(sessionStorage.getItem("history_auto_sync_ts") || 0);
+    if (Date.now() - lastTs < 3 * 60_000) return;
+    autoSyncedRef.current = true;
+    sessionStorage.setItem("history_auto_sync_ts", String(Date.now()));
+
+    (async () => {
+      if (mountedRef.current) {
+        setSyncingYt(true);
+        setSyncingIg(true);
+      }
+      try {
+        const results = await Promise.allSettled([
+          callApi("sync_youtube_channel", {}, session),
+          callApi("sync_instagram_account", {}, session),
+        ]);
+        const changed = results.some(
+          (r) => r.status === "fulfilled" && ((r.value?.imported || 0) > 0 || (r.value?.updated || 0) > 0)
+        );
+        if (mountedRef.current && changed) {
+          await reloadRef.current?.();
+        }
+      } finally {
+        if (mountedRef.current) {
+          setSyncingYt(false);
+          setSyncingIg(false);
+        }
+      }
+    })();
+  }, [session, user?.role]);
+
+  const selectTab = (nextTab) => {
+    setTab(nextTab);
+    setStatus("all");
+    localStorage.setItem("admin_history_tab", nextTab);
+  };
+
+  const getJobSource = (j) => {
+    if (String(j.id || "").startsWith("ig-") || j.topic === "Synced from Instagram" || j.trigger_source === "instagram_sync") {
+      return "instagram_sync";
+    }
+    if (String(j.id || "").startsWith("yt-") || j.topic === "Synced from YouTube" || j.trigger_source === "youtube_sync") {
+      return "youtube_sync";
+    }
+    if (String(j.id || "").startsWith("manual-") || j.visual_mode === "Manual upload") {
+      return "manual";
+    }
+    return j.trigger_source || "adhoc";
+  };
+
+  const sourceBadge = (src) => {
+    if (src === "scheduled") return { label: "⏰ Scheduled", bg: "rgba(37, 99, 235, 0.14)", color: "#1d4ed8" };
+    if (src === "manual") return { label: "✍️ Manual", bg: "rgba(124, 58, 237, 0.14)", color: "#6d28d9" };
+    if (src === "instagram_sync") return { label: "📸 Instagram Sync", bg: "rgba(219, 39, 119, 0.14)", color: "#be185d" };
+    if (src === "youtube_sync") return { label: "▶ YouTube Sync", bg: "rgba(220, 38, 38, 0.12)", color: "#b91c1c" };
+    return { label: "⚡ Ad-hoc", bg: "rgba(15, 159, 110, 0.14)", color: "#0f766e" };
+  };
+
+  const failedStatuses = new Set(["failed", "upload_failed", "rejected", "expired"]);
+  const failedList = jobs.filter((j) => failedStatuses.has(j.status));
+  const nonFailed = jobs.filter((j) => !failedStatuses.has(j.status));
+
+  const studioJobs = nonFailed.filter((j) => !["youtube_sync", "instagram_sync"].includes(getJobSource(j)));
+  const extractYtId = (url) => {
+    const m = String(url || "").match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : "";
+  };
+  const youtubeChannelJobs = (() => {
+    const allYt = nonFailed.filter(
+      (j) => getJobSource(j) === "youtube_sync" || (Boolean(j.youtube_url) && j.youtube_url !== "#")
+    );
+    const seen = new Map();
+    for (const j of allYt) {
+      const vid = extractYtId(j.youtube_url) || j.id;
+      const existing = seen.get(vid);
+      if (!existing || (getJobSource(existing) === "youtube_sync" && getJobSource(j) !== "youtube_sync")) {
+        seen.set(vid, j);
+      }
+    }
+    return [...seen.values()];
+  })();
+  const instagramJobs = jobs.filter(
+    (j) =>
+      getJobSource(j) === "instagram_sync" ||
+      Boolean(j.publish_to_instagram) ||
+      Boolean(j.instagram_media_id) ||
+      Boolean(j.instagram_url)
+  );
+
+  const visibleStudio = studioJobs.filter(
+    (j) =>
+      (status === "all" || j.status === status) &&
+      (sourceFilter === "all" || getJobSource(j) === sourceFilter) &&
+      `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const visibleYoutube = youtubeChannelJobs.filter((j) => {
+    const isExt = getJobSource(j) === "youtube_sync";
+    const matchSrc =
+      ytSourceFilter === "all" ||
+      (ytSourceFilter === "studio" && !isExt) ||
+      (ytSourceFilter === "external" && isExt);
+    const matchQ = `${j.title || ""} ${j.description || ""}`.toLowerCase().includes(query.toLowerCase());
+    return matchSrc && matchQ;
+  });
+
+  const visibleInstagram = instagramJobs.filter((j) => {
+    const isSync = getJobSource(j) === "instagram_sync";
+    const effStatus = j.instagram_status || (j.instagram_media_id ? "published" : "pending");
+    const matchStatus = igStatusFilter === "all" || effStatus === igStatusFilter;
+    const matchSrc =
+      igSourceFilter === "all" ||
+      (igSourceFilter === "studio" && !isSync) ||
+      (igSourceFilter === "sync" && isSync);
+    const matchQ = `${j.title || ""} ${j.instagram_caption || ""} ${j.description || ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase());
+    return matchStatus && matchSrc && matchQ;
+  });
+
+  const testInstagramToken = async () => {
+    setWorking("test_ig_token");
+    try {
+      const res = await callApi("test_instagram_token", {}, session);
+      notify(res.message || "Instagram token checked.", res.ok ? "success" : "error");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const syncInstagram = async () => {
+    setSyncingIg(true);
+    try {
+      const res = await callApi("sync_instagram_account", {}, session);
+      notify(res.message || "Instagram account synced!");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingIg(false);
+    }
+  };
+
+  const saveIgEdit = async (e) => {
+    e.preventDefault();
+    if (!igEditJob) return;
+    setWorking(`ig_edit_${igEditJob.id}`);
+    try {
+      const res = await callApi(
+        "update_instagram_media",
+        {
+          job_id: igEditJob.id,
+          instagram_caption: igEditJob.instagram_caption,
+          instagram_share_to_feed: igEditJob.instagram_share_to_feed,
+          instagram_comment_enabled: igEditJob.instagram_comment_enabled,
+        },
+        session
+      );
+      notify(res.message || "Instagram settings updated.", res.warning ? "error" : "success");
+      setIgEditJob(null);
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const deleteFromInstagram = async (job, removeFromStudio = false) => {
+    const isPublished = Boolean(job.instagram_media_id);
+    const msg = removeFromStudio
+      ? isPublished
+        ? `Permanently delete "${job.title}" from BOTH Instagram AND Dashboard History?`
+        : `Remove "${job.title}" from Dashboard History?`
+      : isPublished
+      ? `Delete "${job.title}" from your Instagram account? (Studio/YouTube record will remain.)`
+      : `Remove "${job.title}" from the Instagram tab? (Your Studio/YouTube record will remain safe.)`;
+    if (!confirm(msg)) return;
+    setWorking(`ig_del_${job.id}`);
+    try {
+      const res = await callApi(
+        "delete_instagram_media",
+        {
+          job_id: job.id,
+          remove_from_studio: removeFromStudio,
+          clear_from_ig_tab: !isPublished,
+        },
+        session
+      );
+      notify(res.message || "Updated Instagram list.");
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const publishToInstagram = async (job) => {
+    setWorking(`ig_pub_${job.id}`);
+    try {
+      const res = await callApi("publish_instagram", { job_id: job.id }, session);
+      notify(res.message || "Publishing Reel to Instagram…");
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const syncYoutube = async () => {
+    setSyncingYt(true);
+    try {
+      const res = await callApi("sync_youtube_channel", {}, session);
+      notify(res.message || "YouTube channel synced!");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingYt(false);
+    }
+  };
+
+  const clearAllFailed = async () => {
+    if (!confirm(`Clear all ${failedList.length} failed job logs?`)) return;
+    setWorking("clear_all_failed");
+    try {
+      const res = await callApi("clear_failed_jobs", {}, session);
+      notify(res.message || "Cleared failed jobs.");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const act = async (action, job, alsoYoutube = false) => {
+    if (action === "delete_job") {
+      const msg = alsoYoutube
+        ? `Permanently delete "${job.title}" from BOTH YouTube AND Dashboard History?`
+        : `Remove "${job.title}" from Cloudinary & Dashboard History?`;
+      if (!confirm(msg)) return;
+    }
+    setWorking(job.id + action + (alsoYoutube ? "_yt" : ""));
+    try {
+      const res = await callApi(action, { job_id: job.id, delete_from_youtube: alsoYoutube }, session);
+      notify(res.message || "Updated.");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const isScheduleEntryActive = (item, idx) => {
+    if (!item) return false;
+    const activeRunStates = ["dispatched", "queued", "running", "approved", "uploading"];
+    if (item.kind === "run") {
+      const st = String(item.status || "").toLowerCase();
+      const ageMs = Date.now() - new Date(item.created_at || 0).getTime();
+      if (!item.job_id && st === "dispatched" && ageMs > 60 * 60_000) return false;
+      return activeRunStates.includes(st);
+    }
+    const st = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
+    return Boolean(settings?.schedule?.enabled) && st === "active";
+  };
+
+  const handleProtectedActiveSchedulePrompt = async (item) => {
+    if (item?.kind === "run") {
+      if (
+        confirm(
+          "This scheduled run is currently active and cannot be deleted while running.\n\nWould you like to cancel the active run now?"
+        )
+      ) {
+        await cancelLiveRun();
+      }
+      return;
+    }
+    if (
+      confirm(
+        "Active scheduled configuration cannot be deleted while the daily schedule is enabled.\n\nWould you like to pause/cancel the active schedule first?"
+      )
+    ) {
+      setWorking(item?.id || "pause_sched");
+      try {
+        const curSched = settings?.schedule || {};
+        await callApi("save_schedule", { ...curSched, enabled: false }, session);
+        notify("Active schedule paused. You can now delete old schedule logs or re-enable anytime.");
+        await reload();
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setWorking("");
+      }
+    }
+  };
+
+  const deleteScheduleLog = async (id, clearAll = false, itemObj = null, idx = -1) => {
+    if (!clearAll && itemObj && isScheduleEntryActive(itemObj, idx)) {
+      await handleProtectedActiveSchedulePrompt(itemObj);
+      return;
+    }
+    if (
+      clearAll &&
+      !confirm("Clear past schedule logs? (Any currently active schedule or in-progress run will stay protected unless cancelled first.)")
+    ) {
+      return;
+    }
+    setWorking(clearAll ? "clear_sched" : id);
+    try {
+      const res = await callApi("delete_schedule_history", clearAll ? { clear_all: true } : { id }, session);
+      notify(res.message || "Schedule history updated.");
+      await reload();
+    } catch (e) {
+      if (/active|cancel|pause/i.test(String(e.message || "")) && itemObj) {
+        await handleProtectedActiveSchedulePrompt(itemObj);
+      } else {
+        notify(e.message, "error");
+      }
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const nextScheduleSlots = getUpcomingRunsIST(settings?.schedule, 2);
+
+  const cancelLiveRun = async () => {
+    if (!confirm("Stop active GitHub runner(s) and clear the current queue?")) return;
+    setWorking("cancel_live");
+    try {
+      const res = await callApi("cancel_queue", {}, session);
+      clearTrackedRuns();
+      notify(res.message || "Queue cleared.");
+      await reload();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setWorking("");
+    }
+  };
+
+  const getJobThumbnail = (job) => {
+    // Always prefer permanent YouTube CDN thumbnail first (survives Cloudinary auto-cleanup!)
+    const ytId = extractYtId(job.youtube_url);
+    if (ytId) return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    if (job.thumbnail_path && String(job.thumbnail_path).startsWith("http")) return job.thumbnail_path;
+    const vp = String(job.video_path || "");
+    if (vp.includes("res.cloudinary.com") && vp.includes("/video/upload/")) {
+      return vp
+        .replace("/video/upload/", "/video/upload/so_1,w_320,h_180,c_fill,q_auto/")
+        .replace(/\.mp4(\?.*)?$/i, ".jpg");
+    }
+    return "";
+  };
+
+  const getYoutubeChip = (job, src) => {
+    if (src === "instagram_sync") return null;
+    if (job.youtube_url && job.youtube_url !== "#") {
+      return { label: "▶ YT: published", bg: "rgba(16, 185, 129, 0.14)", color: "#047857" };
+    }
+    if (job.status === "uploading") {
+      return { label: "▶ YT: uploading…", bg: "rgba(245, 158, 11, 0.16)", color: "#b45309" };
+    }
+    if (job.status === "upload_failed") {
+      return { label: "▶ YT: failed", bg: "rgba(220, 38, 38, 0.14)", color: "#b91c1c" };
+    }
+    if (job.publish_to_youtube !== false && ["awaiting_approval", "approved", "queued", "running"].includes(job.status)) {
+      return { label: "▶ YT: pending", bg: "rgba(37, 99, 235, 0.12)", color: "#1d4ed8" };
+    }
+    return null;
+  };
+
+  const renderVideoCard = (job) => {
+    const src = getJobSource(job);
+    const badge = sourceBadge(src);
+    const thumbUrl = getJobThumbnail(job);
+    const ytChip = getYoutubeChip(job, src);
+    const thumbLink = (job.youtube_url && job.youtube_url !== "#" ? job.youtube_url : job.video_path) || "";
+    return (
+      <article
+        className="history-row"
+        key={job.id}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "124px minmax(0, 1fr) auto",
+          alignItems: "center",
+          gap: "16px",
+        }}
+      >
+        <a
+          href={thumbLink || undefined}
+          target={thumbLink ? "_blank" : undefined}
+          rel={thumbLink ? "noreferrer" : undefined}
+          style={{
+            width: "124px",
+            height: "74px",
+            borderRadius: "10px",
+            overflow: "hidden",
+            flexShrink: 0,
+            background: "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+            border: "1px solid var(--line, #e2e8f0)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            position: "relative",
+            textDecoration: "none",
+          }}
+          title={thumbLink ? "Open video" : job.title}
+        >
+          {thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt=""
+              loading="lazy"
+              onError={(e) => {
+                const ytFallbackId = extractYtId(job.youtube_url);
+                const ytThumb = ytFallbackId ? `https://i.ytimg.com/vi/${ytFallbackId}/hqdefault.jpg` : "";
+                if (ytThumb && e.currentTarget.src !== ytThumb) {
+                  e.currentTarget.src = ytThumb;
+                } else {
+                  e.currentTarget.style.display = "none";
+                  if (e.currentTarget.nextSibling) e.currentTarget.nextSibling.style.display = "inline";
+                }
+              }}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          ) : null}
+          <span
+            style={{
+              display: thumbUrl ? "none" : "inline",
+              color: "#93c5fd",
+              fontSize: "1.25rem",
+              fontWeight: 700,
+            }}
+          >
+            ▶
+          </span>
+        </a>
+        <div className="history-main">
+          <div className="history-title">
+            <h3>{job.title}</h3>
+            {job.status === "uploaded" && job.instagram_status === "failed" ? (
+              <span
+                className="pill"
+                style={{ background: "rgba(220, 38, 38, 0.14)", color: "#b91c1c", fontWeight: 700 }}
+              >
+                {job.youtube_url ? "YT Uploaded · IG Failed" : "IG Failed"}
+              </span>
+            ) : (
+              <StatusPill status={job.status} />
+            )}
+            <button
+  type="button"
+  title="View video metadata & settings"
+  aria-label="View video metadata"
+  onClick={() => setInfoJob(job)}
+  style={{
+    display: "inline-grid",
+    placeItems: "center",
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface-subtle, #f8fafd)",
+    color: "var(--muted, #64748b)",
+    padding: 0,
+    flexShrink: 0,
+  }}
+>
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" y1="16" x2="12" y2="12" />
+    <line x1="12" y1="8" x2="12.01" y2="8" />
+  </svg>
+</button>
+
+
+          </div>
+          <p>{job.topic} · {formatDate(job.created_at)}</p>
+          <div className="chips">
+            <span style={{ background: badge.bg, color: badge.color, fontWeight: 700 }}>{badge.label}</span>
+            {src !== "youtube_sync" && <span>{job.narration_language || "Audio"}</span>}
+            {src !== "youtube_sync" && <span>Subtitles: {job.subtitle_language || "—"}</span>}
+            <span>{job.privacy_status || "private"}</span>
+            {job.visual_mode && <span>{job.visual_mode}</span>}
+            {ytChip && (
+              <span style={{ background: ytChip.bg, color: ytChip.color, fontWeight: 700 }}>
+                {ytChip.label}
+              </span>
+            )}
+            {job.instagram_status && (
+              <span style={{ background: "rgba(219, 39, 119, 0.14)", color: "#be185d", fontWeight: 700 }}>
+                📸 IG: {job.instagram_status}
+              </span>
+            )}
+          </div>
+          {job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.instagram_error}</p>}
+          {job.error && !job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.error}</p>}
+          {job.description && (
+            <details className="dropdown-details">
+              <summary>Description and sources</summary>
+              <div className="details-body"><p>{job.description}</p></div>
+            </details>
+          )}
+        </div>
+        <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
+          {!job.is_live_progress ? (
+            <>
+              {job.video_path && src !== "youtube_sync" && (
+                <a className="secondary button-link compact-btn" href={job.video_path} target="_blank" rel="noreferrer">Preview</a>
+              )}
+              {job.youtube_url && job.youtube_url !== "#" && (
+                <a className="secondary button-link compact-btn" href={job.youtube_url} target="_blank" rel="noreferrer">YouTube</a>
+              )}
+              {job.instagram_url && (
+                <a className="secondary button-link compact-btn" href={job.instagram_url} target="_blank" rel="noreferrer">Instagram</a>
+              )}
+              {(!job.youtube_url || job.youtube_url === "#") && job.video_path?.startsWith("https://") && src !== "instagram_sync" && user?.role !== "viewer" && (
+                <button
+                  className="secondary compact-btn"
+                  disabled={Boolean(working)}
+                  onClick={() => act(job.status === "awaiting_approval" ? "approve_and_upload" : "retry_upload", job)}
+                >
+                  ▶ Post to YT
+                </button>
+              )}
+              {!job.instagram_media_id && job.video_path?.startsWith("https://") && src !== "youtube_sync" && user?.role !== "viewer" && (
+                <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => publishToInstagram(job)}>
+                  📸 Post to IG
+                </button>
+              )}
+              {job.status === "awaiting_approval" && user?.role !== "viewer" && (
+                <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("approve_and_upload", job)}>
+                  ✓ Approve & Upload
+                </button>
+              )}
+              {["approved", "upload_failed"].includes(job.status) && (
+                <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
+              )}
+              {["awaiting_approval", "approved"].includes(job.status) && (
+                <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("resend_approval", job)}>Resend Telegram</button>
+              )}
+              {job.youtube_url && job.youtube_url !== "#" && user?.role === "superadmin" && (
+                <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, true)}>
+                  Delete + YouTube
+                </button>
+              )}
+              <button className="secondary compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>
+                Delete from Studio
+              </button>
+            </>
+          ) : user?.role !== "viewer" ? (
+            <button
+              type="button"
+              className="danger compact-btn"
+              disabled={working === "cancel_live"}
+              onClick={cancelLiveRun}
+            >
+              {working === "cancel_live" ? "Stopping…" : "Stop run"}
+            </button>
+          ) : (
+            <span className="muted" style={{ fontSize: "0.82rem", fontWeight: 600 }}>⏳ Rendering…</span>
+          )}
+        </div>
+
+      </article>
+    );
+  };
+
+  return (
+    <section className="panel history-panel">
+      <div className="panel-heading" style={{ alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "10px" }}>
+        <div className="lm-tabs" style={{ marginBottom: 0 }}>
+          <button type="button" className={tab === "adhoc" ? "active" : ""} onClick={() => selectTab("adhoc")}>
+            Studio videos ({studioJobs.length})
+          </button>
+          <button type="button" className={tab === "youtube" ? "active" : ""} onClick={() => selectTab("youtube")}>
+            YouTube channel ({youtubeChannelJobs.length})
+          </button>
+          <button type="button" className={tab === "instagram" ? "active" : ""} onClick={() => selectTab("instagram")}>
+            Instagram ({instagramJobs.length})
+          </button>
+          <button type="button" className={tab === "failed" ? "active" : ""} onClick={() => selectTab("failed")}>
+            Failed jobs ({failedList.length})
+          </button>
+          <button type="button" className={tab === "schedule" ? "active" : ""} onClick={() => selectTab("schedule")}>
+            Schedule history ({scheduleHistory.length})
+          </button>
+        </div>
+
+        <div className="button-row">
+          {user?.role === "operator" && (
+            <span className="pill" style={{ background: "rgba(37,99,235,0.1)", color: "#1d4ed8", fontWeight: 600 }}>
+              🔒 Personal workspace (@{user.username})
+            </span>
+          )}
+          {tab === "youtube" && user?.role === "superadmin" && (
+            <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
+              {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
+            </button>
+          )}
+          {tab === "instagram" && user?.role === "superadmin" && (
+            <>
+              <button
+                type="button"
+                className="secondary compact-btn"
+                disabled={working === "test_ig_token"}
+                onClick={testInstagramToken}
+              >
+                {working === "test_ig_token" ? "Checking Token…" : "🔍 Test IG Token"}
+              </button>
+              <button type="button" className="secondary compact-btn" disabled={syncingIg} onClick={syncInstagram}>
+                {syncingIg ? "Syncing Instagram…" : "↻ Sync Instagram Account"}
+              </button>
+            </>
+          )}
+          {tab === "failed" && failedList.length > 0 && user?.role === "superadmin" && (
+            <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={clearAllFailed}>
+              {working === "clear_all_failed" ? "Clearing…" : `Clear all failed (${failedList.length})`}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {tab === "adhoc" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Studio-generated videos…" />
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+              <option value="all">All Studio modes</option>
+              <option value="adhoc">⚡ Ad-hoc (Auto topic)</option>
+              <option value="manual">✍️ Manual (Picked / Uploaded)</option>
+              <option value="scheduled">⏰ Scheduled</option>
+            </select>
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="awaiting_approval">Awaiting approval</option>
+              <option value="approved">Approved</option>
+              <option value="uploading">Uploading</option>
+              <option value="uploaded">Uploaded / Live on YouTube</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {visibleStudio.map(renderVideoCard)}
+            {!visibleStudio.length && (
+              <div className="empty-state">
+                <h3>No Studio videos match</h3>
+                <p>Videos created via Ad-hoc, Manual, or Scheduled runs appear here separately from external YouTube uploads.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "youtube" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search all YouTube channel videos (Studio + external)…" />
+            <select value={ytSourceFilter} onChange={(e) => setYtSourceFilter(e.target.value)}>
+              <option value="all">All YouTube videos</option>
+              <option value="studio">✨ Created in Studio</option>
+              <option value="external">▶ Synced from YouTube</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {visibleYoutube.map(renderVideoCard)}
+            {!visibleYoutube.length && (
+              <div className="empty-state">
+                <h3>No external YouTube videos</h3>
+                <p>Click "↻ Sync YouTube Channel" above to import videos published on your YouTube channel outside Studio.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "instagram" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Instagram Reels & posts…" />
+            <select value={igSourceFilter} onChange={(e) => setIgSourceFilter(e.target.value)}>
+              <option value="all">All Instagram sources</option>
+              <option value="studio">✨ Created in Studio</option>
+              <option value="sync">📸 Synced from Instagram</option>
+            </select>
+            <select value={igStatusFilter} onChange={(e) => setIgStatusFilter(e.target.value)}>
+              <option value="all">All IG statuses</option>
+              <option value="published">Published</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Failed</option>
+              <option value="deleted">Deleted</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {visibleInstagram.map((job) => {
+              const isPublished = Boolean(job.instagram_media_id);
+              const isSync = getJobSource(job) === "instagram_sync";
+              return (
+                <article className="history-row" key={job.id}>
+                  <div className="history-main">
+                    <div className="history-title">
+                      <h3>{job.title}</h3>
+                      <StatusPill
+                        status={
+                          job.instagram_status === "published"
+                            ? "uploaded"
+                            : job.instagram_status === "failed" || job.instagram_status === "deleted"
+                            ? "failed"
+                            : "paused"
+                        }
+                        label={`IG · ${job.instagram_status || (isPublished ? "published" : "pending")}`}
+                      />
+                    </div>
+                    <p>
+                      {isSync ? "📸 Synced from Instagram" : "✨ Created in Studio"} · {formatDate(job.created_at)}
+                    </p>
+                    <div className="chips">
+                      <span>Comments: {job.instagram_comment_enabled !== false ? "Enabled" : "Disabled"}</span>
+                      <span>Feed grid: {job.instagram_share_to_feed !== false ? "Yes" : "Reels only"}</span>
+                      {job.instagram_media_id && <span>ID: {job.instagram_media_id}</span>}
+                    </div>
+                    {job.instagram_error && <p className="notice error">{job.instagram_error}</p>}
+                  </div>
+                  <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
+                    <button type="button" className="secondary compact-btn" onClick={() => setIgViewJob(job)}>
+                      View
+                    </button>
+                    {user?.role !== "viewer" && (
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        onClick={() =>
+                          setIgEditJob({
+                            id: job.id,
+                            title: job.title,
+                            isPublished,
+                            instagram_url: job.instagram_url,
+                            instagram_caption: job.instagram_caption || job.description || job.title || "",
+                            instagram_share_to_feed: job.instagram_share_to_feed !== false,
+                            instagram_comment_enabled: job.instagram_comment_enabled !== false,
+                          })
+                        }
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {job.instagram_url && (
+                      <a className="secondary button-link compact-btn" href={job.instagram_url} target="_blank" rel="noreferrer">
+                        Open IG ↗
+                      </a>
+                    )}
+                    {!isPublished && job.video_path?.startsWith("https://") && user?.role !== "viewer" && (
+                      <button
+                        type="button"
+                        className="primary compact-btn"
+                        disabled={Boolean(working)}
+                        onClick={() => publishToInstagram(job)}
+                      >
+                        {job.instagram_status === "failed" ? "Retry IG" : "Publish to IG"}
+                      </button>
+                    )}
+                    {(user?.role === "superadmin" || (!isPublished && user?.role === "operator")) && (
+                      <button
+                        type="button"
+                        className="danger compact-btn"
+                        disabled={Boolean(working)}
+                        onClick={() => deleteFromInstagram(job, isSync)}
+                      >
+                        {isPublished ? "Delete from IG" : "Remove"}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+            {!visibleInstagram.length && (
+              <div className="empty-state">
+                <h3>No Instagram videos yet</h3>
+                <p>Select Instagram when generating a video, or click "↻ Sync Instagram Account" above to import your Reels.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : tab === "failed" ? (
+        <>
+          <div className="toolbar">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search failed jobs by title, topic, or error…" />
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">All failed statuses</option>
+              <option value="failed">Failed</option>
+              <option value="upload_failed">Upload failed</option>
+              <option value="rejected">Rejected</option>
+              <option value="expired">Expired</option>
+            </select>
+          </div>
+          <div className="history-list">
+            {failedList
+              .filter(
+                (j) =>
+                  (status === "all" || j.status === status) &&
+                  `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
+              )
+              .map((job) => {
+                const badge = sourceBadge(getJobSource(job));
+                return (
+                  <article className="history-row" key={job.id}>
+                    <div className="history-main">
+                      <div className="history-title">
+                        <h3>{job.title || "Untitled failed job"}</h3>
+                        <StatusPill status={job.status} />
+                        <button
+  type="button"
+  title="View video metadata & settings"
+  aria-label="View video metadata"
+  onClick={() => setInfoJob(job)}
+  style={{
+    display: "inline-grid",
+    placeItems: "center",
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface-subtle, #f8fafd)",
+    color: "var(--muted, #64748b)",
+    padding: 0,
+    flexShrink: 0,
+  }}
+>
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" y1="16" x2="12" y2="12" />
+    <line x1="12" y1="8" x2="12.01" y2="8" />
+  </svg>
+</button>
+
+                      </div>
+                      <p>
+                        <strong style={{ color: badge.color }}>{badge.label}</strong> · {job.topic || "Video generation"} · {formatDate(job.created_at)}
+                      </p>
+                      {job.error && <p className="notice error">{job.error}</p>}
+                    </div>
+                    <div
+          className="row-actions"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            gap: "6px",
+            maxWidth: "240px",
+          }}
+        >
+                      {job.status === "upload_failed" && (
+                        <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Retry upload</button>
+                      )}
+                      <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>Delete</button>
+                    </div>
+                  </article>
+                );
+              })}
+            {!failedList.length && (
+              <div className="empty-state">
+                <h3>No failed jobs</h3>
+                <p>Failed, rejected, or expired runs will appear here.</p>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="schedule-history-tab">
+          <div className="schedule-current-banner">
+            <div>
+              <span className="section-label">CURRENT ACTIVE SCHEDULE</span>
+              <h3>
+                {settings?.schedule?.enabled
+                  ? `Scheduled daily at ${settings?.schedule?.time || "09:00"} IST`
+                  : "Automatic schedule is paused"}
+              </h3>
+              <p className="muted">
+                {settings?.schedule?.enabled && nextScheduleSlots[0] ? `Next automatic run: ${formatDate(nextScheduleSlots[0])} · ` : ""}
+                Days: {(settings?.schedule?.days || [0, 1, 2, 3, 4, 5, 6]).map((d) => dayNames[d]).join(", ")} ·{" "}
+                {settings?.schedule?.audio_language || settings?.audio_language || "English"} audio /{" "}
+                {settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi"} subs ·{" "}
+                {formatDurationTag(settings?.schedule?.duration ?? settings?.duration ?? 45)} · Coverage:{" "}
+                {formatCitySummary(parseCities(settings), settings?.country)}
+              </p>
+            </div>
+            <StatusPill
+              status={settings?.schedule?.enabled ? "active" : "paused"}
+              label={settings?.schedule?.enabled ? "Active" : "Paused"}
+            />
+          </div>
+
+          <div className="panel-heading" style={{ alignItems: "center", marginBottom: "10px" }}>
+            <h3 className="sub-heading" style={{ margin: 0 }}>Scheduled runs & configuration log</h3>
+            {user?.role === "superadmin" && scheduleHistory.length > 0 && (
+              <button type="button" className="danger compact-btn" disabled={Boolean(working)} onClick={() => deleteScheduleLog("", true)}>
+                Clear all logs
+              </button>
+            )}
+          </div>
+
+          {scheduleHistory.length ? (
+            <div className="table-scroll">
+              <table className="lm-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Type / By</th>
+                    <th>Status</th>
+                    <th>Slot (IST)</th>
+                    <th>Days</th>
+                    <th>Outcome / Details</th>
+                    {user?.role === "superadmin" && <th>Action</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {scheduleHistory.map((item, idx) => {
+                    const isRun = item.kind === "run";
+                    const st = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
+                    const pillKind = isRun
+                      ? ["failed", "upload_failed", "rejected", "expired"].includes(st)
+                        ? "failed"
+                        : ["uploaded", "awaiting_approval", "approved"].includes(st)
+                        ? "uploaded"
+                        : "running"
+                      : st === "active"
+                      ? "active"
+                      : "paused";
+                    const pillLabel = isRun
+                      ? `Run · ${String(st).replaceAll("_", " ")}`
+                      : st === "active"
+                      ? "Active Schedule"
+                      : st === "disabled"
+                      ? "Disabled"
+                      : "Superseded (Replaced)";
+
+                    return (
+                      <tr key={item.id || idx} style={{ opacity: !isRun && st === "superseded" ? 0.68 : 1 }}>
+                        <td>{formatDate(item.created_at)}</td>
+                        <td>{isRun ? "⏰ Auto Scheduler" : `@${item.username || "superadmin"}`}</td>
+                        <td><StatusPill status={pillKind} label={pillLabel} /></td>
+                        <td>{item.time || "09:00"}</td>
+                        <td>{(item.days || []).map((d) => dayNames[d]).join(", ") || "All days"}</td>
+                        <td>
+                          {isRun && item.job_title ? (
+                            <strong>Generated: {item.job_title}</strong>
+                          ) : (
+                            <span style={{ color: st === "superseded" ? "var(--muted)" : "var(--green)", fontWeight: 600 }}>
+                              {st === "superseded" ? `Replaced by newer schedule (${item.note || "Old config"})` : item.note || "Synced"}
+                            </span>
+                          )}
+                        </td>
+                        {user?.role === "superadmin" && (
+                          <td>
+                            {item.id && (
+                              <button
+                                type="button"
+                                className={isScheduleEntryActive(item, idx) ? "secondary compact-btn" : "danger compact-btn"}
+                                title={isScheduleEntryActive(item, idx) ? "Active schedule/run — click to cancel or pause first" : "Delete log entry"}
+                                disabled={Boolean(working)}
+                                onClick={() => deleteScheduleLog(item.id, false, item, idx)}
+                              >
+                                {isScheduleEntryActive(item, idx) ? "Cancel / Pause" : "Delete"}
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted">No schedule updates or runs recorded yet.</p>
+          )}
+        </div>
+      )}
+
+      <div
+        style={{
+          marginTop: "16px",
+          paddingTop: "12px",
+          borderTop: "1px solid var(--line, #e2e8f0)",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "8px",
+          fontSize: "0.8rem",
+          color: "var(--muted, #64748b)",
+        }}
+      >
+        <span>
+          {tab === "adhoc"
+            ? `Showing ${visibleStudio.length} of ${studioJobs.length} Studio videos`
+            : tab === "youtube"
+            ? `Showing ${visibleYoutube.length} of ${youtubeChannelJobs.length} YouTube channel videos`
+            : tab === "instagram"
+            ? `Showing ${visibleInstagram.length} of ${instagramJobs.length} Instagram Reels & posts`
+            : tab === "failed"
+            ? `Showing ${failedList.length} failed job log(s)`
+            : `Showing ${scheduleHistory.length} schedule event(s)`}
+        </span>
+        <span>@arshadMediaStudio · History</span>
+      </div>
+
+      {infoJob && (
+        <div className="modal-backdrop" onClick={() => setInfoJob(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Video metadata & settings</h3>
+              <button type="button" className="toast-close" onClick={() => setInfoJob(null)}>×</button>
+            </div>
+            <p style={{ fontWeight: 600, marginBottom: "12px" }}>{infoJob.title}</p>
+            <div className="selection-card">
+              <dl>
+                <div><dt>Job ID</dt><dd><code>{infoJob.id}</code></dd></div>
+                <div><dt>Status</dt><dd>{infoJob.status}</dd></div>
+                <div><dt>Trigger Source</dt><dd>{getJobSource(infoJob)}</dd></div>
+                <div><dt>Created</dt><dd>{formatDate(infoJob.created_at)}</dd></div>
+                <div><dt>AI Director</dt><dd>{infoJob.llm_provider || "—"}</dd></div>
+                <div><dt>AI Model</dt><dd>{infoJob.llm_model || "—"}</dd></div>
+                <div><dt>Publish Targets</dt><dd>{infoJob.upload_target || "—"}</dd></div>
+                <div><dt>Video Engine</dt><dd>{infoJob.cinematic_model || infoJob.visual_mode || "—"}</dd></div>
+                <div><dt>Audio Language</dt><dd>{infoJob.narration_language || "—"}</dd></div>
+                <div><dt>Subtitles</dt><dd>{infoJob.subtitle_language || "—"}</dd></div>
+                <div><dt>Voice Profile</dt><dd>{infoJob.voice_label || "—"}</dd></div>
+                <div><dt>Visual / Engine</dt><dd>{infoJob.visual_mode || "—"}</dd></div>
+                <div><dt>Privacy</dt><dd>{infoJob.privacy_status || "—"}</dd></div>
+                <div><dt>Topic</dt><dd>{infoJob.topic || "—"}</dd></div>
+              </dl>
+            </div>
+            {infoJob.video_path && (
+              <p className="muted" style={{ fontSize: "0.8rem", wordBreak: "break-all" }}>
+                <strong>Media URL:</strong> <a href={infoJob.video_path} target="_blank" rel="noreferrer">{infoJob.video_path}</a>
+              </p>
+            )}
+            {infoJob.youtube_url && infoJob.youtube_url !== "#" && (
+              <p className="muted" style={{ fontSize: "0.8rem", wordBreak: "break-all" }}>
+                <strong>YouTube URL:</strong> <a href={infoJob.youtube_url} target="_blank" rel="noreferrer">{infoJob.youtube_url}</a>
+              </p>
+            )}
+            {infoJob.instagram_url && (
+              <p className="muted" style={{ fontSize: "0.8rem", wordBreak: "break-all" }}>
+                <strong>Instagram URL:</strong> <a href={infoJob.instagram_url} target="_blank" rel="noreferrer">{infoJob.instagram_url}</a>
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {igViewJob && (
+        <div className="modal-backdrop" onClick={() => setIgViewJob(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Instagram Reel details</h3>
+              <button type="button" className="toast-close" onClick={() => setIgViewJob(null)}>×</button>
+            </div>
+            {igViewJob.thumbnail_path && (
+              <img
+                src={igViewJob.thumbnail_path}
+                alt={igViewJob.title}
+                style={{ width: "100%", maxHeight: "260px", objectFit: "cover", borderRadius: "10px", marginBottom: "12px" }}
+              />
+            )}
+            <p style={{ fontWeight: 700, marginBottom: "6px" }}>{igViewJob.title}</p>
+            <p className="muted" style={{ whiteSpace: "pre-wrap", fontSize: "0.86rem", maxHeight: "160px", overflowY: "auto" }}>
+              {igViewJob.instagram_caption || igViewJob.description || "No caption."}
+            </p>
+            <div className="selection-card" style={{ marginTop: "10px" }}>
+              <dl>
+                <div><dt>Status</dt><dd>{igViewJob.instagram_status || "published"}</dd></div>
+                <div><dt>Instagram Media ID</dt><dd><code>{igViewJob.instagram_media_id || "Not published yet"}</code></dd></div>
+                <div><dt>Comments</dt><dd>{igViewJob.instagram_comment_enabled !== false ? "Enabled" : "Disabled"}</dd></div>
+                <div><dt>Published / Created</dt><dd>{formatDate(igViewJob.created_at)}</dd></div>
+              </dl>
+            </div>
+            <div className="button-row form-actions-row">
+              {igViewJob.instagram_url && (
+                <a className="primary button-link" href={igViewJob.instagram_url} target="_blank" rel="noreferrer">
+                  View on Instagram ↗
+                </a>
+              )}
+              {igViewJob.video_path?.startsWith("https://") && (
+                <a className="secondary button-link" href={igViewJob.video_path} target="_blank" rel="noreferrer">
+                  Preview MP4
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {igEditJob && (
+        <div className="modal-backdrop" onClick={() => setIgEditJob(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Edit Instagram settings</h3>
+              <button type="button" className="toast-close" onClick={() => setIgEditJob(null)}>×</button>
+            </div>
+            <form onSubmit={saveIgEdit}>
+              {igEditJob.isPublished && (
+                <p className="notice warning" style={{ fontSize: "0.82rem", marginBottom: "10px" }}>
+                  Meta Graph API allows toggling <strong>Comments</strong> live on published Reels, but blocks remote caption edits. Caption edits below save as Studio notes—use{" "}
+                  {igEditJob.instagram_url ? (
+                    <a href={igEditJob.instagram_url} target="_blank" rel="noreferrer">Open on Instagram</a>
+                  ) : (
+                    "the Instagram app"
+                  )}{" "}
+                  to edit live caption text.
+                </p>
+              )}
+              <label>
+                {igEditJob.isPublished ? "Local caption / notes" : "Instagram Reels caption (max 2,200 chars)"}
+                <textarea
+                  rows={5}
+                  maxLength={2200}
+                  value={igEditJob.instagram_caption}
+                  onChange={(e) => setIgEditJob({ ...igEditJob, instagram_caption: e.target.value })}
+                />
+              </label>
+              {!igEditJob.isPublished && (
+                <label className="check" style={{ marginTop: "8px" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(igEditJob.instagram_share_to_feed)}
+                    onChange={(e) => setIgEditJob({ ...igEditJob, instagram_share_to_feed: e.target.checked })}
+                  />
+                  <span>Share Reel to main profile grid</span>
+                </label>
+              )}
+              {igEditJob.isPublished && (
+                <label className="check" style={{ marginTop: "8px" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(igEditJob.instagram_comment_enabled)}
+                    onChange={(e) => setIgEditJob({ ...igEditJob, instagram_comment_enabled: e.target.checked })}
+                  />
+                  <span>Allow comments on Instagram (updates live via Meta API)</span>
+                </label>
+              )}
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={Boolean(working)}>
+                  {working ? "Saving…" : "Save changes"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setIgEditJob(null)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const palette = [
+  "#2563eb", "#0f9f6e", "#d97706", "#db2777", "#7c3aed", "#dc2626",
+  "#0891b2", "#4f46e5", "#65a30d", "#ea580c", "#0284c7", "#9333ea",
+  "#16a34a", "#e11d48",
+];
+
+function LineChart({ points = [], label, empty = "No activity in this period.", allowExpand = true }) {
+  const [hoverIndex, setHoverIndex] = useState(null);
+  const [normalizeScale, setNormalizeScale] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [hiddenSeries, setHiddenSeries] = useState(() => new Set());
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
+  const totals = new Map();
+  const exactMap = new Map();
+  const seriesTotalMap = new Map();
+
+  points.forEach((p) => {
+    const val = Number(p.total || 0);
+    if (!Number.isFinite(val) || val <= 0) return;
+    const name = p.series || "Total";
+    const k = `${p.day}|${name}`;
+    totals.set(k, (totals.get(k) || 0) + val);
+    seriesTotalMap.set(name, (seriesTotalMap.get(name) || 0) + val);
+    if (p.exact_at && !exactMap.has(p.day)) {
+      exactMap.set(p.day, p.exact_at);
+    }
+  });
+
+  // Only include series that actually have >0 value in this period
+  const allSeries = [...seriesTotalMap.entries()]
+    .filter(([, sum]) => sum > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name]) => name);
+
+  const visibleSeries = allSeries.filter((s) => !hiddenSeries.has(s));
+  const days = [...new Set(points.filter((p) => Number(p.total || 0) > 0).map((p) => p.day))].sort();
+
+  const toggleSeries = (name) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else if (allSeries.length - next.size > 1) next.add(name);
+      return next;
+    });
+  };
+
+  const grandTotal = [...seriesTotalMap.values()].reduce((a, b) => a + b, 0);
+
+  const visibleValues = [];
+  const seriesMaxMap = new Map();
+  visibleSeries.forEach((name) => {
+    let smax = 0;
+    days.forEach((d) => {
+      const v = totals.get(`${d}|${name}`) || 0;
+      if (v > 0) {
+        visibleValues.push(v);
+        if (v > smax) smax = v;
+      }
+    });
+    seriesMaxMap.set(name, Math.max(smax, 1));
+  });
+
+  const globalMax = Math.max(...visibleValues, 1);
+  const minSeriesPeak = visibleSeries.length > 1 ? Math.min(...visibleSeries.map((s) => seriesMaxMap.get(s) || 1)) : globalMax;
+  const hasHugeSpread = visibleSeries.length > 1 && globalMax / Math.max(minSeriesPeak, 1) > 15;
+
+  const formatTick = (n) => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return String(Math.round(n));
+  };
+
+  const renderChartSvg = (isModal = false) => {
+    const W = isModal ? 1120 : 840;
+    const H = isModal ? 440 : 250;
+    const padL = 56;
+    const padR = 22;
+    const padT = 22;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xForIdx = (idx) => (days.length <= 1 ? padL + plotW / 2 : padL + (idx * plotW) / (days.length - 1));
+    const yForVal = (val, denom) => padT + plotH - (val / Math.max(denom, 1)) * plotH;
+
+    const handleMove = (e) => {
+      if (!days.length) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = ((e.clientX - rect.left) / rect.width) * W;
+      if (days.length === 1) {
+        setHoverIndex(0);
+        return;
+      }
+      let closest = 0;
+      let bestDist = Infinity;
+      days.forEach((_, idx) => {
+        const dist = Math.abs(xForIdx(idx) - relX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          closest = idx;
+        }
+      });
+      setHoverIndex(closest);
+    };
+
+    const activeDay = hoverIndex !== null && days[hoverIndex] ? days[hoverIndex] : null;
+    const activeExactIso = activeDay ? exactMap.get(activeDay) : null;
+    const activeTimestampLabel = activeExactIso
+      ? new Intl.DateTimeFormat("en-IN", {
+          timeZone: readPrefs().timezone || "Asia/Kolkata",
+          dateStyle: "medium",
+          timeStyle: "medium",
+        }).format(new Date(activeExactIso))
+      : activeDay;
+
+    const activeX = hoverIndex !== null && days.length ? xForIdx(hoverIndex) : null;
+
+    // ONLY include metrics with value > 0 in the hover tooltip (zero clutter!)
+    const activeRows = activeDay
+      ? visibleSeries
+          .map((name) => {
+            const colorIdx = allSeries.indexOf(name);
+            return {
+              name,
+              color: palette[colorIdx % palette.length],
+              value: totals.get(`${activeDay}|${name}`) || 0,
+            };
+          })
+          .filter((r) => r.value > 0)
+          .sort((a, b) => b.value - a.value)
+      : [];
+
+    const yTicks = [1, 0.75, 0.5, 0.25, 0];
+    const xLabelIdxs =
+      days.length <= 5
+        ? days.map((_, i) => i)
+        : [0, Math.floor((days.length - 1) * 0.25), Math.floor((days.length - 1) * 0.5), Math.floor((days.length - 1) * 0.75), days.length - 1];
+
+    return (
+      <div
+        className="chart-stage"
+        style={{ position: "relative", width: "100%", userSelect: "none" }}
+        onMouseMove={handleMove}
+        onMouseLeave={() => setHoverIndex(null)}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }} role="img" aria-label={label}>
+          {yTicks.map((ratio) => {
+            const y = padT + plotH * (1 - ratio);
+            const tickText = normalizeScale && visibleSeries.length > 1 ? `${Math.round(ratio * 100)}%` : formatTick(globalMax * ratio);
+            return (
+              <g key={ratio}>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="rgba(148,163,184,0.22)" strokeWidth="1" strokeDasharray={ratio === 0 ? undefined : "3 3"} />
+                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="#64748b">
+                  {tickText}
+                </text>
+              </g>
+            );
+          })}
+
+          {activeX !== null && (
+            <line x1={activeX} y1={padT} x2={activeX} y2={padT + plotH} stroke="#64748b" strokeWidth="1" strokeDasharray="3 3" />
+          )}
+
+          {visibleSeries.map((name) => {
+            const colorIdx = allSeries.indexOf(name);
+            const color = palette[colorIdx % palette.length];
+            const denom = normalizeScale && visibleSeries.length > 1 ? seriesMaxMap.get(name) || 1 : globalMax;
+            // Connect ONLY timestamps where this series actually has >0 data (clean LogicMonitor-style trend without 0-drop sawtooth!)
+            const pts = [];
+            days.forEach((d, idx) => {
+              const v = totals.get(`${d}|${name}`) || 0;
+              if (v > 0) {
+                pts.push({ x: xForIdx(idx), y: yForVal(v, denom), value: v, idx, day: d });
+              }
+            });
+            return (
+              <g key={name}>
+                {pts.length > 1 && (
+                  <polyline
+                    points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={isModal ? "1.8" : "1.35"}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+                {pts.map((p) => {
+                  const isHov = p.idx === hoverIndex;
+                  return (
+                    <circle
+                      key={p.day}
+                      cx={p.x}
+                      cy={p.y}
+                      r={isHov ? "4.8" : pts.length === 1 ? "3.8" : "2.4"}
+                      fill={color}
+                      stroke="#ffffff"
+                      strokeWidth="1.2"
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
+
+          {[...new Set(xLabelIdxs)].map((idx) => (
+            <text
+              key={idx}
+              x={xForIdx(idx)}
+              y={H - 10}
+              textAnchor={idx === 0 ? "start" : idx === days.length - 1 ? "end" : "middle"}
+              fontSize="10.5"
+              fill="#64748b"
+            >
+              {days[idx] || ""}
+            </text>
+          ))}
+        </svg>
+
+        {activeDay && activeRows.length > 0 && (
+          <div
+            style={{
+              position: "absolute",
+              top: "8px",
+              left: activeX / W > 0.62 ? "auto" : `${Math.min(Math.max((activeX / W) * 100 + 2, 4), 60)}%`,
+              right: activeX / W > 0.62 ? `${Math.min(Math.max((1 - activeX / W) * 100 + 2, 4), 60)}%` : "auto",
+              background: "rgba(15, 23, 42, 0.94)",
+              color: "#f8fafc",
+              padding: "9px 12px",
+              borderRadius: "10px",
+              fontSize: "0.78rem",
+              minWidth: "185px",
+              maxWidth: "280px",
+              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.28)",
+              pointerEvents: "none",
+              zIndex: 20,
+              border: "1px solid rgba(255,255,255,0.12)",
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: "6px", fontSize: "0.74rem", color: "#93c5fd" }}>{activeTimestampLabel}</div>
+            {activeRows.map((row) => (
+              <div key={row.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", marginTop: "3px" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: row.color, flexShrink: 0 }} />
+                  {row.name}
+                </span>
+                <strong style={{ flexShrink: 0 }}>{row.value.toLocaleString()}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderLegend = () => (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 10px", marginBottom: "10px" }}>
+      {allSeries.map((name, i) => {
+        const isHidden = hiddenSeries.has(name);
+        const sumVal = seriesTotalMap.get(name) || 0;
+        return (
+          <button
+            key={name}
+            type="button"
+            onClick={() => toggleSeries(name)}
+            title={isHidden ? `Show ${name}` : `Hide ${name}`}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "3px 8px",
+              borderRadius: "6px",
+              border: "1px solid var(--line, #e2e8f0)",
+              background: isHidden ? "transparent" : "var(--surface-subtle, #f8fafc)",
+              color: "inherit",
+              opacity: isHidden ? 0.42 : 1,
+              fontSize: "0.74rem",
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: palette[i % palette.length], flexShrink: 0 }} />
+            <span>{name}</span>
+            <strong style={{ fontSize: "0.72rem", opacity: 0.78 }}>{formatTick(sumVal)}</strong>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="chart">
+      <div className="chart-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <span style={{ fontWeight: 600 }}>{label}</span>
+          {hasHugeSpread && (
+            <button
+              type="button"
+              onClick={() => setNormalizeScale(!normalizeScale)}
+              style={{
+                padding: "3px 9px",
+                borderRadius: "6px",
+                border: "1px solid var(--line, #cbd5e1)",
+                background: normalizeScale ? "rgba(37, 99, 235, 0.1)" : "transparent",
+                color: normalizeScale ? "#2563eb" : "inherit",
+                fontSize: "0.74rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {normalizeScale ? "Scale: Normalized %" : "Scale: Raw"}
+            </button>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <strong style={{ fontSize: "1.15rem" }}>{grandTotal.toLocaleString()}</strong>
+          {allowExpand && allSeries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              title="Expand chart to full window"
+              style={{
+                padding: "4px 9px",
+                borderRadius: "7px",
+                border: "1px solid var(--line, #cbd5e1)",
+                background: "var(--surface-subtle, #f8fafc)",
+                color: "inherit",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              ⤢ Expand
+            </button>
+          )}
+        </div>
+      </div>
+
+      {allSeries.length > 0 ? (
+        <>
+          {renderLegend()}
+          {renderChartSvg(false)}
+        </>
+      ) : (
+        <div className="chart-empty">{empty}</div>
+      )}
+
+      {expanded && (
+        <div
+          className="modal-backdrop"
+          style={{ position: "fixed", inset: 0, zIndex: 9000, background: "rgba(15, 23, 42, 0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: "18px" }}
+          onClick={() => setExpanded(false)}
+        >
+          <div
+            className="panel"
+            style={{
+              width: "min(96vw, 1360px)",
+              maxHeight: "92vh",
+              overflowY: "auto",
+              padding: "22px 24px",
+              borderRadius: "16px",
+              background: "var(--surface, #ffffff)",
+              boxShadow: "0 24px 64px rgba(15, 23, 42, 0.35)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "14px" }}>
+              <div>
+                <span className="section-label">FULL-WINDOW METRICS VIEW</span>
+                <h3 style={{ margin: "2px 0 0" }}>{label}</h3>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                {hasHugeSpread && (
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setNormalizeScale(!normalizeScale)}
+                  >
+                    {normalizeScale ? "Switch to Raw Values" : "Switch to Normalized %"}
+                  </button>
+                )}
+                {hiddenSeries.size > 0 && (
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setHiddenSeries(new Set())}
+                  >
+                    Show all ({allSeries.length})
+                  </button>
+                )}
+                <button type="button" className="secondary compact-btn" onClick={() => setExpanded(false)}>
+                  ✕ Close
+                </button>
+              </div>
+            </div>
+            {renderLegend()}
+            {renderChartSvg(true)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Analytics({ data, reload, session, notify, refreshing = false, onBusyChange }) {
+  const [subTab, setSubTab] = useState("system");
+  const [range, setRange] = useState("24h");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [provider, setProvider] = useState("all");
+  const [metric, setMetric] = useState("all");
+
+  const [ytData, setYtData] = useState(null);
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytPeriod, setYtPeriod] = useState("all");
+  const [ytPrivacy, setYtPrivacy] = useState("all");
+  const [ytSource, setYtSource] = useState("all");
+  const [ytSort, setYtSort] = useState("views");
+  const [ytQuery, setYtQuery] = useState("");
+
+  const [igData, setIgData] = useState(null);
+  const [igLoading, setIgLoading] = useState(false);
+  const [igPeriod, setIgPeriod] = useState("all");
+  const [igType, setIgType] = useState("all");
+  const [igSource, setIgSource] = useState("all");
+  const [igSort, setIgSort] = useState("views");
+  const [igQuery, setIgQuery] = useState("");
+
+  const loadYoutubeStats = useCallback(async () => {
+    if (!session) return;
+    setYtLoading(true);
+    try {
+      const res = await callApi("youtube_analytics", {}, session);
+      setYtData(res);
+    } catch (e) {
+      notify?.(e.message, "error");
+    } finally {
+      setYtLoading(false);
+    }
+  }, [session, notify]);
+
+  useEffect(() => {
+    if (subTab === "youtube" && !ytData && !ytLoading) {
+      loadYoutubeStats();
+    }
+  }, [subTab, ytData, ytLoading, loadYoutubeStats]);
+
+  const loadInstagramStats = useCallback(async () => {
+    if (!session) return;
+    setIgLoading(true);
+    try {
+      const res = await callApi("instagram_analytics", {}, session);
+      setIgData(res);
+    } catch (e) {
+      notify?.(e.message, "error");
+    } finally {
+      setIgLoading(false);
+    }
+  }, [session, notify]);
+
+  useEffect(() => {
+    if (subTab === "instagram" && !igData && !igLoading) {
+      loadInstagramStats();
+    }
+  }, [subTab, igData, igLoading, loadInstagramStats]);
+
+  const applyFilters = () => {
+    const daysMap = { "1d": 1, "2d": 2, "7d": 7, week: 7, month: 30 };
+    reload({
+      range,
+      days: daysMap[range] || 1,
+      start_at: range === "custom" && customStart ? new Date(customStart).toISOString() : undefined,
+      end_at: range === "custom" && customEnd ? new Date(customEnd).toISOString() : undefined,
+      provider,
+      metric,
+      timezone: readPrefs().timezone || "Asia/Kolkata",
+    });
+  };
+
+  const ytFilteredVideos = (ytData?.videos || [])
+    .filter((v) => {
+      if (ytPrivacy !== "all" && v.privacy !== ytPrivacy) return false;
+      if (ytSource !== "all" && v.source !== ytSource) return false;
+      if (ytQuery && !String(v.title || "").toLowerCase().includes(ytQuery.toLowerCase())) return false;
+      if (ytPeriod !== "all" && v.published_at) {
+        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const cutoff = Date.now() - (daysMap[ytPeriod] || 3650) * 86400_000;
+        if (new Date(v.published_at).getTime() < cutoff) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (ytSort === "likes") return b.likes - a.likes;
+      if (ytSort === "comments") return b.comments - a.comments;
+      if (ytSort === "newest") return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
+      return b.views - a.views;
+    });
+
+  const filteredViews = ytFilteredVideos.reduce((s, v) => s + v.views, 0);
+  const filteredLikes = ytFilteredVideos.reduce((s, v) => s + v.likes, 0);
+  const filteredComments = ytFilteredVideos.reduce((s, v) => s + v.comments, 0);
+  const engagementPct = filteredViews > 0 ? (((filteredLikes + filteredComments) / filteredViews) * 100).toFixed(2) : "0.00";
+
+  const ytTimelinePoints = [...ytFilteredVideos]
+    .filter((v) => v.published_at)
+    .sort((a, b) => new Date(a.published_at).getTime() - new Date(b.published_at).getTime())
+    .flatMap((v) => {
+      const slot = String(v.published_at).slice(0, 10);
+      return [
+        { day: slot, exact_at: v.published_at, series: "Video views", total: v.views },
+        { day: slot, exact_at: v.published_at, series: "Likes", total: v.likes },
+      ];
+    });
+
+  const topTenVideos = [...ytFilteredVideos].sort((a, b) => b.views - a.views).slice(0, 8);
+  const maxTopViews = Math.max(...topTenVideos.map((v) => v.views), 1);
+
+  const igFilteredMedia = (igData?.media || [])
+    .filter((m) => {
+      if (igType !== "all" && m.media_type !== igType) return false;
+      if (igSource !== "all" && m.source !== igSource) return false;
+      if (igQuery && !`${m.title || ""} ${m.caption || ""}`.toLowerCase().includes(igQuery.toLowerCase())) return false;
+      if (igPeriod !== "all" && m.published_at) {
+        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const cutoff = Date.now() - (daysMap[igPeriod] || 3650) * 86400_000;
+        if (new Date(m.published_at).getTime() < cutoff) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (igSort === "reach") return b.reach - a.reach;
+      if (igSort === "likes") return b.likes - a.likes;
+      if (igSort === "shares") return b.shares - a.shares;
+      if (igSort === "saved") return b.saved - a.saved;
+      if (igSort === "comments") return b.comments - a.comments;
+      if (igSort === "newest") return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
+      return b.views - a.views;
+    });
+
+  const igViews = igFilteredMedia.reduce((s, m) => s + m.views, 0);
+  const igReach = igFilteredMedia.reduce((s, m) => s + m.reach, 0);
+  const igLikes = igFilteredMedia.reduce((s, m) => s + m.likes, 0);
+  const igComments = igFilteredMedia.reduce((s, m) => s + m.comments, 0);
+  const igShares = igFilteredMedia.reduce((s, m) => s + m.shares, 0);
+  const igSaves = igFilteredMedia.reduce((s, m) => s + m.saved, 0);
+  const igEngPct =
+    igReach > 0 ? (((igLikes + igComments + igShares + igSaves) / igReach) * 100).toFixed(2) : "0.00";
+
+  const igTimelinePoints = [...igFilteredMedia]
+    .filter((m) => m.published_at)
+    .sort((a, b) => new Date(a.published_at).getTime() - new Date(b.published_at).getTime())
+    .flatMap((m) => {
+      const slot = String(m.published_at).slice(0, 10);
+      return [
+        { day: slot, exact_at: m.published_at, series: "Views", total: m.views },
+        { day: slot, exact_at: m.published_at, series: "Reach", total: m.reach },
+        { day: slot, exact_at: m.published_at, series: "Likes", total: m.likes },
+      ];
+    });
+
+  const topIgPosts = [...igFilteredMedia].sort((a, b) => b.views - a.views).slice(0, 8);
+  const maxTopIgViews = Math.max(...topIgPosts.map((m) => m.views), 1);
+
+  useEffect(() => {
+    const busyNow = Boolean(ytLoading || igLoading);
+    onBusyChange?.(busyNow);
+    return () => onBusyChange?.(false);
+  }, [ytLoading, igLoading, onBusyChange]);
+
+  if (refreshing && (!data || (!data.summary?.length && !data.usage_daily?.length && !data.events_log?.length))) {
+    return <PageStructureSkeleton page="Analytics" />;
+  }
+
+  return (
+    <>
+      <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+        <div className="lm-tabs" style={{ marginBottom: 0 }}>
+          <button type="button" className={subTab === "system" ? "active" : ""} onClick={() => setSubTab("system")}>
+            AI & Token Analytics
+          </button>
+          <button type="button" className={subTab === "youtube" ? "active" : ""} onClick={() => setSubTab("youtube")}>
+            ▶ YouTube Views & Engagement
+          </button>
+          <button type="button" className={subTab === "instagram" ? "active" : ""} onClick={() => setSubTab("instagram")}>
+            📸 Instagram Views & Engagement
+          </button>
+        </div>
+        {subTab === "youtube" && (
+          <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={loadYoutubeStats}>
+            {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
+          </button>
+        )}
+        {subTab === "instagram" && (
+          <button type="button" className="secondary compact-btn" disabled={igLoading} onClick={loadInstagramStats}>
+            {igLoading ? "Refreshing Instagram…" : "↻ Refresh Instagram Stats"}
+          </button>
+        )}
+      </div>
+
+      {subTab === "instagram" ? (
+        <>
+          <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
+              <label>
+                Published period
+                <select value={igPeriod} onChange={(e) => setIgPeriod(e.target.value)}>
+                  <option value="all">All time</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="365d">Last 1 year</option>
+                </select>
+              </label>
+              <label>
+                Format
+                <select value={igType} onChange={(e) => setIgType(e.target.value)}>
+                  <option value="all">All formats</option>
+                  <option value="REELS">Reels</option>
+                  <option value="FEED">Feed</option>
+                  <option value="CAROUSEL_ALBUM">Carousel</option>
+                </select>
+              </label>
+              <label>
+                Origin
+                <select value={igSource} onChange={(e) => setIgSource(e.target.value)}>
+                  <option value="all">All account posts</option>
+                  <option value="studio">Created by Studio</option>
+                  <option value="external">External Instagram uploads</option>
+                </select>
+              </label>
+              <label>
+                Sort by
+                <select value={igSort} onChange={(e) => setIgSort(e.target.value)}>
+                  <option value="views">Highest views</option>
+                  <option value="reach">Highest reach</option>
+                  <option value="likes">Most likes</option>
+                  <option value="shares">Most shares</option>
+                  <option value="saved">Most saves</option>
+                  <option value="comments">Most comments</option>
+                  <option value="newest">Newest published</option>
+                </select>
+              </label>
+              <label style={{ flex: "1 1 200px" }}>
+                Search caption
+                <input value={igQuery} onChange={(e) => setIgQuery(e.target.value)} placeholder="Filter by caption…" />
+              </label>
+            </div>
+          </section>
+
+          {igData?.account && (
+            <section className="metrics-grid">
+              <Metric
+                label="Filtered Views"
+                value={igViews.toLocaleString()}
+                hint={`Reach: ${igReach.toLocaleString()} · @${igData.account.username}`}
+              />
+              <Metric
+                label="Followers"
+                value={igData.account.followers.toLocaleString()}
+                hint={`Total posts: ${igData.account.media_count.toLocaleString()}`}
+              />
+              <Metric
+                label="Likes / Shares / Saves"
+                value={`${igLikes.toLocaleString()} / ${igShares.toLocaleString()} / ${igSaves.toLocaleString()}`}
+                hint={`Comments: ${igComments.toLocaleString()} · Eng rate: ${igEngPct}%`}
+              />
+              <Metric
+                label="Matched Posts"
+                value={`${igFilteredMedia.length} of ${igData.media?.length || 0}`}
+                hint={`Avg ${igFilteredMedia.length ? Math.round(igViews / igFilteredMedia.length).toLocaleString() : 0} views/post`}
+              />
+            </section>
+          )}
+
+          <section className="analytics-grid" style={{ marginTop: "16px" }}>
+            <article className="panel">
+              <LineChart
+                points={igTimelinePoints}
+                label="Views, reach & likes across publish dates (hover for details)"
+                empty="No matching Instagram posts in this filter."
+              />
+            </article>
+
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Top performing Reels & posts (views)</span>
+                <strong>{igViews.toLocaleString()} total</strong>
+              </div>
+              {topIgPosts.map((m) => (
+                <div key={m.media_id} style={{ margin: "12px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: ".83rem", marginBottom: "4px" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {m.title} <small className="muted">({m.media_type})</small>
+                    </span>
+                    <strong>{m.views.toLocaleString()}</strong>
+                  </div>
+                  <progress style={{ width: "100%", height: "8px", accentColor: "#db2777" }} max={maxTopIgViews} value={m.views} />
+                </div>
+              ))}
+              {!topIgPosts.length && <p className="muted">No posts match the current filters.</p>}
+            </article>
+          </section>
+
+          <section className="panel" style={{ marginTop: "16px" }}>
+            <span className="section-label">INSTAGRAM ACCOUNT BREAKDOWN</span>
+            <h2>Views, reach, likes, shares, saves & Studio origin ({igFilteredMedia.length})</h2>
+            {igLoading && !igData ? (
+              <PageStructureSkeleton page="Analytics" />
+            ) : igFilteredMedia.length ? (
+              <div className="table-scroll">
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Reel / Post</th>
+                      <th>Origin</th>
+                      <th>Published</th>
+                      <th>Views</th>
+                      <th>Reach</th>
+                      <th>Likes</th>
+                      <th>Comments</th>
+                      <th>Shares</th>
+                      <th>Saves</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {igFilteredMedia.map((m) => (
+                      <tr key={m.media_id}>
+                        <td style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          {m.thumbnail && (
+                            <img src={m.thumbnail} alt="" style={{ width: "36px", height: "44px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }} />
+                          )}
+                          <a href={m.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{m.title}</a>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: "0.76rem", fontWeight: 600, color: m.source === "studio" ? "#db2777" : "#64748b" }}>
+                            {m.source === "studio" ? "✨ Studio" : "📸 External"}
+                          </span>
+                        </td>
+                        <td>{formatDate(m.published_at)}</td>
+                        <td><strong>{m.views.toLocaleString()}</strong></td>
+                        <td>{m.reach.toLocaleString()}</td>
+                        <td>{m.likes.toLocaleString()}</td>
+                        <td>{m.comments.toLocaleString()}</td>
+                        <td>{m.shares.toLocaleString()}</td>
+                        <td>{m.saved.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">No posts match your filter—or add INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN in Secrets.</p>
+            )}
+          </section>
+        </>
+      ) : subTab === "youtube" ? (
+        <>
+          <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
+              <label>
+                Published period
+                <select value={ytPeriod} onChange={(e) => setYtPeriod(e.target.value)}>
+                  <option value="all">All time</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="365d">Last 1 year</option>
+                </select>
+              </label>
+              <label>
+                Privacy
+                <select value={ytPrivacy} onChange={(e) => setYtPrivacy(e.target.value)}>
+                  <option value="all">All (Public + Private + Unlisted)</option>
+                  <option value="public">Public only</option>
+                  <option value="private">Private only</option>
+                  <option value="unlisted">Unlisted only</option>
+                </select>
+              </label>
+              <label>
+                Origin
+                <select value={ytSource} onChange={(e) => setYtSource(e.target.value)}>
+                  <option value="all">All channel videos</option>
+                  <option value="studio">Created by Studio</option>
+                  <option value="external">External YouTube uploads</option>
+                </select>
+              </label>
+              <label>
+                Sort by
+                <select value={ytSort} onChange={(e) => setYtSort(e.target.value)}>
+                  <option value="views">Highest views</option>
+                  <option value="likes">Most likes</option>
+                  <option value="comments">Most comments</option>
+                  <option value="newest">Newest published</option>
+                </select>
+              </label>
+              <label style={{ flex: "1 1 200px" }}>
+                Search video
+                <input value={ytQuery} onChange={(e) => setYtQuery(e.target.value)} placeholder="Filter by title…" />
+              </label>
+            </div>
+          </section>
+
+          {ytData?.channel && (
+            <section className="metrics-grid">
+              <Metric
+                label="Filtered Video Views (Incl. Private)"
+                value={filteredViews.toLocaleString()}
+                hint={`Public-only counter: ${(ytData.channel.public_channel_views ?? 0).toLocaleString()} · Channel: ${ytData.channel.title}`}
+              />
+              <Metric label="Subscribers" value={ytData.channel.subscribers.toLocaleString()} />
+              <Metric
+                label="Likes & Comments"
+                value={`${filteredLikes.toLocaleString()} / ${filteredComments.toLocaleString()}`}
+                hint={`Engagement rate: ${engagementPct}%`}
+              />
+              <Metric
+                label="Matched Videos"
+                value={`${ytFilteredVideos.length} of ${ytData.videos?.length || 0}`}
+                hint={`Avg ${ytFilteredVideos.length ? Math.round(filteredViews / ytFilteredVideos.length).toLocaleString() : 0} views/video`}
+              />
+            </section>
+          )}
+
+          <section className="analytics-grid" style={{ marginTop: "16px" }}>
+            <article className="panel">
+              <LineChart
+                points={ytTimelinePoints}
+                label="Views & likes across publish dates (hover for details)"
+                empty="No matching YouTube videos in this filter."
+              />
+            </article>
+
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Top performing videos (views)</span>
+                <strong>{filteredViews.toLocaleString()} total</strong>
+              </div>
+              {topTenVideos.map((v) => (
+                <div key={v.video_id} style={{ margin: "12px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: ".83rem", marginBottom: "4px" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {v.title} <small className="muted">({v.privacy})</small>
+                    </span>
+                    <strong>{v.views.toLocaleString()}</strong>
+                  </div>
+                  <progress style={{ width: "100%", height: "8px", accentColor: "#2563eb" }} max={maxTopViews} value={v.views} />
+                </div>
+              ))}
+              {!topTenVideos.length && <p className="muted">No videos match the current filters.</p>}
+            </article>
+          </section>
+
+          <section className="panel" style={{ marginTop: "16px" }}>
+            <span className="section-label">YOUTUBE CHANNEL VIDEO BREAKDOWN</span>
+            <h2>Video views, likes, privacy & Studio origin ({ytFilteredVideos.length})</h2>
+            {ytLoading && !ytData ? (
+              <PageStructureSkeleton page="Analytics" />
+            ) : ytFilteredVideos.length ? (
+              <div className="table-scroll">
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Video</th>
+                      <th>Origin</th>
+                      <th>Published</th>
+                      <th>Privacy</th>
+                      <th>Views</th>
+                      <th>Likes</th>
+                      <th>Comments</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ytFilteredVideos.map((v) => (
+                      <tr key={v.video_id}>
+                        <td style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          {v.thumbnail && (
+                            <img src={v.thumbnail} alt="" style={{ width: "44px", height: "32px", objectFit: "cover", borderRadius: "6px", flexShrink: 0 }} />
+                          )}
+                          <a href={v.url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{v.title}</a>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: "0.76rem", fontWeight: 600, color: v.source === "studio" ? "#2563eb" : "#64748b" }}>
+                            {v.source === "studio" ? "✨ Studio" : "▶ External"}
+                          </span>
+                        </td>
+                        <td>{formatDate(v.published_at)}</td>
+                        <td><StatusPill status={v.privacy === "public" ? "active" : "paused"} label={v.privacy} /></td>
+                        <td><strong>{v.views.toLocaleString()}</strong></td>
+                        <td>{v.likes.toLocaleString()}</td>
+                        <td>{v.comments.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">No videos match your filter—or add YOUTUBE_TOKEN_JSON in Secrets.</p>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <section className="panel filter-bar">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end" }}>
+              <label>
+                Time window
+                <select value={range} onChange={(e) => setRange(e.target.value)}>
+                  <option value="1h">Last 1 hour</option>
+                  <option value="2h">Last 2 hours</option>
+                  <option value="12h">Last 12 hours</option>
+                  <option value="24h">Last 24 hours</option>
+                  <option value="1d">1 day (24h)</option>
+                  <option value="2d">2 days (48h)</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="week">Week (7 days)</option>
+                  <option value="month">Month (30 days)</option>
+                  <option value="custom">Custom date & time</option>
+                </select>
+              </label>
+
+              {range === "custom" && (
+                <>
+                  <label>
+                    From
+                    <input type="datetime-local" value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
+                  </label>
+                  <label>
+                    To
+                    <input type="datetime-local" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
+                  </label>
+                </>
+              )}
+              <label>
+                Provider
+                <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  <option value="all">All providers</option>
+                  {(data.providers || []).map((x) => (
+                    <option key={x} value={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Metric
+                <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+                  <option value="all">All metrics</option>
+                  {(data.metrics || []).map((x) => (
+                    <option key={x} value={x}>{x.replaceAll("_", " ")}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <button className="primary" onClick={applyFilters}>Apply filters</button>
+          </section>
+
+          {refreshing && !(data.summary || []).length ? (
+            <PageStructureSkeleton page="Analytics" />
+          ) : (
+            <section className="metrics-grid compact-metrics">
+            {(data.summary || []).slice(0, 4).map((s) => (
+              <Metric
+                key={s.provider + s.metric}
+                label={`${s.provider} · ${s.metric.replaceAll("_", " ")}`}
+                value={Number(s.total).toLocaleString()}
+              />
+            ))}
+          </section>
+          )}
+
+          <section className="analytics-grid">
+            <article className="panel" style={{ gridColumn: "1 / -1" }}>
+              <LineChart points={data.usage_daily || []} label="Provider usage over time (click legend to toggle · hover for exact time)" />
+            </article>
+            <article className="panel">
+              <LineChart points={data.job_daily || []} label="Video outcomes over time" />
+            </article>
+            <article className="panel">
+              <LineChart points={data.failure_daily || []} label="Failures over time by reason" empty="No failures in this period." />
+            </article>
+            <article className="panel">
+              <div className="chart-heading">
+                <span>Failure reasons</span>
+                <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
+              </div>
+              {(data.failures || []).map((row) => (
+                <div key={row.reason} style={{ margin: "14px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
+                    <span>{row.reason}</span>
+                    <strong>{row.total}</strong>
+                  </div>
+                  <progress
+                    style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
+                    max={Math.max(...data.failures.map((r) => r.total), 1)}
+                    value={row.total}
+                  />
+                </div>
+              ))}
+              {!data.failures?.length && <p className="muted">No failures in this period.</p>}
+            </article>
+          </section>
+
+          <section className="panel" style={{ marginTop: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+              <div>
+                <span className="section-label">PROVIDER FAILOVER &amp; ROUTING MONITOR</span>
+                <h2 style={{ margin: "2px 0 0" }}>AI &amp; Voice Failovers ({data.failovers?.length || 0})</h2>
+              </div>
+              {(!data.failovers || data.failovers.length === 0) && (
+                <span className="pill" style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>
+                  ✓ Zero failovers in this window (100% primary provider)
+                </span>
+              )}
+            </div>
+            {data.failovers?.length > 0 ? (
+              <div className="table-scroll" style={{ maxHeight: "240px", overflowY: "auto" }}>
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Exact Time</th>
+                      <th>Type</th>
+                      <th>Failover Route &amp; Reason (From → To)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.failovers.map((fo, idx) => (
+                      <tr key={`${fo.created_at}-${idx}`}>
+                        <td>{formatDate(fo.created_at)}</td>
+                        <td><strong>{fo.provider === "llm_failover" ? "AI Writer Failover" : `${fo.provider} fallback`}</strong></td>
+                        <td>{fo.details || "Switched to backup provider"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                Every request ran directly on your selected AI Director &amp; Voice engine without shifting providers. If a provider ever hits a quota/network error and shifts to a backup, the exact timestamp, target model, and reason appear here.
+              </p>
+            )}
+          </section>
+
+          {data.events_log?.length > 0 && (
+            <section className="panel" style={{ marginTop: "20px" }}>
+              <span className="section-label">EXACT TOKEN & API TRANSACTIONS</span>
+              <h2>Timestamped usage log ({data.events_log.length})</h2>
+              <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
+                <table className="lm-table">
+                  <thead>
+                    <tr>
+                      <th>Exact Timestamp</th>
+                      <th>Provider</th>
+                      <th>Metric</th>
+                      <th>Amount</th>
+                      <th>Model / Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.events_log.slice(0, 80).map((ev, idx) => (
+                      <tr key={`${ev.created_at}-${idx}`}>
+                        <td>
+                          {new Intl.DateTimeFormat("en-IN", {
+                            timeZone: readPrefs().timezone || "Asia/Kolkata",
+                            dateStyle: "medium",
+                            timeStyle: "medium",
+                          }).format(new Date(ev.created_at))}
+                        </td>
+                        <td><strong>{ev.provider}</strong></td>
+                        <td>{String(ev.metric || "").replaceAll("_", " ")}</td>
+                        <td><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
+                        <td className="muted">{ev.details || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function Voices({ voices, session, reload, notify }) {
+  const [filter, setFilter] = useState("All");
+  const [form, setForm] = useState({ name: "", language: "English", voice_id: "" });
+  const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const filtered = voices.filter((v) => filter === "All" || v.language === filter);
+  const isCustomVoice = (v) => v.provider === "ElevenLabs" || typeof v.id === "number" || /^\d+$/.test(String(v.id));
+
+  const add = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await callApi("add_voice", form, session);
+      notify("Voice profile saved.");
+      setForm({ name: "", language: "English", voice_id: "" });
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveEdit = async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await callApi(
+        "update_voice",
+        { id: editing.id, name: editing.name, language: editing.language, voice_id: editing.voice_id },
+        session
+      );
+      notify(`Updated voice profile "${editing.name}".`);
+      setEditing(null);
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeVoice = async (voice) => {
+    if (!confirm(`Remove custom voice "${voice.name}"?`)) return;
+    setBusy(true);
+    try {
+      await callApi("delete_voice", { id: voice.id }, session);
+      notify(`Removed voice profile "${voice.name}".`);
+      if (editing?.id === voice.id) setEditing(null);
+      await reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <section className="panel voices-panel">
+        <div className="panel-heading">
+          <div>
+            <span className="section-label">VOICE LIBRARY</span>
+            <h2>Choose and manage voices</h2>
+          </div>
+          <div className="segmented small">
+            {["All", "Hindi", "English", "Multilingual"].map((x) => (
+              <button key={x} type="button" className={filter === x ? "active" : ""} onClick={() => setFilter(x)}>
+                {x}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="voice-grid">
+          {filtered.map((v) => {
+            const custom = isCustomVoice(v);
+            return (
+              <article className="voice-card" key={v.id}>
+                <span className="voice-avatar">{v.name.slice(0, 2).toUpperCase()}</span>
+                <div className="voice-info">
+                  <strong>{v.name}</strong>
+                  <p>{v.language} · {v.provider || "Saved profile"}</p>
+                  {custom && v.voice_id && <small className="voice-id-chip">ID: {v.voice_id}</small>}
+                </div>
+                {custom && (
+                  <div className="voice-actions">
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      disabled={busy}
+                      onClick={() => setEditing({ id: v.id, name: v.name, language: v.language || "English", voice_id: v.voice_id || "" })}
+                    >
+                      Edit
+                    </button>
+                    <button type="button" className="danger compact-btn" disabled={busy} onClick={() => removeVoice(v)}>
+                      Remove
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+
+        {editing && (
+          <form className="inline-reset voice-edit-box" onSubmit={saveEdit}>
+            <h3>Edit ElevenLabs voice profile</h3>
+            <div className="two-col">
+              <label>
+                Name
+                <input required value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+              </label>
+              <label>
+                Language
+                <select value={editing.language} onChange={(e) => setEditing({ ...editing, language: e.target.value })}>
+                  <option>English</option>
+                  <option>Hindi</option>
+                  <option>Multilingual</option>
+                </select>
+              </label>
+              <label className="span-two">
+                ElevenLabs voice ID
+                <input required value={editing.voice_id} onChange={(e) => setEditing({ ...editing, voice_id: e.target.value })} />
+              </label>
+            </div>
+            <div className="button-row form-actions-row">
+              <button className="primary" disabled={busy}>Save changes</button>
+              <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <details className="panel collapsible" open>
+        <summary>Add an ElevenLabs voice profile</summary>
+        <form className="details-body two-col" onSubmit={add}>
+          <label>
+            Name
+            <input required placeholder="e.g. Roger (English)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <label>
+            Language
+            <select value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
+              <option>English</option>
+              <option>Hindi</option>
+              <option>Multilingual</option>
+            </select>
+          </label>
+          <label className="span-two">
+            ElevenLabs voice ID
+            <input required placeholder="Paste voice ID from ElevenLabs" value={form.voice_id} onChange={(e) => setForm({ ...form, voice_id: e.target.value })} />
+          </label>
+          <div className="span-two form-actions-row">
+            <button className="primary" disabled={busy}>Save voice</button>
+          </div>
+        </form>
+      </details>
+    </>
+  );
+}
+
+function Customization({ settings, session, reload, notify, navigate }) {
+  const [form, setForm] = useState(() => ({
+    ...emptyStore.settings,
+    ...(settings || {}),
+    cities: parseCities(settings),
+  }));
+  const [editorialSeed, setEditorialSeed] = useState("");
+  const [ideaBusy, setIdeaBusy] = useState(false);
+
+  useEffect(() => {
+    setForm({
+      ...emptyStore.settings,
+      ...(settings || {}),
+      cities: parseCities(settings),
+    });
+  }, [settings]);
+
+  const change = (k, v) => setForm((x) => ({ ...x, [k]: v }));
+  const providerConfig = buildProviderConfig(form);
+  const cinematicModels = buildCinematicModels(form);
+  const selectedProvider = form.llm_provider || "groq";
+  const providerMeta = providerConfig[selectedProvider] || BASE_PROVIDER_CONFIG.groq;
+
+  const currentModelField = String(selectedProvider).startsWith("custom:")
+    ? "custom_active_model"
+    : selectedProvider === "anthropic"
+    ? "anthropic_model"
+    : selectedProvider === "groq"
+    ? "groq_model"
+    : selectedProvider === "openrouter"
+    ? "openrouter_model"
+    : selectedProvider === "openai"
+    ? "openai_model"
+    : "gemini_model";
+
+  const currentModelValue = String(selectedProvider).startsWith("custom:")
+    ? form.custom_ai_models?.[selectedProvider] || providerMeta.defaultModel
+    : form[currentModelField] || providerMeta.defaultModel;
+
+  const generateEditorialRule = async () => {
+    setIdeaBusy(true);
+    try {
+      const rawSeed = editorialSeed.trim();
+      const isAutoDur = form.duration === "auto" || String(form.duration) === "0";
+      const effDur = isAutoDur ? "auto" : Math.max(20, Number(form.duration || 45));
+      const durDesc = isAutoDur ? "flexible Auto-duration (20s+ scaled dynamically to story depth — never artificially capped at 60s)" : `${effDur}-second (${Math.max(4, Math.round(Number(effDur) / 7.5))} scene beats)`;
+      const pacingSpec = buildDurationPacingDirective(effDur, form.audio_language, false, rawSeed);
+      const expandedSeed = rawSeed
+        ? `User request: "${rawSeed}". Expand this (even if 1 word, entertainment, news, sports, or explainer) into a complete, actionable ${durDesc} broadcast editorial & pacing rule in ${form.audio_language} covering hook style, beat-by-beat factual depth with real names/dates, visual framing, and closing CTA. ${pacingSpec}`
+        : `Create a high-retention ${durDesc} broadcast editorial rule for ${form.country || "IN"} in ${form.audio_language} covering news, entertainment, tech, and culture with real verified facts. ${pacingSpec}`;
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "editorial",
+          editorial_seed: expandedSeed,
+          current_guidance: rawSeed ? "" : (form.editorial_rule || ""),
+          cities: form.cities,
+          country: form.country,
+          duration: effDur,
+          duration_mode: isAutoDur ? "auto" : "fixed",
+          audio_language: form.audio_language,
+          llm_provider: selectedProvider,
+          llm_model: currentModelValue,
+        },
+        session
+      );
+      if (res.guidance) {
+        change("editorial_rule", res.guidance);
+        notify(`Generated ${formatDurationTag(effDur)} editorial rule from "${rawSeed || "defaults"}"! Click Save customization to keep it.`);
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
+  const save = async (e) => {
+    e.preventDefault();
+    try {
+      const nextCustomModels = String(selectedProvider).startsWith("custom:")
+        ? { ...(form.custom_ai_models || {}), [selectedProvider]: currentModelValue }
+        : form.custom_ai_models || {};
+
+      const payload = {
+        ...form,
+        cities: form.cities,
+        city: form.cities.join(", "),
+        custom_ai_models: nextCustomModels,
+        active_model: currentModelValue,
+      };
+      await callApi("save_settings", { settings: payload }, session);
+      notify(`Saved ${providerMeta.label} (${currentModelValue}) · ${formatDurationTag(form.duration)} default.`);
+      reload();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save}>
+      <details className="panel collapsible" open>
+        <summary>1. Default video output (used by Scheduled runs, Generate form & AI Rule)</summary>
+        <div className="details-body two-col">
+          <label>
+            Audio
+            <select value={form.audio_language} onChange={(e) => change("audio_language", e.target.value)}>
+              <option>English</option>
+              <option>Hindi</option>
+            </select>
+          </label>
+          <label>
+            Subtitles / Captions
+            <select value={form.subtitle_language} onChange={(e) => change("subtitle_language", e.target.value)}>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+              <option value="None">None (No captions on video)</option>
+            </select>
+          </label>
+          <label>
+            Privacy
+            <select value={form.privacy} onChange={(e) => change("privacy", e.target.value)}>
+              <option>private</option>
+              <option>unlisted</option>
+              <option>public</option>
+            </select>
+          </label>
+          <DurationPicker
+            label="Default duration (20s+ or auto)"
+            value={form.duration}
+            onChange={(val) => change("duration", val)}
+          />
+          <div className="span-two" style={{ display: "flex", flexWrap: "wrap", gap: "18px", paddingTop: "6px" }}>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={form.publish_to_youtube !== false}
+                onChange={(e) => change("publish_to_youtube", e.target.checked)}
+              />
+              <span>▶ Default publish to YouTube Shorts</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.publish_to_instagram)}
+                onChange={(e) => change("publish_to_instagram", e.target.checked)}
+              />
+              <span>📸 Default publish to Instagram Professional Account (Reels)</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={form.instagram_share_to_feed !== false}
+                onChange={(e) => change("instagram_share_to_feed", e.target.checked)}
+              />
+              <span>Share Reels to Instagram main grid</span>
+            </label>
+          </div>
+        </div>
+      </details>
+
+      <details className="panel collapsible" open>
+        <summary>2. Content, country, multi-city coverage & editorial rule</summary>
+        <div className="details-body two-col">
+          <label>
+            Country
+            <select value={form.country || "IN"} onChange={(e) => change("country", e.target.value)}>
+              <option value="IN">India (IN)</option>
+              <option value="US">United States (US)</option>
+              <option value="GB">United Kingdom (GB)</option>
+              <option value="AE">UAE (AE)</option>
+              <option value="SG">Singapore (SG)</option>
+            </select>
+          </label>
+          <div className="span-two">
+            <label>
+              Cities <span className="optional">(add multiple cities or leave empty for entire nation)</span>
+              <CityMultiInput cities={form.cities || []} country={form.country || "IN"} onChange={(next) => change("cities", next)} />
+            </label>
+          </div>
+          <div className="span-two idea-field-block">
+            <label style={{ marginBottom: "4px" }}>
+              Rule prompt / style direction <span className="optional">(uses {form.audio_language} · {formatDurationTag(form.duration)} · {form.country || "IN"} above)</span>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
+                <input
+                  style={{ flex: "1 1 280px" }}
+                  value={editorialSeed}
+                  onChange={(e) => setEditorialSeed(e.target.value)}
+                  placeholder="Example: Fast investigative tone, highlight citizen wallet impact, zero filler…"
+                />
+                <button
+                  type="button"
+                  className="ai-idea-btn"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    padding: "7px 14px",
+                    fontSize: "0.82rem",
+                    fontWeight: 600,
+                    borderRadius: "999px",
+                    border: "1px solid rgba(37, 99, 235, 0.35)",
+                    background: "rgba(37, 99, 235, 0.1)",
+                    color: "#2563eb",
+                    cursor: ideaBusy ? "wait" : "pointer",
+                  }}
+                  disabled={ideaBusy}
+                  onClick={generateEditorialRule}
+                >
+                  {ideaBusy ? "✨ Writing rule…" : "✨ AI Generate Rule"}
+                </button>
+              </div>
+            </label>
+            <span style={{ fontWeight: 600, fontSize: "0.92rem" }}>Default editorial rule</span>
+            <textarea
+              value={form.editorial_rule ?? "Informative, family-safe, source-backed and useful."}
+              onChange={(e) => change("editorial_rule", e.target.value)}
+              maxLength="1200"
+              rows={5}
+            />
+          </div>
+        </div>
+      </details>
+
+
+      <details className="panel collapsible" open>
+        <summary>AI model & narration provider</summary>
+        <div className="details-body two-col">
+          <label>
+            AI provider (includes custom: providers)
+            <select
+              value={selectedProvider}
+              onChange={(e) => {
+                const nextProv = e.target.value;
+                const cfg = providerConfig[nextProv] || BASE_PROVIDER_CONFIG.groq;
+                if (nextProv.startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    llm_provider: nextProv,
+                    custom_ai_models: {
+                      ...(prev.custom_ai_models || {}),
+                      [nextProv]: prev.custom_ai_models?.[nextProv] || cfg.defaultModel,
+                    },
+                  }));
+                  return;
+                }
+                const field =
+                  nextProv === "anthropic"
+                    ? "anthropic_model"
+                    : nextProv === "groq"
+                    ? "groq_model"
+                    : nextProv === "openrouter"
+                    ? "openrouter_model"
+                    : nextProv === "openai"
+                    ? "openai_model"
+                    : "gemini_model";
+                setForm((prev) => ({
+                  ...prev,
+                  llm_provider: nextProv,
+                  [field]: prev[field] || cfg.defaultModel,
+                }));
+              }}
+            >
+              {Object.entries(providerConfig).map(([key, cfg]) => (
+                <option value={key} key={key}>{cfg.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Narration provider
+            <select value={form.tts_provider || "local"} onChange={(e) => change("tts_provider", e.target.value)}>
+              <option value="local">Free natural / local voice</option>
+              <option value="auto">ElevenLabs with local fallback</option>
+              <option value="elevenlabs">ElevenLabs only</option>
+            </select>
+          </label>
+
+          <label>
+            {providerMeta.label} model (preset)
+            <select
+              value={providerMeta.models.some((m) => m.value === currentModelValue) ? currentModelValue : ""}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                if (String(selectedProvider).startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    custom_ai_models: { ...(prev.custom_ai_models || {}), [selectedProvider]: e.target.value },
+                  }));
+                } else {
+                  change(currentModelField, e.target.value);
+                }
+              }}
+            >
+              {providerMeta.models.map((m) => (
+                <option value={m.value} key={m.value}>{m.label}</option>
+              ))}
+              {!providerMeta.models.some((m) => m.value === currentModelValue) && (
+                <option value="">Custom: {currentModelValue}</option>
+              )}
+            </select>
+          </label>
+
+          <label>
+            Selected {providerMeta.label} model ID (editable)
+            <input
+              value={currentModelValue}
+              onChange={(e) => {
+                if (String(selectedProvider).startsWith("custom:")) {
+                  setForm((prev) => ({
+                    ...prev,
+                    custom_ai_models: { ...(prev.custom_ai_models || {}), [selectedProvider]: e.target.value },
+                  }));
+                } else {
+                  change(currentModelField, e.target.value);
+                }
+              }}
+              placeholder={providerMeta.defaultModel}
+            />
+          </label>
+
+          {selectedProvider === "gemini" && (
+            <label className="span-two">
+              Gemini fallback model ID
+              <input
+                value={form.gemini_fallback_model || "gemini-3.5-flash-lite"}
+                onChange={(e) => change("gemini_fallback_model", e.target.value)}
+                placeholder="gemini-3.5-flash-lite"
+              />
+            </label>
+          )}
+
+          <label className="span-two">
+            Default 100% AI Cinematic Film Engine (includes custom Video APIs)
+            <select
+              value={form.cinematic_model || "free-flux-cinema"}
+              onChange={(e) => change("cinematic_model", e.target.value)}
+            >
+              {cinematicModels.map((cm) => (
+                <option value={cm.value} key={cm.value}>{cm.label}</option>
+              ))}
+            </select>
+            <small className="muted">
+              Start with <strong>Free Flux Photoreal 9:16</strong> (100% free, zero extra keys). Your selected AI provider ({providerMeta.label}) always writes the cinematic shot prompts.
+            </small>
+          </label>
+
+          <label className="span-two">
+            Default AI & Tavily credit savings: <strong>{form.ai_savings_percent || 0}%</strong>
+            <input
+              type="range"
+              min="0"
+              max="90"
+              step="10"
+              value={form.ai_savings_percent || 0}
+              onChange={(e) => change("ai_savings_percent", Number(e.target.value))}
+            />
+            <small className="muted">
+              0% = full AI · 30% = prompt slicer · 60% = free RSS + local subtitle translator · 90% = Python extractive script slicer.
+            </small>
+          </label>
+
+          <div className="span-two">
+            <small className="muted">
+              Active model: <strong>{currentModelValue}</strong> · Secret: <strong>{providerMeta.secretKey}</strong> ·{" "}
+              <button type="button" className="text-action" style={{ padding: 0 }} onClick={() => navigate("Secrets")}>
+                Manage {providerMeta.secretKey} in Secrets →
+              </button>
+            </small>
+          </div>
+        </div>
+      </details>
+
+      <div className="save-bar">
+        <button className="primary">Save customization</button>
+      </div>
+    </form>
+  );
+}
+
+function Schedule({ settings, voices = [], session, reload, notify, navigate }) {
+  const fallback = { enabled: true, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" };
+  const providerConfig = buildProviderConfig(settings);
+  const cinematicModels = buildCinematicModels(settings);
+  const initialProv = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
+  const [form, setForm] = useState(settings?.schedule || fallback);
+  const [runPrefs, setRunPrefs] = useState({
+    ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+    cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
+    audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
+    subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
+    voice_id: settings?.schedule?.voice_id ?? "",
+    voice_speed: Number(settings?.schedule?.voice_speed ?? settings?.voice_speed ?? 1.05),
+    voice_pitch: Number(settings?.schedule?.voice_pitch ?? settings?.voice_pitch ?? 1),
+    duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
+    privacy: settings?.schedule?.privacy || settings?.privacy || "private",
+    llm_provider: initialProv,
+    llm_model: settings?.schedule?.llm_model || getModelForProvider(initialProv, settings),
+    ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
+    visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
+    topic_mode: settings?.schedule?.topic_mode || "auto",
+    manual_topic: settings?.schedule?.manual_topic || "",
+    story_background: settings?.schedule?.story_background || "",
+    guidance: settings?.schedule?.guidance || "",
+    publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
+    publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
+    instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
+  });
+
+  useEffect(() => {
+    const prov = settings?.schedule?.llm_provider || settings?.llm_provider || "groq";
+    setForm(settings?.schedule || fallback);
+    setRunPrefs({
+      ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+      cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
+      audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
+      subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
+      voice_id: settings?.schedule?.voice_id ?? "",
+      voice_speed: Number(settings?.schedule?.voice_speed ?? settings?.voice_speed ?? 1.05),
+      voice_pitch: Number(settings?.schedule?.voice_pitch ?? settings?.voice_pitch ?? 1),
+      duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
+      privacy: settings?.schedule?.privacy || settings?.privacy || "private",
+      llm_provider: prov,
+      llm_model: settings?.schedule?.llm_model || getModelForProvider(prov, settings),
+      ai_savings_percent: Number(settings?.schedule?.ai_savings_percent ?? settings?.ai_savings_percent ?? 0),
+      visual_mode: settings?.schedule?.visual_mode || settings?.visual_mode || "multi_source",
+      topic_mode: settings?.schedule?.topic_mode || "auto",
+      manual_topic: settings?.schedule?.manual_topic || "",
+      story_background: settings?.schedule?.story_background || "",
+      guidance: settings?.schedule?.guidance || "",
+      publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
+      publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
+      instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
+    });
+  }, [settings]);
+
+  const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [ideaBusy, setIdeaBusy] = useState(false);
+  const [ideaPreview, setIdeaPreview] = useState(null);
+
+  const isFilm = Boolean(runPrefs.ai_film_mode);
+  const hasSchedBgText = Boolean((runPrefs.story_background || "").trim());
+  const activeSchedManual = hasSchedBgText && runPrefs.manual_topic === (ideaPreview?.topic || "")
+    ? ""
+    : (runPrefs.manual_topic || "").trim();
+  const schedCombined = `${activeSchedManual} ${(runPrefs.story_background || "").trim()}`.trim();
+  const schedIsGenericDailyNews = !isFilm && isGenericDailyNewsDigest(schedCombined);
+  const schedIsCreativeFiction = !isFilm && isPureCreativeFictionIntent(schedCombined);
+  // ALWAYS show Custom background override active whenever AI Film is on OR Custom background has text!
+  const hasSchedBackgroundOverride = isFilm || hasSchedBgText;
+  const upcoming = getUpcomingRunsIST(form, 5);
+  const activeProvCfg = providerConfig[runPrefs.llm_provider] || BASE_PROVIDER_CONFIG.groq;
+  const compatibleVoices = (voices || []).filter(
+    (v) => v.language === runPrefs.audio_language || v.language === "Multilingual"
+  );
+
+  const toggle = (day) =>
+    setForm((x) => ({
+      ...x,
+      days: x.days.includes(day) ? x.days.filter((d) => d !== day) : [...x.days, day].sort(),
+    }));
+
+  const generateScheduleIdea = async (selectedHeadline = "") => {
+    const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
+    setIdeaBusy(true);
+    const effectiveDuration = parseBriefDurationOverride(schedCombined, runPrefs.duration);
+
+    if (forced) {
+      setRunPrefs((p) => ({
+        ...p,
+        topic_mode: "manual",
+        manual_topic: forced.slice(0, 160),
+        guidance: "Writing tailored direction…",
+      }));
+    }
+
+    try {
+      const bg = (runPrefs.story_background || "").trim();
+      const rawManual = bg && runPrefs.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (runPrefs.manual_topic || "").trim();
+      const rawGuid = bg && runPrefs.guidance === (ideaPreview?.guidance || "")
+        ? ""
+        : (runPrefs.guidance || "").trim();
+      const schedSubject = forced || (rawManual && bg ? `${rawManual} — ${bg}` : bg || rawManual);
+      const pacingMandate = buildDurationPacingDirective(effectiveDuration, runPrefs.audio_language, isFilm, schedSubject || rawGuid);
+      const isRepeatClick = !forced && !bg && Boolean(ideaPreview) && (runPrefs.manual_topic || "").trim() === (ideaPreview.topic || "");
+      const isSpecificSchedQuery = Boolean(schedSubject) && !schedIsGenericDailyNews && !isRepeatClick;
+
+      const effectiveStoryBg = (isFilm || schedIsCreativeFiction)
+        ? `${schedSubject || rawGuid}
+
+${pacingMandate}`
+        : isSpecificSchedQuery
+        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${schedSubject}
+
+${pacingMandate}`
+        : "";
+
+      const effectiveManualTopic = forced
+        ? forced
+        : schedIsGenericDailyNews || isRepeatClick
+        ? ""
+        : (isFilm || schedIsCreativeFiction)
+        ? rawManual
+        : schedSubject;
+
+      const effectiveGuidance = (isFilm || schedIsCreativeFiction)
+        ? (rawGuid && !isRepeatClick ? rawGuid : pacingMandate)
+        : schedIsGenericDailyNews
+        ? `Fetch and present today's #1 most important verified breaking news story (${schedSubject || "top national & global impact"}). Do NOT lock to old dates or school-assembly digests. ${pacingMandate}`
+        : schedSubject
+        ? `Research LIVE current December 2026 web facts, real names, and verified updates for: "${schedSubject}". Answer directly with concrete names and facts. ${pacingMandate}`
+        : `${rawGuid && !isRepeatClick ? `${rawGuid}
+
+` : ""}${pacingMandate}`;
+
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "generate",
+          ai_film_mode: isFilm,
+          selected_headline: forced,
+          story_background: effectiveStoryBg,
+          manual_topic: effectiveManualTopic,
+          current_guidance: forced ? pacingMandate : effectiveGuidance,
+          cities: (hasSchedBackgroundOverride || Boolean(effectiveManualTopic)) ? [] : parseCities(settings),
+          country: settings?.country || "IN",
+          duration: effectiveDuration === "auto" ? "auto" : Number(effectiveDuration || 45),
+          duration_mode: effectiveDuration === "auto" ? "auto" : "fixed",
+          require_live_search: !isFilm && !schedIsCreativeFiction,
+          audio_language: runPrefs.audio_language,
+          llm_provider: runPrefs.llm_provider,
+          llm_model: runPrefs.llm_model,
+        },
+        session
+      );
+      const finalTopic = forced || res.topic || effectiveManualTopic || "";
+      let cleanedGuidance = String(res.guidance || "");
+      if (effectiveDuration !== "auto") {
+        cleanedGuidance = cleanedGuidance.replace(
+          /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
+          `${effectiveDuration}-second`
+        );
+      }
+      setIdeaPreview({
+        ...res,
+        topic: finalTopic,
+        guidance: cleanedGuidance,
+        provider: res.provider || runPrefs.llm_provider,
+        model: res.model || runPrefs.llm_model,
+        headlines: isFilm ? [] : res.headlines || [],
+      });
+      setRunPrefs((p) => ({
+        ...p,
+        duration: effectiveDuration,
+        topic_mode: schedIsGenericDailyNews && !forced ? "auto" : finalTopic ? "manual" : p.topic_mode,
+        manual_topic: schedIsGenericDailyNews && !forced ? "" : finalTopic || p.manual_topic,
+        guidance:
+          schedIsGenericDailyNews && !forced
+            ? `Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact.
+
+${pacingMandate}`
+            : cleanedGuidance || p.guidance,
+      }));
+      const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider;
+      notify(
+        isFilm
+          ? `🎬 ${formatDurationTag(effectiveDuration)} film prompt generated via ${modelTag}! Click Save schedule to lock it in.`
+          : `✨ ${formatDurationTag(effectiveDuration)} scheduled idea generated via ${modelTag}! Click Save schedule to keep it.`
+      );
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const rawManual = (runPrefs.manual_topic || "").trim();
+      const rawBg = (runPrefs.story_background || "").trim();
+      const subjectCombined = rawManual && rawBg ? `${rawManual} — ${rawBg}` : rawManual || rawBg;
+      const pacingNote = buildDurationPacingDirective(runPrefs.duration, runPrefs.audio_language, isFilm, subjectCombined);
+      const isAutoDur = runPrefs.duration === "auto" || String(runPrefs.duration) === "0";
+      const routedManual = schedIsGenericDailyNews
+        ? ""
+        : (isFilm || schedIsCreativeFiction)
+        ? rawManual
+        : subjectCombined;
+      const routedBg = (isFilm || schedIsCreativeFiction) ? rawBg : "";
+      const curGuid = (runPrefs.guidance || "").trim();
+
+      const payload = {
+        ...form,
+        ...runPrefs,
+        duration: isAutoDur ? "auto" : Math.max(20, Number(runPrefs.duration || 45)),
+        duration_mode: isAutoDur ? "auto" : "fixed",
+        require_live_search: !isFilm && !schedIsCreativeFiction,
+        topic_mode: schedIsGenericDailyNews ? "auto" : (routedManual ? "manual" : runPrefs.topic_mode),
+        manual_topic: routedManual,
+        story_background: routedBg,
+        guidance:
+          schedIsGenericDailyNews && !curGuid.includes("DURATION &")
+            ? `Cover today's most important verified live news stories with real facts and figures.
+
+${pacingNote}`
+            : curGuid && !curGuid.includes("DURATION &")
+            ? `${curGuid}
+
+${pacingNote}`
+            : curGuid || pacingNote,
+        ai_savings_percent: isFilm ? 0 : runPrefs.ai_savings_percent,
+      };
+      const res = await callApi("save_schedule", payload, session);
+      notify(res.message, "success");
+      reload();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runNow = async () => {
+    setTesting(true);
+    try {
+      const res = await callApi("run_schedule_now", {}, session);
+      notify(res.message || "Scheduled generation started now!");
+      reload();
+      navigate("Overview");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="generate-layout">
+      <section className="panel form-panel">
+        <div className="panel-heading">
+          <div>
+            <span className="section-label">AUTOMATIC VIDEO CREATION · 4X AUTO-RETRY ENABLED</span>
+            <h2>Schedule configuration</h2>
+          </div>
+          <StatusPill status={form.enabled ? "active" : "paused"} label={form.enabled ? "Scheduled" : "Paused"} />
+        </div>
+        <p className="muted">
+          Dispatches at your exact <strong>IST minute</strong> with automatic <strong>4-attempt timeout/error retry</strong> so scheduled runs always complete reliably.
+        </p>
+
+        <form onSubmit={save}>
+          <label className="check schedule-check">
+            <input type="checkbox" checked={Boolean(form.enabled)} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+            <span>Enable automatic scheduled video creation</span>
+          </label>
+
+          <label className="narrow-field">
+            Daily start time (IST)
+            <input type="time" required value={form.time || "09:00"} onChange={(e) => setForm({ ...form, time: e.target.value })} />
+          </label>
+
+          <label>Active days of week</label>
+          <div className="day-picker">
+            {dayNames.map((name, index) => (
+              <button type="button" key={name} className={form.days?.includes(index) ? "active" : ""} onClick={() => toggle(index)}>
+                {name}
+              </button>
+            ))}
+          </div>
+
+          <label
+            className="check"
+            style={{
+              marginTop: "14px",
+              padding: "12px 14px",
+              borderRadius: "12px",
+              border: isFilm ? "2px solid #7c3aed" : "1px solid rgba(148,163,184,0.35)",
+              background: isFilm ? "rgba(124, 58, 237, 0.09)" : "rgba(148,163,184,0.06)",
+              cursor: "pointer",
+            }}
+          >
+            <input type="checkbox" checked={isFilm} onChange={(e) => setRunPrefs((p) => ({ ...p, ai_film_mode: e.target.checked }))} />
+            <div>
+              <strong style={{ color: isFilm ? "#6d28d9" : "inherit" }}>
+                🎬 100% AI Cinematic Film Mode (Full-screen movie short — No slides or cards)
+              </strong>
+              <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+                Generates lifelike 9:16 cinema visuals & soundscape using your chosen AI writer + Cinematic Engine below.
+              </small>
+            </div>
+          </label>
+
+          {isFilm && (
+            <label style={{ marginTop: "12px", display: "block" }}>
+              🎬 Scheduled Cinematic Video Engine
+              <select value={runPrefs.cinematic_model} onChange={(e) => setRunPrefs((p) => ({ ...p, cinematic_model: e.target.value }))}>
+                {cinematicModels.map((cm) => (
+                  <option value={cm.value} key={cm.value}>{cm.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="two-col" style={{ marginTop: "14px" }}>
+            <label>
+              Scheduled AI provider (Prompt & Script)
+              <select
+                value={runPrefs.llm_provider}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setRunPrefs((p) => ({
+                    ...p,
+                    llm_provider: nextProv,
+                    llm_model: getModelForProvider(nextProv, settings),
+                  }));
+                }}
+              >
+                {Object.entries(providerConfig).map(([key, cfg]) => (
+                  <option value={key} key={key}>{cfg.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              {activeProvCfg.label} model
+              <input
+                list="schedule-provider-models"
+                value={runPrefs.llm_model}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, llm_model: e.target.value }))}
+              />
+              <datalist id="schedule-provider-models">
+                {(activeProvCfg.models || []).map((m) => (
+                  <option value={m.value} key={m.value}>{m.label}</option>
+                ))}
+              </datalist>
+            </label>
+
+            <label>
+              Scheduled audio / dialogue
+              <select value={runPrefs.audio_language} onChange={(e) => setRunPrefs((p) => ({ ...p, audio_language: e.target.value, voice_id: "" }))}>
+                <option value="English">English</option>
+                <option value="Hindi">Hindi</option>
+              </select>
+            </label>
+
+            <label>
+              Scheduled subtitles / captions
+              <select value={runPrefs.subtitle_language} onChange={(e) => setRunPrefs((p) => ({ ...p, subtitle_language: e.target.value }))}>
+                <option value="Hindi">Hindi</option>
+                <option value="English">English</option>
+                <option value="None">None (No captions on video)</option>
+              </select>
+            </label>
+
+            <DurationPicker
+              label="Scheduled duration"
+              value={runPrefs.duration}
+              onChange={(val) => setRunPrefs((p) => ({ ...p, duration: val }))}
+            />
+
+            <label>
+              After approval (YouTube privacy)
+              <select value={runPrefs.privacy} onChange={(e) => setRunPrefs((p) => ({ ...p, privacy: e.target.value }))}>
+                <option value="private">Private</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+              </select>
+            </label>
+
+            <label className="span-two">
+              Scheduled topic mode
+              <select
+                value={runPrefs.topic_mode}
+                onChange={(e) =>
+                  setRunPrefs((p) => ({
+                    ...p,
+                    topic_mode: e.target.value,
+                    manual_topic: e.target.value === "auto" ? "" : p.manual_topic,
+                  }))
+                }
+              >
+                <option value="auto">
+                  {isFilm ? "⚡ Auto-invent fresh Cinematic Film concept daily" : "⚡ Automatic trending stories"}
+                </option>
+                <option value="manual">✍️ Fixed / AI-crafted topic or theme</option>
+              </select>
+            </label>
+
+            {runPrefs.topic_mode === "manual" && (
+              <label className="span-two">
+                {isFilm ? "Scheduled Film title / theme" : "Scheduled topic / theme"}
+                <input
+                  required={!hasSchedBackgroundOverride}
+                  maxLength="160"
+                  value={runPrefs.manual_topic}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, manual_topic: e.target.value }))}
+                  placeholder={isFilm ? "Example: Minimalist Luxury Watch Macro Film at Dusk" : "Example: Daily India Tech & Startup Brief (or leave blank if using Custom background below)"}
+                />
+              </label>
+            )}
+
+            <label className="span-two">
+              {isFilm
+                ? "Film concept / mood seed (AI expands this into a full shot prompt)"
+                : "Custom background / creative theme (kids rhyme, moral story, global topic — overrides cities)"}
+              <textarea
+                rows={3}
+                maxLength="1200"
+                value={runPrefs.story_background}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, story_background: e.target.value }))}
+                placeholder={
+                  isFilm
+                    ? "Describe subject, mood, lighting, action, or spoken line…"
+                    : "Enter a daily moral story theme, kids rhyme, product concept, or out-of-city facts. Leave topic/script blank for AI to craft a brand-new story each day, or click ✨ Generate AI Idea to preview & edit…"
+                }
+              />
+              <small className="muted">
+                {hasSchedBackgroundOverride
+                  ? "Custom background active — city filters are bypassed and AI generates directly from this theme."
+                  : `City coverage active: ${formatCitySummary(parseCities(settings), settings?.country || "IN")}.`}
+              </small>
+            </label>
+
+            <div className="span-two idea-field-block" style={{ marginTop: 0 }}>
+              {!isFilm && (
+                <details
+                  style={{
+                    marginBottom: "8px",
+                    padding: "8px 12px",
+                    borderRadius: "10px",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    background: "var(--surface-subtle, #f8fafc)",
+                    fontSize: "0.81rem",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", fontWeight: 600, listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <span>▸ Daily schedule fallback rule {!runPrefs.guidance.trim() && !runPrefs.story_background.trim() ? "(Active on auto-runs)" : "(Overridden by schedule brief)"}</span>
+                    <span className="muted" style={{ fontWeight: 400, fontSize: "0.75rem" }}>Click to view</span>
+                  </summary>
+                  <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                    <span className="muted" style={{ whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                      {(settings?.editorial_rule || "Informative, family-safe, source-backed and useful.").trim()}
+                    </span>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      {!runPrefs.guidance.trim() && (settings?.editorial_rule || "").trim() && (
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ padding: "4px 10px", fontSize: "0.76rem" }}
+                          onClick={() => setRunPrefs((p) => ({ ...p, guidance: settings.editorial_rule }))}
+                        >
+                          Copy into schedule angle
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        style={{ padding: "4px 10px", fontSize: "0.76rem" }}
+                        onClick={() => navigate("Customization")}
+                      >
+                        Edit in Customization
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              )}
+              <div
+                className="idea-header-row"
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}
+              >
+                <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                  {isFilm ? "Scheduled Cinematic Director Prompt" : "Scheduled script / presentation angle"}
+                </span>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                  {(runPrefs.guidance.trim() || runPrefs.manual_topic.trim()) && runPrefs.story_background.trim() && (
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "5px 10px", fontSize: "0.76rem" }}
+                      onClick={() => {
+                        setIdeaPreview(null);
+                        setRunPrefs((p) => ({ ...p, topic_mode: "auto", manual_topic: "", guidance: "" }));
+                      }}
+                    >
+                      Reset to fresh daily AI story
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ai-idea-btn"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "7px 14px",
+                      fontSize: "0.82rem",
+                      fontWeight: 600,
+                      borderRadius: "999px",
+                      border: "1px solid rgba(37, 99, 235, 0.35)",
+                      background: "rgba(37, 99, 235, 0.1)",
+                      color: "#2563eb",
+                      cursor: ideaBusy ? "wait" : "pointer",
+                    }}
+                    disabled={ideaBusy}
+                    onClick={() => generateScheduleIdea("")}
+                  >
+                    {ideaBusy ? "✨ Generating…" : isFilm ? "🎬 Generate AI Film Prompt" : "✨ Generate AI Idea"}
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={6}
+                maxLength="6000"
+                value={runPrefs.guidance}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
+                placeholder={
+                  isFilm
+                    ? "Camera lens, slow pullback/macro motion, lighting, spoken line…"
+                    : "Leave blank to let AI write a fresh script from your Custom background / Default Editorial Rule each day, or click '✨ Generate AI Idea'…"
+                }
+              />
+              {ideaPreview && (
+                <div className="ai-idea-box">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <small style={{ fontWeight: 600 }}>
+                      ✨ Generated by: <strong>{ideaPreview.provider}</strong>
+                      {ideaPreview.model ? <> · <code>{ideaPreview.model}</code></> : null}
+                    </small>
+                    <button
+                      type="button"
+                      style={{ border: "none", background: "transparent", color: "#2563eb", fontWeight: 600, fontSize: "0.8rem", cursor: "pointer", padding: "2px 6px" }}
+                      onClick={() => setIdeaPreview(null)}
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  {Array.isArray(ideaPreview.headlines) && ideaPreview.headlines.length > 0 && (
+                    <div className="headline-pills">
+                      <small className="muted">Or click a live headline to switch scheduled topic:</small>
+                      {ideaPreview.headlines.slice(0, 4).map((hl) => (
+                        <button
+                          type="button"
+                          key={hl}
+                          className="headline-pill"
+                          disabled={ideaBusy}
+                          onClick={() => generateScheduleIdea(hl)}
+                        >
+                          📰 {hl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}>
+            <div className="two-col">
+              <label>
+                Scheduled voice
+                <select value={runPrefs.voice_id} onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}>
+                  <option value="">Expressive Shorts voice (Auto)</option>
+                  {compatibleVoices.map((v) => (
+                    <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Visual style
+                <select value={runPrefs.visual_mode} onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}>
+                  <option value="multi_source">Photos + AI scene visuals (No text on cards)</option>
+                  <option value="cards_only">Pure visual artwork</option>
+                </select>
+              </label>
+
+              <VoicePreviewControls
+                language={runPrefs.audio_language}
+                voiceId={runPrefs.voice_id}
+                voices={compatibleVoices}
+                voiceSpeed={runPrefs.voice_speed}
+                voicePitch={runPrefs.voice_pitch}
+                onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
+                onChangePitch={(v) => setRunPrefs((p) => ({ ...p, voice_pitch: v }))}
+              />
+              <label className="span-two">
+                Scheduled credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
+                <input
+                  type="range"
+                  min="0"
+                  max="90"
+                  step="10"
+                  value={isFilm ? 0 : runPrefs.ai_savings_percent || 0}
+                  onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
+                />
+              </label>
+            </div>
+          </fieldset>
+
+          <div
+            style={{
+              marginTop: "14px",
+              padding: "12px",
+              borderRadius: "10px",
+              border: "1px solid rgba(148,163,184,0.35)",
+              background: "rgba(148,163,184,0.05)",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "16px",
+            }}
+          >
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(runPrefs.publish_to_youtube)}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, publish_to_youtube: e.target.checked }))}
+              />
+              <span>▶ Upload scheduled videos to YouTube</span>
+            </label>
+            <label className="check" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(runPrefs.publish_to_instagram)}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, publish_to_instagram: e.target.checked }))}
+              />
+              <span>📸 Publish scheduled videos to Instagram Reels</span>
+            </label>
+          </div>
+
+          <div className="button-row form-actions-row">
+            <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save schedule"}</button>
+            <button type="button" className="secondary" disabled={testing} onClick={runNow}>
+              {testing ? "Triggering…" : "▶ Run scheduled job now"}
+            </button>
+            <button type="button" className="secondary" onClick={() => navigate("History", "schedule")}>Schedule history</button>
+          </div>
+        </form>
+      </section>
+
+      <aside className="panel">
+        <span className="section-label">UPCOMING RUNS & WORKFLOW STATUS</span>
+        <h2>Live schedule status</h2>
+        <div className="selection-card" style={{ marginBottom: "18px" }}>
+          <dl>
+            <div><dt>Exact-Minute Trigger</dt><dd style={{ color: "var(--green)" }}>Supabase pg_cron · 4x Auto-Retry</dd></div>
+            <div><dt>Render Engine</dt><dd>{isFilm ? `🎬 AI Film (${runPrefs.cinematic_model})` : `${runPrefs.audio_language} · ${runPrefs.subtitle_language} subs`}</dd></div>
+            <div><dt>AI Writer</dt><dd>{activeProvCfg.label} · {runPrefs.llm_model}</dd></div>
+            <div><dt>Duration & Privacy</dt><dd>{formatDurationTag(runPrefs.duration)} · {runPrefs.privacy}</dd></div>
+          </dl>
+        </div>
+
+        <h3 className="sub-heading">Next 5 scheduled slots</h3>
+        {form.enabled && upcoming.length ? (
+          <ul className="upcoming-list">
+            {upcoming.map((dt, i) => (
+              <li key={dt.toISOString()}>
+                <span>#{i + 1}</span>
+                <strong>{formatDate(dt)}</strong>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">Enable automatic creation and choose at least one day to preview upcoming slots.</p>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, settings, onSettingsUpdated, refreshTick, onBusyChange }) {
+  const [checking, setChecking] = useState(() => !(Array.isArray(details?.__catalog) && details.__catalog.length > 0));
+  const [syncingBoth, setSyncingBoth] = useState(false);
+  const [savingSecret, setSavingSecret] = useState(false);
+  const [deletingKey, setDeletingKey] = useState("");
+  const [syncToGitHub, setSyncToGitHub] = useState(true);
+  const [activeEditor, setActiveEditor] = useState(null);
+  const [secretValue, setSecretValue] = useState("");
+  const [customName, setCustomName] = useState("");
+  const [catFilter, setCatFilter] = useState("essential_api");
+  const [locFilter, setLocFilter] = useState("all");
+  const [tzScope, setTzScope] = useState("all");
+  const [tzChoice, setTzChoice] = useState(() => settings?.default_timezone || settings?.timezone || readPrefs().timezone || "Asia/Kolkata");
+
+  useEffect(() => {
+    const syncedTz = settings?.default_timezone || settings?.timezone || readPrefs().timezone;
+    if (syncedTz) setTzChoice(syncedTz);
+  }, [settings?.default_timezone, settings?.timezone]);
+  const [auditDays, setAuditDays] = useState(3);
+  const [auditAuto, setAuditAuto] = useState(true);
+
+  // Strict per-button busy state — clicking a button on WhatsApp NEVER triggers or disables Telegram (and vice versa)
+  const [busyAction, setBusyAction] = useState("");
+
+  const [testWaPhone, setTestWaPhone] = useState("");
+  const [testTgChat, setTestTgChat] = useState("");
+  const [verifyTokenDraft, setVerifyTokenDraft] = useState("");
+  const [waResult, setWaResult] = useState(null);
+  const [tgResult, setTgResult] = useState(null);
+  const [showTgSwitcher, setShowTgSwitcher] = useState(false);
+  const [showWaWebhookBox, setShowWaWebhookBox] = useState(false);
+
+  const [tgSetup, setTgSetup] = useState({
+    bot_token: "",
+    chat_id: "",
+    webhook_secret: "",
+    webhook_url: "",
+    show_token: false,
+    show_advanced: false,
+  });
+  const [waSetup, setWaSetup] = useState({
+    access_token: "",
+    phone_number_id: "",
+    default_admin_phone: "",
+    show_token: false,
+  });
+
+  const [search, setSearch] = useState("");
+  const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(
+    () => localStorage.getItem("dismissed_edge_pat_notice") === "1"
+  );
+  const [showVideoApiModal, setShowVideoApiModal] = useState(false);
+  const [videoApiForm, setVideoApiForm] = useState({
+    display_name: "",
+    secret_key: "",
+    secret_value: "",
+    api_url: "",
+    auth_header: "Authorization",
+    auth_prefix: "Bearer ",
+    default_model: "",
+    register_custom_ai: false,
+  });
+
+  useEffect(() => {
+    if (details?.__whatsapp_verify_token_hint) {
+      setVerifyTokenDraft((prev) => prev || details.__whatsapp_verify_token_hint);
+    }
+  }, [details?.__whatsapp_verify_token_hint]);
+
+  const formatPhonePreview = (raw) => {
+    const digits = String(raw || "").replace(/[^\d]/g, "").replace(/^00+/, "");
+    if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
+    return digits;
+  };
+
+  const runLiveCheck = useCallback(
+    async (showToast = false) => {
+      setChecking(true);
+      if (showToast) {
+        setWaResult(null);
+        setTgResult(null);
+      }
+      try {
+        const res = await onCheckLive?.();
+        if (res?.details?.__whatsapp_verify_token_hint) {
+          setVerifyTokenDraft(res.details.__whatsapp_verify_token_hint);
+        }
+        if (showToast) {
+          notify("Refreshed live WhatsApp, Telegram, Studio Vault, Supabase Edge & GitHub status.");
+        }
+      } catch (e) {
+        if (showToast) notify(e.message, "error");
+      } finally {
+        setChecking(false);
+      }
+    },
+    [onCheckLive, notify]
+  );
+
+  const initialCheckedRef = useRef(false);
+  const lastRefreshTickRef = useRef(refreshTick);
+
+  useEffect(() => {
+    const hasCatalog = Array.isArray(details?.__catalog) && details.__catalog.length > 0;
+    const ageMs = checkedAt ? Date.now() - new Date(checkedAt).getTime() : Infinity;
+    if (!initialCheckedRef.current && (!hasCatalog || ageMs > 3600_000)) {
+      initialCheckedRef.current = true;
+      runLiveCheck(false);
+      return;
+    }
+    if (refreshTick !== lastRefreshTickRef.current) {
+      lastRefreshTickRef.current = refreshTick;
+      runLiveCheck(true);
+    }
+  }, [checkedAt, details?.__catalog, refreshTick, runLiveCheck]);
+
+  const saveWhatsappQuickConfig = async (e) => {
+    e?.preventDefault?.();
+    const keysToSave = {};
+    if (waSetup.access_token.trim()) keysToSave.WHATSAPP_ACCESS_TOKEN = waSetup.access_token.trim();
+    if (waSetup.phone_number_id.trim()) keysToSave.WHATSAPP_PHONE_NUMBER_ID = waSetup.phone_number_id.trim();
+    if (waSetup.default_admin_phone.trim()) {
+      keysToSave.WHATSAPP_DEFAULT_ADMIN_PHONE = formatPhonePreview(waSetup.default_admin_phone);
+    }
+    if (!Object.keys(keysToSave).length) {
+      notify("Paste at least one WhatsApp field (Token, 15-Digit Phone ID, or Your Number) before clicking Save.", "error");
+      return;
+    }
+    setBusyAction("wa_save");
+    setWaResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: keysToSave,
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "" }));
+      await runLiveCheck(false);
+      const okMsg = `Saved WhatsApp settings (${Object.keys(keysToSave).join(", ")})! Now click "Test WhatsApp" below.`;
+      setWaResult({ ok: true, text: okMsg });
+      notify(okMsg);
+    } catch (err) {
+      setWaResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveWhatsappVerifyToken = async () => {
+    const val = (verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify").trim();
+    setBusyAction("wa_token");
+    setWaResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: { WHATSAPP_WEBHOOK_VERIFY_TOKEN: val },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      await runLiveCheck(false);
+      const msg = "Saved WHATSAPP_WEBHOOK_VERIFY_TOKEN!";
+      setWaResult({ ok: true, text: msg });
+      notify(msg);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const sendTestWhatsapp = async () => {
+    setBusyAction("wa_test");
+    setWaResult(null);
+    try {
+      const normalizedPhone = testWaPhone.trim() ? formatPhonePreview(testWaPhone) : "";
+      const res = await callApi("test_whatsapp_config", { phone: normalizedPhone }, session);
+      setWaResult({ ok: true, text: res.message || "WhatsApp test OTP delivered!" });
+      notify(res.message || "WhatsApp test OTP delivered!");
+      await runLiveCheck(false);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveNewTelegramConfig = async (e) => {
+    e?.preventDefault?.();
+    const keysToSave = {};
+    if (tgSetup.bot_token.trim()) keysToSave.TELEGRAM_BOT_TOKEN = tgSetup.bot_token.trim();
+    if (tgSetup.chat_id.trim()) keysToSave.TELEGRAM_CHAT_ID = tgSetup.chat_id.trim();
+    if (tgSetup.webhook_secret.trim()) keysToSave.TELEGRAM_WEBHOOK_SECRET = tgSetup.webhook_secret.trim();
+    if (tgSetup.webhook_url.trim()) keysToSave.TELEGRAM_WEBHOOK_URL = tgSetup.webhook_url.trim();
+
+    if (!Object.keys(keysToSave).length) {
+      notify("Paste a new Telegram Bot Token or Chat ID first.", "error");
+      return;
+    }
+    setBusyAction("tg_save");
+    setTgResult(null);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: keysToSave,
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      let whMsg = "";
+      try {
+        const wh = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
+        whMsg = wh?.bot_username ? ` · Webhook active on @${wh.bot_username}` : " · Webhook active";
+      } catch (whErr) {
+        whMsg = ` (${whErr.message})`;
+      }
+      setTgSetup((p) => ({ ...p, bot_token: "", chat_id: "", webhook_secret: "" }));
+      setShowTgSwitcher(false);
+      await runLiveCheck(false);
+      const okMsg = `Saved Telegram configuration (${Object.keys(keysToSave).join(", ")})${whMsg}!`;
+      setTgResult({ ok: true, text: okMsg });
+      notify(okMsg);
+    } catch (err) {
+      setTgResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleAutoDetectTgChatId = async () => {
+    setBusyAction("tg_detect");
+    setTgResult(null);
+    try {
+      const res = await callApi("detect_telegram_chat_id", { bot_token: tgSetup.bot_token.trim() }, session);
+      if (res.chat_id) {
+        setTgSetup((p) => ({ ...p, chat_id: String(res.chat_id) }));
+        setTestTgChat(String(res.chat_id));
+      }
+      setTgResult({ ok: true, text: res.message || `Detected Chat ID: ${res.chat_id}` });
+      notify(res.message || `Detected Chat ID: ${res.chat_id}`);
+    } catch (err) {
+      setTgResult({ ok: false, text: err.message });
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const registerTgWebhook = async () => {
+    setBusyAction("tg_webhook");
+    setTgResult(null);
+    try {
+      const res = await callApi("configure_telegram_webhook", { bot_token: tgSetup.bot_token.trim() }, session);
+      setTgResult({ ok: true, text: res.message || `Telegram webhook registered: ${res.url}` });
+      notify(res.message || `Telegram webhook registered: ${res.url}`);
+      await runLiveCheck(false);
+    } catch (e) {
+      setTgResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const sendTestTelegram = async () => {
+    setBusyAction("tg_test");
+    setTgResult(null);
+    try {
+      const res = await callApi("test_telegram_config", { chat_id: testTgChat.trim() }, session);
+      setTgResult({ ok: true, text: res.message || "Telegram test message delivered!" });
+      notify(res.message || "Telegram test message delivered!");
+      await runLiveCheck(false);
+    } catch (e) {
+      setTgResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveTimezonePolicy = async () => {
+    setBusyAction("tz_save");
+    try {
+      const payload =
+        tzScope === "all"
+          ? { scope: "all", timezone: tzChoice }
+          : tzScope === "self"
+          ? { scope: "self", timezone: tzChoice }
+          : { scope: "role", role: tzScope, timezone: tzChoice };
+      const res = await callApi("set_user_timezone", payload, session);
+      if (tzScope === "all" || tzScope === "self") {
+        const cur = readPrefs();
+        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzChoice }));
+      }
+      notify(res.message || `Timezone updated to ${tzChoice}.`);
+      onSettingsUpdated?.();
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const saveAuditPolicy = async () => {
+    setBusyAction("audit_save");
+    try {
+      const res = await callApi(
+        "set_audit_retention",
+        { retention_days: Number(auditDays || 3), auto_purge: Boolean(auditAuto) },
+        session
+      );
+      notify(res.message || "Security audit retention updated.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const purgeAuditNow = async (clearAll = false) => {
+    if (clearAll && !confirm("Clear ALL security audit log entries right now?")) return;
+    setBusyAction(clearAll ? "audit_clear" : "audit_purge");
+    try {
+      const res = await callApi(
+        "purge_security_audit",
+        { days: Number(auditDays || 3), clear_all: clearAll },
+        session
+      );
+      notify(res.message || "Security audit cleaned.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleSyncBothWays = async () => {
+    setSyncingBoth(true);
+    try {
+      const res = await callApi("sync_all_secrets", {}, session);
+      await runLiveCheck(false);
+      notify(res.message || "Secrets synced!");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSyncingBoth(false);
+    }
+  };
+
+  const handleDeleteSecret = async (keyName, e) => {
+    e?.stopPropagation?.();
+    if (!confirm(`Delete "${keyName}" from Studio Vault, GitHub Actions, AND Supabase Edge Secrets?`)) return;
+    setDeletingKey(keyName);
+    try {
+      const res = await callApi("delete_secret", { key_name: keyName }, session);
+      if (activeEditor?.keyName === keyName) setActiveEditor(null);
+      await runLiveCheck(false);
+      notify(res.message || `Deleted ${keyName}.`);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setDeletingKey("");
+    }
+  };
+
+  const openItemEditor = (item) => {
+    if (user?.role !== "superadmin") return;
+    setActiveEditor({
+      keyName: item.keyName,
+      title: item.title,
+      placeholder: item.keyName === "SUPABASE_ACCESS_TOKEN" ? "sbp_..." : "Paste secret / API key value…",
+      isConfigured: Boolean(item.ok),
+      isCustom: false,
+    });
+    setCustomName(item.keyName);
+    setSecretValue("");
+  };
+
+  const openAddCustomApi = () => {
+    if (user?.role !== "superadmin") return;
+    setActiveEditor({
+      keyName: "",
+      title: "Add new Secret / API Key",
+      placeholder: "Paste API key or secret value…",
+      isConfigured: false,
+      isCustom: true,
+    });
+    setCustomName("");
+    setSecretValue("");
+  };
+
+  const saveSingleSecret = async (e) => {
+    e.preventDefault();
+    const targetEnv = (activeEditor?.isCustom ? customName : activeEditor?.keyName || "")
+      .trim()
+      .replace(/[^A-Za-z0-9_]/g, "_")
+      .toUpperCase();
+    if (!targetEnv || !secretValue.trim()) {
+      notify("Enter both secret name and value.", "error");
+      return;
+    }
+    setSavingSecret(true);
+    try {
+      const res = await callApi(
+        "save_provider_keys",
+        {
+          keys: { [targetEnv]: secretValue.trim() },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+      if (targetEnv === "SUPABASE_ACCESS_TOKEN") {
+        localStorage.setItem("dismissed_edge_pat_notice", "1");
+        setDismissedEdgeNotice(true);
+      }
+      notify(res.message || `Saved ${targetEnv}.`);
+      setActiveEditor(null);
+      setSecretValue("");
+      setCustomName("");
+      await runLiveCheck(false);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const saveGenericVideoGeneratorApi = async (e) => {
+    e.preventDefault();
+    const cleanName = videoApiForm.display_name.trim() || "Custom Video API";
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom_api";
+    const envKey = (videoApiForm.secret_key || `${slug}_api_key`)
+      .trim()
+      .replace(/[^A-Za-z0-9_]/g, "_")
+      .toUpperCase();
+
+    if (!videoApiForm.api_url.trim() || !videoApiForm.secret_value.trim()) {
+      notify("Enter API URL and API key/secret value.", "error");
+      return;
+    }
+
+    setSavingSecret(true);
+    try {
+      await callApi(
+        "save_provider_keys",
+        {
+          keys: { [envKey]: videoApiForm.secret_value.trim() },
+          sync_github_secrets: syncToGitHub,
+          update_github_secrets: syncToGitHub,
+        },
+        session
+      );
+
+      const existingVideos = Array.isArray(settings?.custom_video_generators) ? settings.custom_video_generators : [];
+      const vidId = `custom_vid:${slug}`;
+      const nextVideos = [
+        ...existingVideos.filter((v) => v.id !== vidId),
+        {
+          id: vidId,
+          display_name: cleanName,
+          secret_key: envKey,
+          api_url: videoApiForm.api_url.trim(),
+          auth_header: videoApiForm.auth_header.trim() || "Authorization",
+          auth_prefix: videoApiForm.auth_prefix ?? "Bearer ",
+          default_model: videoApiForm.default_model.trim() || "default",
+        },
+      ];
+
+      const existingAi = Array.isArray(settings?.custom_ai_providers) ? settings.custom_ai_providers : [];
+      const customAiId = `custom:${slug}`;
+      const nextAi = videoApiForm.register_custom_ai
+        ? [
+            ...existingAi.filter((a) => a.id !== customAiId),
+            {
+              id: customAiId,
+              display_name: cleanName,
+              secret_key: envKey,
+              api_url: videoApiForm.api_url.trim(),
+              default_model: videoApiForm.default_model.trim() || "default",
+            },
+          ]
+        : existingAi;
+
+      await callApi(
+        "save_settings",
+        {
+          settings: {
+            ...(settings || {}),
+            custom_video_generators: nextVideos,
+            custom_ai_providers: nextAi,
+          },
+        },
+        session
+      );
+
+      notify(`Saved "${cleanName}" (${envKey}) — now available in video generator dropdowns!`);
+      setShowVideoApiModal(false);
+      setVideoApiForm({
+        display_name: "",
+        secret_key: "",
+        secret_value: "",
+        api_url: "",
+        auth_header: "Authorization",
+        auth_prefix: "Bearer ",
+        default_model: "",
+        register_custom_ai: false,
+      });
+      await runLiveCheck(false);
+      onSettingsUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const catalog = Array.isArray(details?.__catalog) ? details.__catalog : [];
+  const edgeSyncConnected = Boolean(details?.__edge_sync_connected);
+  const hasSupabasePat = catalog.some((x) => x.keyName === "SUPABASE_ACCESS_TOKEN" && x.ok);
+
+  const filteredCatalog = catalog.filter((item) => {
+    const matchCat =
+      catFilter === "all"
+        ? true
+        : catFilter === "github_all"
+        ? item.inGithub || item.category === "github"
+        : item.category === catFilter;
+
+    const inAnySupa = item.inStudio || item.inSupabaseEnv;
+    const matchLoc =
+      locFilter === "all"
+        ? true
+        : locFilter === "both"
+        ? inAnySupa && item.inGithub
+        : locFilter === "edge_only"
+        ? item.inSupabaseEnv
+        : locFilter === "github_only"
+        ? item.inGithub && !inAnySupa
+        : locFilter === "supabase_only"
+        ? inAnySupa && !item.inGithub
+        : !item.ok;
+
+    const matchQuery = `${item.title} ${item.keyName} ${item.locationLabel}`.toLowerCase().includes(search.toLowerCase());
+    return matchCat && matchLoc && matchQuery;
+  });
+
+  const countByCat = (c) =>
+    c === "all"
+      ? catalog.length
+      : c === "github_all"
+      ? catalog.filter((x) => x.inGithub || x.category === "github").length
+      : catalog.filter((x) => x.category === c).length;
+
+  // CSP-safe inline styles (renders identically on GitHub Pages even when Content-Security-Policy blocks inline style tags)
+  const cardBoxStyle = {
+    padding: "20px",
+    borderRadius: "14px",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface, #ffffff)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+    minWidth: 0,
+    boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
+  };
+  const innerBoxStyle = {
+    padding: "15px",
+    borderRadius: "12px",
+    border: "1px solid rgba(37, 99, 235, 0.22)",
+    background: "rgba(37, 99, 235, 0.035)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+  };
+  const fieldBlockStyle = {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+  };
+  const fieldTitleStyle = {
+    fontSize: "0.83rem",
+    fontWeight: 600,
+    color: "inherit",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "8px",
+  };
+  const textInputStyle = {
+    width: "100%",
+    minWidth: 0,
+    height: "40px",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    border: "1px solid var(--input-border, #cbd5e1)",
+    background: "var(--surface, #ffffff)",
+    color: "inherit",
+    fontSize: "0.87rem",
+    boxSizing: "border-box",
+  };
+  const monoReadonlyStyle = {
+    ...textInputStyle,
+    background: "var(--surface-subtle, #f8fafc)",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontSize: "0.8rem",
+  };
+  const rowWithBtnStyle = {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    width: "100%",
+    minWidth: 0,
+  };
+  const badgePill = (kind) => ({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    padding: "4px 11px",
+    borderRadius: "999px",
+    fontSize: "0.76rem",
+    fontWeight: 700,
+    background:
+      kind === "ok"
+        ? "rgba(15, 159, 110, 0.14)"
+        : kind === "warn"
+        ? "rgba(245, 158, 11, 0.16)"
+        : kind === "err"
+        ? "rgba(220, 38, 38, 0.13)"
+        : "rgba(148, 163, 184, 0.16)",
+    color:
+      kind === "ok"
+        ? "#0f766e"
+        : kind === "warn"
+        ? "#b45309"
+        : kind === "err"
+        ? "#b91c1c"
+        : "#475569",
+  });
+
+  const waTokenSaved = catalog.some((x) => x.keyName === "WHATSAPP_ACCESS_TOKEN" && x.ok);
+  const waPhoneIdSaved = catalog.some((x) => x.keyName === "WHATSAPP_PHONE_NUMBER_ID" && x.ok);
+  const tgTokenSaved = catalog.some((x) => x.keyName === "TELEGRAM_BOT_TOKEN" && x.ok);
+  const tgChatIdSaved = catalog.some((x) => x.keyName === "TELEGRAM_CHAT_ID" && x.ok);
+  const tgNeedsInitialSetup = !details?.__telegram_bot_ok && !tgTokenSaved;
+
+  useEffect(() => {
+    const busyNow = Boolean(checking || syncingBoth);
+    onBusyChange?.(busyNow);
+    return () => onBusyChange?.(false);
+  }, [checking, syncingBoth, onBusyChange]);
+
+  if (checking && catalog.length === 0) {
+    return <PageStructureSkeleton page="Secrets" />;
+  }
+
+  return (
+    <>
+      <section className="panel secret-summary">
+        <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
+          <div>
+            <span className="section-label">TWO-WAY INVENTORY · STUDIO VAULT, SUPABASE EDGE & GITHUB</span>
+            <h2>Credentials, APIs & repository secrets</h2>
+          </div>
+          <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
+            {user?.role === "superadmin" && (
+              <>
+                <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
+                  {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub & Edge"}
+                </button>
+                <button type="button" className="secondary compact-btn" onClick={() => setShowVideoApiModal(true)}>
+                  + Add Video Generator API
+                </button>
+                <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
+                  + Add Secret / API
+                </button>
+              </>
+            )}
+            <button type="button" className="secondary compact-btn" disabled={checking} onClick={() => runLiveCheck(true)}>
+              {checking ? "Refreshing…" : "Verify connections"}
+            </button>
+          </div>
+        </div>
+
+        {!checking && catalog.length > 0 && !edgeSyncConnected && !hasSupabasePat && !dismissedEdgeNotice && user?.role === "superadmin" && (
+          <div
+            style={{
+              margin: "12px 0",
+              padding: "10px 14px",
+              borderRadius: "10px",
+              border: "1px solid rgba(217,119,6,0.4)",
+              background: "rgba(245,158,11,0.08)",
+              fontSize: "0.84rem",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <div>
+              <strong>Want secrets added here to also appear on Supabase’s "Edge Function Secrets" page?</strong> Create a Personal Access Token (<code>sbp_...</code>) at{" "}
+              <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer">
+                supabase.com/dashboard/account/tokens
+              </a>{" "}
+              and save it once as <code>SUPABASE_ACCESS_TOKEN</code> below.
+            </div>
+            <button
+              type="button"
+              className="secondary compact-btn"
+              onClick={() => {
+                localStorage.setItem("dismissed_edge_pat_notice", "1");
+                setDismissedEdgeNotice(true);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <div className="lm-tabs" style={{ margin: "12px 0 10px" }}>
+          {[
+            ["essential_api", "Core APIs"],
+            ["ai_provider", "AI & Video"],
+            ["supabase", "Supabase"],
+            ["github_all", "GitHub"],
+            ["all", "All"],
+          ].map(([key, label]) => (
+            <button key={key} type="button" className={catFilter === key ? "active" : ""} onClick={() => setCatFilter(key)}>
+              {label} ({countByCat(key)})
+            </button>
+          ))}
+          {user?.role === "superadmin" && (
+            <>
+              <button
+                type="button"
+                className={catFilter === "messaging" ? "active" : ""}
+                onClick={() => setCatFilter("messaging")}
+              >
+                💬 WhatsApp &amp; Telegram Setup
+              </button>
+              <button
+                type="button"
+                className={catFilter === "governance" ? "active" : ""}
+                onClick={() => setCatFilter("governance")}
+              >
+                ⚙️ Timezone &amp; Audit Policy
+              </button>
+            </>
+          )}
+        </div>
+
+        {catFilter === "ai_provider" && user?.role === "superadmin" && (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "12px 14px",
+              borderRadius: "10px",
+              border: "1px solid rgba(37,99,235,0.28)",
+              background: "rgba(37,99,235,0.05)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div style={{ fontSize: "0.85rem" }}>
+              <strong>Add any AI or Video Generator API (generic URL + key):</strong> Once added, its display name appears in the video generator dropdowns and optionally under <code>custom:&lt;name&gt;</code>.
+            </div>
+            <button type="button" className="primary compact-btn" onClick={() => setShowVideoApiModal(true)}>
+              + Add Video Generator API
+            </button>
+          </div>
+        )}
+
+        {catFilter === "messaging" ? (
+          <div style={{ display: "grid", gap: "16px", marginTop: "12px" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
+                padding: "10px 14px",
+                borderRadius: "12px",
+                border: "1px solid var(--line, #dbe3f0)",
+                background: "var(--surface-subtle, #f8fafc)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.83rem" }}>
+                <strong>Live Messaging Status (WhatsApp &amp; Telegram)</strong>
+                <span className="muted">
+                  {checking ? "Checking Meta & Telegram APIs…" : checkedAt ? `Last checked ${formatDate(checkedAt)}` : "Ready"}
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                <label className="check" style={{ margin: 0, minHeight: "30px", fontSize: "0.81rem" }}>
+                  <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                  <span>Auto-sync saved keys to GitHub &amp; Edge</span>
+                </label>
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  disabled={checking}
+                  onClick={() => runLiveCheck(true)}
+                >
+                  {checking ? "↻ Refreshing Both…" : "↻ Refresh Both (WA + TG)"}
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+                gap: "18px",
+                alignItems: "start",
+              }}
+            >
+              {/* ================= LEFT CARD: WHATSAPP SETUP ================= */}
+              <div style={cardBoxStyle}>
+                <div>
+                  <span className="section-label">WHATSAPP CLOUD API (FREE META TEST NUMBER)</span>
+                  <h3 style={{ margin: "4px 0 10px" }}>1. WhatsApp OTP Setup</h3>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                    {checking ? (
+                      <span style={badgePill("neutral")}>↻ Checking WhatsApp API…</span>
+                    ) : (
+                      <>
+                        <span style={badgePill(details?.__whatsapp_live_ok ? "ok" : waTokenSaved ? "warn" : "err")}>
+                          {details?.__whatsapp_live_ok
+                            ? `✓ Token Verified${details.__whatsapp_display_phone ? ` (${details.__whatsapp_display_phone})` : ""}`
+                            : waTokenSaved
+                            ? "Token Saved"
+                            : "1. Token Missing"}
+                        </span>
+                        <span style={badgePill(waPhoneIdSaved ? "ok" : "err")}>
+                          {waPhoneIdSaved
+                            ? `✓ Phone ID (${details?.__whatsapp_phone_id_hint || "Set"})`
+                            : "2. Phone ID Missing"}
+                        </span>
+                        {details?.__whatsapp_default_phone_hint && (
+                          <span style={badgePill("ok")}>✓ To: {details.__whatsapp_default_phone_hint}</span>
+                        )}
+                        {waTokenSaved && !details?.__whatsapp_live_ok && (
+                          <span style={badgePill("warn")}>↻ Token may need rotation</span>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {!checking && details?.__whatsapp_live_error && (
+                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
+                      {details.__whatsapp_live_error}
+                    </p>
+                  )}
+                  {waResult && (
+                    <p className={`notice ${waResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem" }}>
+                      {waResult.text}
+                    </p>
+                  )}
+                </div>
+
+                {/* Clear 3-field box using div wrappers so clicks never misfire */}
+                <form style={innerBoxStyle} onSubmit={saveWhatsappQuickConfig}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <strong style={{ fontSize: "0.86rem" }}>Save or Rotate Token (Meta Step 1 · Try it out)</strong>
+                    <button
+                      type="button"
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#2563eb",
+                        fontSize: "0.78rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        padding: "2px 6px",
+                      }}
+                      onClick={() => setWaSetup((p) => ({ ...p, show_token: !p.show_token }))}
+                    >
+                      {waSetup.show_token ? "Hide token" : "Show token"}
+                    </button>
+                  </div>
+
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>1. Temporary Access Token (from Meta Step 1)</span>
+                    </div>
+                    <input
+                      style={textInputStyle}
+                      type={waSetup.show_token ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={waSetup.access_token}
+                      onChange={(e) => setWaSetup({ ...waSetup, access_token: e.target.value })}
+                      placeholder={
+                        waTokenSaved
+                          ? "Already saved — paste new EAA... token only to update"
+                          : "Paste EAA... token from Meta → Step 1. Try it out"
+                      }
+                    />
+                  </div>
+
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>2. 15-Digit Phone Number ID (under +1 555-890-4545 in Step 1)</span>
+                    </div>
+                    <input
+                      style={textInputStyle}
+                      value={waSetup.phone_number_id}
+                      onChange={(e) => setWaSetup({ ...waSetup, phone_number_id: e.target.value })}
+                      placeholder={
+                        details?.__whatsapp_phone_id_hint
+                          ? `Saved (${details.__whatsapp_phone_id_hint}) — paste to replace`
+                          : "Paste 15-digit Phone number ID (NOT the +1 555 phone number)"
+                      }
+                    />
+                  </div>
+
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}>
+                      <span>3. Your WhatsApp Mobile Number (with 91)</span>
+                    </div>
+                    <input
+                      style={textInputStyle}
+                      value={waSetup.default_admin_phone}
+                      onChange={(e) => setWaSetup({ ...waSetup, default_admin_phone: e.target.value })}
+                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845"}
+                    />
+                  </div>
+
+                  <div>
+                    <button type="submit" className="primary compact-btn" disabled={busyAction === "wa_save"}>
+                      {busyAction === "wa_save" ? "Saving WhatsApp…" : "💾 Save WhatsApp Credentials"}
+                    </button>
+                  </div>
+                </form>
+
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Send Test OTP to Your WhatsApp</span>
+                  </div>
+                  <div style={rowWithBtnStyle}>
+                    <input
+                      style={{ ...textInputStyle, flex: "1 1 0%" }}
+                      value={testWaPhone}
+                      onChange={(e) => setTestWaPhone(e.target.value)}
+                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845 (blank uses saved number)"}
+                    />
+                    <button
+                      type="button"
+                      className="primary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      disabled={busyAction === "wa_test"}
+                      onClick={sendTestWhatsapp}
+                    >
+                      {busyAction === "wa_test" ? "Sending WA…" : "🧪 Test WhatsApp"}
+                    </button>
+                  </div>
+                  {/^[6-9]\d{9}$/.test(testWaPhone.trim()) && (
+                    <small style={{ color: "#0f766e", fontWeight: 600, fontSize: "0.76rem" }}>
+                      ✓ Auto-formatted with India code: +{formatPhonePreview(testWaPhone)}
+                    </small>
+                  )}
+                </div>
+
+                <div style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "12px" }}>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setShowWaWebhookBox((v) => !v)}
+                  >
+                    {showWaWebhookBox ? "▾ Hide Meta Step 2 Webhook URLs" : "▸ Show Meta Step 2 Webhook URL & Verify Token (Already Verified ✓)"}
+                  </button>
+
+                  {showWaWebhookBox && (
+                    <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
+                      <div style={fieldBlockStyle}>
+                        <div style={fieldTitleStyle}><span>Meta Step 2 Callback URL</span></div>
+                        <div style={rowWithBtnStyle}>
+                          <input
+                            readOnly
+                            style={{ ...monoReadonlyStyle, flex: "1 1 0%" }}
+                            value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
+                          />
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            style={{ height: "40px", flexShrink: 0 }}
+                            onClick={() => {
+                              navigator.clipboard?.writeText(
+                                details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`
+                              );
+                              notify("Copied WhatsApp Callback URL!");
+                            }}
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={fieldBlockStyle}>
+                        <div style={fieldTitleStyle}><span>Meta Step 2 Verify Token</span></div>
+                        <div style={rowWithBtnStyle}>
+                          <input
+                            style={{ ...textInputStyle, flex: "1 1 0%" }}
+                            value={verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify"}
+                            onChange={(e) => setVerifyTokenDraft(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            style={{ height: "40px", flexShrink: 0 }}
+                            disabled={busyAction === "wa_token"}
+                            onClick={saveWhatsappVerifyToken}
+                          >
+                            {busyAction === "wa_token" ? "Saving…" : "Save Token"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* ================= RIGHT CARD: TELEGRAM SETUP ================= */}
+              <div style={cardBoxStyle}>
+                <div>
+                  <span className="section-label">TELEGRAM BOT &amp; APPROVAL WEBHOOK</span>
+                  <h3 style={{ margin: "4px 0 10px" }}>2. Telegram Bot Setup</h3>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                    {checking ? (
+                      <span style={badgePill("neutral")}>↻ Checking Telegram Bot…</span>
+                    ) : (
+                      <>
+                        <span style={badgePill(details?.__telegram_bot_ok ? "ok" : tgTokenSaved ? "warn" : "err")}>
+                          {details?.__telegram_bot_ok
+                            ? `✓ Bot Active (@${details.__telegram_bot_username || "connected"})`
+                            : tgTokenSaved
+                            ? "Token Saved"
+                            : "Bot Token Missing"}
+                        </span>
+                        <span style={badgePill(tgChatIdSaved ? "ok" : "warn")}>
+                          {tgChatIdSaved
+                            ? `✓ Chat ID (${details?.__telegram_chat_id_hint || "Set"})`
+                            : "Chat ID Missing"}
+                        </span>
+                        <span style={badgePill(details?.__telegram_webhook_active ? "ok" : "warn")}>
+                          {details?.__telegram_webhook_active ? "✓ Webhook Active" : "Webhook Not Registered"}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {!checking && details?.__telegram_webhook_error && (
+                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
+                      {details.__telegram_webhook_error}
+                    </p>
+                  )}
+                  {tgResult && (
+                    <p className={`notice ${tgResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem" }}>
+                      {tgResult.text}
+                    </p>
+                  )}
+                </div>
+
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Send Live Test Message to Telegram</span>
+                  </div>
+                  <div style={rowWithBtnStyle}>
+                    <input
+                      style={{ ...textInputStyle, flex: "1 1 0%" }}
+                      value={testTgChat}
+                      onChange={(e) => setTestTgChat(e.target.value)}
+                      placeholder="Leave blank to use saved Admin Chat ID"
+                    />
+                    <button
+                      type="button"
+                      className="primary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      disabled={busyAction === "tg_test"}
+                      onClick={sendTestTelegram}
+                    >
+                      {busyAction === "tg_test" ? "Sending TG…" : "🧪 Test Telegram"}
+                    </button>
+                  </div>
+                </div>
+
+                <div style={fieldBlockStyle}>
+                  <div style={fieldTitleStyle}>
+                    <span>Active Telegram Approval Webhook</span>
+                  </div>
+                  <div style={rowWithBtnStyle}>
+                    <input
+                      readOnly
+                      style={{ ...monoReadonlyStyle, flex: "1 1 0%" }}
+                      value={details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`}
+                    />
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(
+                          details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`
+                        );
+                        notify("Copied Telegram Webhook URL!");
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    disabled={busyAction === "tg_webhook"}
+                    onClick={registerTgWebhook}
+                  >
+                    {busyAction === "tg_webhook" ? "Registering…" : "🔗 Refresh Telegram Webhook"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    onClick={() => setShowTgSwitcher((v) => !v)}
+                  >
+                    {showTgSwitcher || tgNeedsInitialSetup ? "▾ Hide New Bot Form" : "🤖 Switch / Connect New Telegram Bot"}
+                  </button>
+                </div>
+
+                {(showTgSwitcher || tgNeedsInitialSetup) && (
+                  <form style={innerBoxStyle} onSubmit={saveNewTelegramConfig}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <strong style={{ fontSize: "0.86rem" }}>Connect a New Telegram Bot (@BotFather)</strong>
+                      <div style={{ display: "inline-flex", gap: "10px" }}>
+                        <button
+                          type="button"
+                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
+                          onClick={() => setTgSetup((p) => ({ ...p, show_token: !p.show_token }))}
+                        >
+                          {tgSetup.show_token ? "Hide token" : "Show token"}
+                        </button>
+                        <button
+                          type="button"
+                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
+                          onClick={() => setTgSetup((p) => ({ ...p, show_advanced: !p.show_advanced }))}
+                        >
+                          {tgSetup.show_advanced ? "Hide advanced" : "Advanced"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={fieldBlockStyle}>
+                      <div style={fieldTitleStyle}><span>1. New Bot Token (from @BotFather)</span></div>
+                      <input
+                        style={textInputStyle}
+                        type={tgSetup.show_token ? "text" : "password"}
+                        autoComplete="new-password"
+                        value={tgSetup.bot_token}
+                        onChange={(e) => setTgSetup({ ...tgSetup, bot_token: e.target.value })}
+                        placeholder="Paste 123456789:AAH... token"
+                      />
+                    </div>
+
+                    <div style={fieldBlockStyle}>
+                      <div style={fieldTitleStyle}><span>2. Admin Chat ID (send /start to new bot, then click Auto-Detect)</span></div>
+                      <div style={rowWithBtnStyle}>
+                        <input
+                          style={{ ...textInputStyle, flex: "1 1 0%" }}
+                          value={tgSetup.chat_id}
+                          onChange={(e) => setTgSetup({ ...tgSetup, chat_id: e.target.value })}
+                          placeholder="e.g. 657123577"
+                        />
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ height: "40px", flexShrink: 0 }}
+                          disabled={busyAction === "tg_detect"}
+                          onClick={handleAutoDetectTgChatId}
+                        >
+                          {busyAction === "tg_detect" ? "Detecting…" : "🔍 Auto-Detect"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {tgSetup.show_advanced && (
+                      <div style={{ display: "grid", gap: "10px" }}>
+                        <div style={fieldBlockStyle}>
+                          <div style={fieldTitleStyle}><span>Custom Webhook Secret (Optional)</span></div>
+                          <input
+                            style={textInputStyle}
+                            type="password"
+                            autoComplete="new-password"
+                            value={tgSetup.webhook_secret}
+                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_secret: e.target.value })}
+                            placeholder="Optional TELEGRAM_WEBHOOK_SECRET"
+                          />
+                        </div>
+                        <div style={fieldBlockStyle}>
+                          <div style={fieldTitleStyle}><span>Custom Webhook URL (Optional)</span></div>
+                          <input
+                            style={textInputStyle}
+                            value={tgSetup.webhook_url}
+                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_url: e.target.value })}
+                            placeholder="Blank uses Studio built-in webhook"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <button type="submit" className="primary compact-btn" disabled={busyAction === "tg_save"}>
+                        {busyAction === "tg_save" ? "Saving New Bot…" : "💾 Save New Bot & Register Webhook"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : catFilter === "governance" ? (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+              gap: "18px",
+              marginTop: "12px",
+              alignItems: "start",
+            }}
+          >
+            <div style={cardBoxStyle}>
+              <div>
+                <span className="section-label">GLOBAL &amp; ROLE TIMEZONE</span>
+                <h3 style={{ margin: "4px 0 6px" }}>Workspace Timezone Control</h3>
+                <p className="muted" style={{ fontSize: "0.83rem", margin: 0 }}>
+                  Apply timezone across all users, a specific role, or only your own account. Per-user overrides can also be edited in <strong>Users &amp; roles</strong>. Video &amp; OTP notifications automatically follow each user&apos;s selected channel (<strong>WhatsApp</strong>, <strong>Telegram</strong>, or <strong>Both</strong>).
+                </p>
+              </div>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Apply scope</span></div>
+                <select style={textInputStyle} value={tzScope} onChange={(e) => setTzScope(e.target.value)}>
+                  <option value="all">All users (default workspace timezone)</option>
+                  <option value="self">Only my account</option>
+                  <option value="operator">All Operators</option>
+                  <option value="viewer">All Viewers</option>
+                </select>
+              </div>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Timezone</span></div>
+                <select style={textInputStyle} value={tzChoice} onChange={(e) => setTzChoice(e.target.value)}>
+                  {TIMEZONE_OPTIONS.map((tz) => (
+                    <option value={tz.value} key={tz.value}>{tz.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <button type="button" className="primary compact-btn" disabled={busyAction === "tz_save"} onClick={saveTimezonePolicy}>
+                  {busyAction === "tz_save" ? "Applying…" : "Save & Apply Timezone"}
+                </button>
+              </div>
+            </div>
+
+            <div style={cardBoxStyle}>
+              <div>
+                <span className="section-label">SECURITY AUDIT AUTO-CLEANUP</span>
+                <h3 style={{ margin: "4px 0 6px" }}>Auto-Delete Audit Logs</h3>
+                <p className="muted" style={{ fontSize: "0.83rem", margin: 0 }}>
+                  Automatically delete older security audit entries every 3rd day (or your chosen interval) so logs stay fast and lightweight.
+                </p>
+              </div>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Retention window</span></div>
+                <select style={textInputStyle} value={auditDays} onChange={(e) => setAuditDays(Number(e.target.value))}>
+                  <option value={1}>Delete older than 1 day</option>
+                  <option value={3}>Every 3 days (Recommended)</option>
+                  <option value={7}>Every 7 days</option>
+                  <option value={14}>Every 14 days</option>
+                  <option value={30}>Every 30 days</option>
+                </select>
+              </div>
+              <label className="check" style={{ margin: 0 }}>
+                <input type="checkbox" checked={auditAuto} onChange={(e) => setAuditAuto(e.target.checked)} />
+                <span>Enable automatic cleanup on schedule</span>
+              </label>
+              <div className="button-row" style={{ flexWrap: "wrap" }}>
+                <button type="button" className="primary compact-btn" disabled={busyAction === "audit_save"} onClick={saveAuditPolicy}>
+                  {busyAction === "audit_save" ? "Saving…" : "Save Auto-Delete Rule"}
+                </button>
+                <button type="button" className="secondary compact-btn" disabled={busyAction === "audit_purge"} onClick={() => purgeAuditNow(false)}>
+                  {busyAction === "audit_purge" ? "Purging…" : `Purge >${auditDays}d Now`}
+                </button>
+                <button type="button" className="danger compact-btn" disabled={busyAction === "audit_clear"} onClick={() => purgeAuditNow(true)}>
+                  {busyAction === "audit_clear" ? "Clearing…" : "Clear All Logs"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="toolbar" style={{ marginBottom: "14px" }}>
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secret name or env key…" />
+              <select value={locFilter} onChange={(e) => setLocFilter(e.target.value)}>
+                <option value="all">All locations</option>
+                <option value="both">Synced (Supabase + GitHub)</option>
+                <option value="edge_only">In Supabase Edge Function Secrets</option>
+                <option value="supabase_only">Studio / Supabase Only</option>
+                <option value="github_only">GitHub Actions Only</option>
+                <option value="missing">Not Configured / Missing</option>
+              </select>
+            </div>
+
+            <div className="secret-grid" style={{ gap: "10px" }}>
+              {filteredCatalog.map((item) => {
+                const editable = user?.role === "superadmin";
+                const isOptionalMissing = !item.ok && Boolean(item.optional);
+                const canDelete = editable && item.ok && !item.keyName.startsWith("SUPABASE_URL") && !item.keyName.startsWith("SUPABASE_SERVICE");
+                const CATEGORY_LABELS = {
+                  essential_api: "Essential API",
+                  ai_provider: "AI Provider",
+                  supabase: "Supabase Secret",
+                  github: "GitHub / Repo Secret",
+                };
+                return (
+                  <div
+                    key={item.keyName}
+                    role={editable ? "button" : undefined}
+                    tabIndex={editable ? 0 : undefined}
+                    className={`secret-card ${item.ok ? "is-ok" : isOptionalMissing ? "" : "is-missing"}`}
+                    style={{
+                      cursor: editable ? "pointer" : "default",
+                      padding: "11px 13px",
+                      ...(isOptionalMissing
+                        ? { borderColor: "rgba(148,163,184,0.35)", background: "rgba(148,163,184,0.04)" }
+                        : {}),
+                    }}
+                    onClick={() => editable && openItemEditor(item)}
+                  >
+                    <span
+                      className={`health-dot ${item.ok ? "ok" : isOptionalMissing ? "" : "missing"}`}
+                      style={isOptionalMissing ? { background: "#94a3b8" } : undefined}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                        <strong style={{ fontSize: "0.9rem" }}>{item.title}</strong>
+                        {editable && (
+                          <span style={{ display: "inline-flex", gap: "8px", flexShrink: 0 }}>
+                            <small style={{ fontWeight: 600, color: "var(--blue)" }}>{item.ok ? "Edit" : "Add"}</small>
+                            {canDelete && (
+                              <small style={{ fontWeight: 600, color: "#dc2626", cursor: "pointer" }} onClick={(e) => handleDeleteSecret(item.keyName, e)}>
+                                {deletingKey === item.keyName ? "…" : "Delete"}
+                              </small>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <div className="secret-env-key" style={{ fontSize: "0.75rem", opacity: 0.72 }}>
+                        {item.keyName} · {CATEGORY_LABELS[item.category] || "Secret"}
+                      </div>
+                      <div className="chips" style={{ marginTop: "6px" }}>
+                        {item.ok ? (
+                          <>
+                            <span style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>Active</span>
+                            <span style={{ fontSize: "0.74rem" }}>{item.locationLabel}</span>
+                          </>
+                        ) : isOptionalMissing ? (
+                          <span style={{ background: "rgba(148,163,184,0.16)", color: "#64748b", fontWeight: 600 }}>Optional</span>
+                        ) : (
+                          <span style={{ background: "rgba(220,38,38,0.12)", color: "#b91c1c", fontWeight: 700 }}>Required</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+
+      {showVideoApiModal && (
+        <div className="modal-backdrop" onClick={() => setShowVideoApiModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Add Video Generator / AI API</h3>
+              <button type="button" className="toast-close" onClick={() => setShowVideoApiModal(false)}>×</button>
+            </div>
+            <form onSubmit={saveGenericVideoGeneratorApi}>
+              <div className="two-col">
+                <label>
+                  Display name (shown in dropdown)
+                  <input
+                    required
+                    value={videoApiForm.display_name}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, display_name: e.target.value })}
+                    placeholder="e.g. Runway Gen-3 or Custom Replicate"
+                  />
+                </label>
+                <label>
+                  Secret / Env Key Name
+                  <input
+                    value={videoApiForm.secret_key}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, secret_key: e.target.value })}
+                    placeholder="e.g. CUSTOM_VIDEO_API_KEY"
+                  />
+                </label>
+                <label className="span-two">
+                  API Endpoint URL
+                  <input
+                    required
+                    type="url"
+                    value={videoApiForm.api_url}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, api_url: e.target.value })}
+                    placeholder="https://api.example.com/v1/generations"
+                  />
+                </label>
+                <label>
+                  Auth Header
+                  <input
+                    value={videoApiForm.auth_header}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, auth_header: e.target.value })}
+                    placeholder="Authorization"
+                  />
+                </label>
+                <label>
+                  Auth Prefix
+                  <input
+                    value={videoApiForm.auth_prefix}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, auth_prefix: e.target.value })}
+                    placeholder="Bearer "
+                  />
+                </label>
+                <label className="span-two">
+                  Default Model ID (optional)
+                  <input
+                    value={videoApiForm.default_model}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, default_model: e.target.value })}
+                    placeholder="e.g. gen3a_turbo"
+                  />
+                </label>
+                <label className="span-two">
+                  API Key / Secret Value
+                  <input
+                    required
+                    type="password"
+                    value={videoApiForm.secret_value}
+                    onChange={(e) => setVideoApiForm({ ...videoApiForm, secret_value: e.target.value })}
+                    placeholder="Paste API key…"
+                  />
+                </label>
+              </div>
+              <label className="check" style={{ marginTop: "10px" }}>
+                <input
+                  type="checkbox"
+                  checked={videoApiForm.register_custom_ai}
+                  onChange={(e) => setVideoApiForm({ ...videoApiForm, register_custom_ai: e.target.checked })}
+                />
+                <span>Also add as custom:&lt;name&gt; in AI Director / Writer dropdown</span>
+              </label>
+              <label className="check" style={{ marginTop: "6px" }}>
+                <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                <span>Sync secret to Studio Vault + Supabase Edge Secrets + GitHub Actions</span>
+              </label>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={savingSecret}>
+                  {savingSecret ? "Saving…" : "Save API & Add to Dropdowns"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowVideoApiModal(false)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {activeEditor && (
+        <div className="modal-backdrop" onClick={() => setActiveEditor(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                {activeEditor.isCustom
+                  ? "Add Secret / API Key"
+                  : `${activeEditor.isConfigured ? "Update" : "Add"} ${activeEditor.title}`}
+              </h3>
+              <button type="button" className="toast-close" onClick={() => setActiveEditor(null)}>×</button>
+            </div>
+
+            <form onSubmit={saveSingleSecret}>
+              {activeEditor.isCustom ? (
+                <label>
+                  Secret / Env Key Name
+                  <input
+                    autoFocus
+                    required
+                    value={customName}
+                    onChange={(e) => setCustomName(e.target.value)}
+                    placeholder="e.g. SUPABASE_ACCESS_TOKEN or FAL_KEY"
+                  />
+                </label>
+              ) : (
+                <p className="muted">Secret key: <code>{activeEditor.keyName}</code></p>
+              )}
+
+              <label>
+                Secret / API key value
+                <input
+                  type="password"
+                  autoFocus={!activeEditor.isCustom}
+                  required
+                  autoComplete="new-password"
+                  value={secretValue}
+                  onChange={(e) => setSecretValue(e.target.value)}
+                  placeholder={activeEditor.placeholder}
+                />
+              </label>
+
+              <label className="check" style={{ marginTop: "10px" }}>
+                <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                <span>Sync to Studio Vault + Supabase Edge Secrets + GitHub Actions</span>
+              </label>
+
+              <div className="button-row form-actions-row" style={{ justifyContent: "space-between" }}>
+                <div className="button-row">
+                  <button className="primary" disabled={savingSecret}>{savingSecret ? "Saving…" : "Save & sync"}</button>
+                  <button type="button" className="secondary" onClick={() => setActiveEditor(null)}>Cancel</button>
+                </div>
+                {!activeEditor.isCustom && activeEditor.isConfigured && (
+                  <button type="button" className="danger" onClick={(e) => handleDeleteSecret(activeEditor.keyName, e)}>
+                    Delete everywhere
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
+  const empty = {
+    display_name: "",
+    username: "",
+    password: "",
+    role: "operator",
+    otp_channel: "telegram",
+    telegram_chat_id: "",
+    whatsapp_phone: "",
+    timezone: "Asia/Kolkata",
+  };
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [otpFilter, setOtpFilter] = useState("all");
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [form, setForm] = useState(empty);
+  const [editUser, setEditUser] = useState(null);
+  const [newPass, setNewPass] = useState("");
+  const [bulkScope, setBulkScope] = useState("all");
+  const [bulkMinutes, setBulkMinutes] = useState(() => Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
+  const [tzBulkScope, setTzBulkScope] = useState("all");
+  const [tzBulkValue, setTzBulkValue] = useState(() => readPrefs().timezone || "Asia/Kolkata");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const u = await callApi("list_users", {}, session);
+      setUsers(u.users || []);
+      setBulkMinutes(u.default_session_timeout_minutes || Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
+      const resolvedTz = u.default_timezone || readPrefs().timezone;
+      if (resolvedTz) setTzBulkValue(resolvedTz);
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [session, notify]);
+
+  useEffect(() => {
+    load();
+  }, [load, refreshTick]);
+
+  const deletedCount = users.filter((u) => u.is_deleted).length;
+
+  const visible = users.filter((u) => {
+    if (!showDeleted && u.is_deleted) return false;
+    const matchesQuery = `${u.display_name || ""} ${u.username || ""} ${u.last_login_ip || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
+    const matchesRole = roleFilter === "all" || u.role === roleFilter;
+    const stateKey = u.is_deleted ? "deleted" : u.active === false ? "suspended" : "active";
+    const matchesStatus = statusFilter === "all" || statusFilter === stateKey;
+    const hasPersonal = Boolean(u.telegram_chat_id || u.whatsapp_phone);
+    const matchesOtp =
+      otpFilter === "all" ||
+      (otpFilter === "whatsapp"
+        ? Boolean(u.whatsapp_phone)
+        : otpFilter === "personal"
+        ? hasPersonal
+        : !hasPersonal);
+    return matchesQuery && matchesRole && matchesStatus && matchesOtp;
+  });
+
+  const applyBulkTimeout = async () => {
+    setSaving(true);
+    try {
+      const payload =
+        bulkScope === "all"
+          ? { scope: "all", minutes: Number(bulkMinutes) }
+          : { scope: "role", role: bulkScope, minutes: Number(bulkMinutes) };
+      const res = await callApi("set_session_timeout", payload, session);
+      notify(res.message || "Session timeout updated.");
+      onTimeoutUpdated?.();
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyBulkTimezone = async () => {
+    setSaving(true);
+    try {
+      const payload =
+        tzBulkScope === "all"
+          ? { scope: "all", timezone: tzBulkValue }
+          : { scope: "role", role: tzBulkScope, timezone: tzBulkValue };
+      const res = await callApi("set_user_timezone", payload, session);
+      if (tzBulkScope === "all") {
+        const cur = readPrefs();
+        localStorage.setItem("studio_prefs", JSON.stringify({ ...cur, timezone: tzBulkValue }));
+      }
+      notify(res.message || `Timezone updated to ${tzBulkValue}.`);
+      onTimeoutUpdated?.();
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const create = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await callApi("create_user", form, session);
+      setForm(empty);
+      setShowAddModal(false);
+      notify("User created successfully.");
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveEditUser = async (e) => {
+    e.preventDefault();
+    if (!editUser) return;
+    setSaving(true);
+    try {
+      if (editUser.role !== "superadmin") {
+        await callApi(
+          "update_user",
+          {
+            user_id: editUser.id,
+            display_name: editUser.display_name,
+            role: editUser.role,
+            telegram_chat_id: editUser.telegram_chat_id,
+            whatsapp_phone: editUser.whatsapp_phone,
+            otp_channel: editUser.otp_channel,
+            timezone: editUser.timezone,
+            active: editUser.active !== false,
+          },
+          session
+        );
+        if (newPass.trim()) {
+          await callApi("reset_user_password", { user_id: editUser.id, password: newPass }, session);
+        }
+      } else {
+        await callApi(
+          "update_user",
+          {
+            user_id: editUser.id,
+            whatsapp_phone: editUser.whatsapp_phone,
+            otp_channel: editUser.otp_channel,
+            timezone: editUser.timezone,
+          },
+          session
+        );
+      }
+      await callApi(
+        "set_session_timeout",
+        { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
+        session
+      );
+      notify(`Saved account & status for @${editUser.username}.`);
+      onTimeoutUpdated?.();
+      setEditUser(null);
+      setNewPass("");
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const restoreUser = async (user) => {
+    setSaving(true);
+    try {
+      await callApi(
+        "update_user",
+        {
+          user_id: user.id,
+          display_name: user.display_name,
+          role: user.role,
+          telegram_chat_id: user.telegram_chat_id || "",
+          active: true,
+          restore: true,
+        },
+        session
+      );
+      notify(`Restored @${user.username} to Active.`);
+      setEditUser(null);
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (user) => {
+    if (!confirm(`Delete user @${user.username}?`)) return;
+    setSaving(true);
+    try {
+      const res = await callApi("delete_user", { user_id: user.id }, session);
+      notify(res.message || `Deleted @${user.username}.`);
+      setEditUser(null);
+      await load();
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    onBusyChange?.(Boolean(loading));
+    return () => onBusyChange?.(false);
+  }, [loading, onBusyChange]);
+
+  const litePillStyle = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "4px 9px",
+    borderRadius: "7px",
+    border: "1px solid var(--line, #e2e8f0)",
+    background: "var(--surface-subtle, #f8fafc)",
+    color: "var(--ink, #1e293b)",
+    fontSize: "0.79rem",
+    height: "32px",
+    boxSizing: "border-box",
+  };
+  const liteSelectStyle = {
+    background: "transparent",
+    color: "inherit",
+    border: "none",
+    fontSize: "0.79rem",
+    fontWeight: 600,
+    padding: "0 2px",
+    outline: "none",
+    cursor: "pointer",
+  };
+  const litePrimaryBtnStyle = {
+    background: "#1f2937",
+    border: "1px solid #1f2937",
+    color: "#ffffff",
+    padding: "6px 12px",
+    borderRadius: "8px",
+    fontSize: "0.8rem",
+    fontWeight: 600,
+    height: "32px",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    boxShadow: "none",
+  };
+  if (loading && users.length === 0) {
+    return <PageStructureSkeleton page="Users & roles" />;
+  }
+
+  return (
+    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
+      <div className="lm-toolbar" style={{ gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px" }}>
+          <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
+            <span style={{ opacity: 0.55 }}>⌕</span>
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.8rem" }} />
+          </div>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Roles:</span>
+            <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="superadmin">Superadmin</option>
+              <option value="operator">Operator</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </div>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
+            <select style={liteSelectStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+              {showDeleted && <option value="deleted">Deleted</option>}
+            </select>
+          </div>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>OTP:</span>
+            <select style={liteSelectStyle} value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="central">Admin Telegram</option>
+              <option value="personal">Personal TG / WA</option>
+              <option value="whatsapp">WhatsApp Enabled</option>
+            </select>
+          </div>
+          <label className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
+            <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
+            <span>Deleted ({deletedCount})</span>
+          </label>
+        </div>
+        <button type="button" style={litePrimaryBtnStyle} onClick={() => setShowAddModal(true)}>+ Add User</button>
+      </div>
+
+      <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px", fontSize: "0.8rem" }}>
+          <span className="lm-filter-label" style={{ fontSize: "0.79rem" }}>Timeout:</span>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Apply:</span>
+            <select style={liteSelectStyle} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
+              <option value="all">All users (default)</option>
+              <option value="operator">All Operators</option>
+              <option value="viewer">All Viewers</option>
+            </select>
+          </div>
+          <input
+            type="number"
+            min="5"
+            max="720"
+            value={bulkMinutes}
+            onChange={(e) => setBulkMinutes(e.target.value)}
+            style={{ width: "68px", height: "32px", padding: "4px 8px", fontSize: "0.8rem", borderRadius: "7px" }}
+            aria-label="Session timeout in minutes"
+          />
+          <span className="muted" style={{ fontSize: "0.79rem" }}>min</span>
+          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimeout}>
+            Apply
+          </button>
+
+          <span className="lm-filter-label" style={{ marginLeft: "10px", fontSize: "0.79rem" }}>Timezone:</span>
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Scope:</span>
+            <select style={liteSelectStyle} value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
+              <option value="all">All users</option>
+              <option value="operator">All Operators</option>
+              <option value="viewer">All Viewers</option>
+            </select>
+          </div>
+          <select
+            value={tzBulkValue}
+            onChange={(e) => setTzBulkValue(e.target.value)}
+            style={{ width: "auto", height: "32px", padding: "4px 8px", fontSize: "0.79rem", borderRadius: "7px" }}
+          >
+            {TIMEZONE_OPTIONS.map((tz) => (
+              <option value={tz.value} key={tz.value}>{tz.label}</option>
+            ))}
+          </select>
+          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimezone}>
+            Apply
+          </button>
+        </div>
+      </div>
+
+      <div className="table-scroll">
+        <table className="lm-table">
+          <thead>
+            <tr>
+              <th style={{ width: "42px" }}>
+                <input
+                  type="checkbox"
+                  checked={visible.length > 0 && selectedIds.length === visible.length}
+                  onChange={(e) => setSelectedIds(e.target.checked ? visible.map((u) => u.id) : [])}
+                />
+              </th>
+              <th style={{ width: "68px" }}>Actions</th>
+              <th>Display Name</th>
+              <th>User Name</th>
+              <th>Role</th>
+              <th>Last Login & IP</th>
+              <th>Timeout &amp; TZ</th>
+              <th>OTP Routing (TG / WhatsApp)</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((u) => {
+              const isDeleted = Boolean(u.is_deleted);
+              const isActive = !isDeleted && u.active !== false;
+              const pillStatus = isDeleted ? "deleted" : isActive ? "active" : "suspended";
+              const pillLabel = isDeleted ? "Deleted" : isActive ? "Active" : "Suspended";
+
+              return (
+                <tr key={u.id} style={{ opacity: isDeleted ? 0.62 : 1 }}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(u.id)}
+                      onChange={(e) =>
+                        setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
+                      }
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="icon-action-btn"
+                      onClick={() => {
+                        setEditUser({
+                          ...u,
+                          active: u.active !== false,
+                          telegram_chat_id: u.telegram_chat_id || "",
+                          whatsapp_phone: u.whatsapp_phone || "",
+                          otp_channel: u.otp_channel || "telegram",
+                          timezone: u.timezone || "Asia/Kolkata",
+                          session_timeout_minutes: u.session_timeout_minutes || 15,
+                        });
+                        setNewPass("");
+                      }}
+                    >
+                      ✎
+                    </button>
+                  </td>
+                  <td><strong style={{ fontWeight: 600 }}>{u.display_name || "—"}</strong></td>
+                  <td className="muted">@{u.username}</td>
+                  <td>
+                    <span
+                      className="gpt-role-chip"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        padding: "3px 9px",
+                        borderRadius: "6px",
+                        fontSize: "0.76rem",
+                        fontWeight: 500,
+                        textTransform: "capitalize",
+                        border: "1px solid var(--line, #e2e8f0)",
+                        background: "var(--surface-subtle, #f8fafc)",
+                      }}
+                    >
+                      {u.role}
+                    </span>
+                  </td>
+                  <td>
+                    {u.last_login_at ? (
+                      <>
+                        <span style={{ fontWeight: 500 }}>{formatDate(u.last_login_at)}</span>
+                        <br />
+                        <small className="muted" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{u.last_login_ip || "—"}</small>
+                      </>
+                    ) : (
+                      <span className="muted">Never signed in</span>
+                    )}
+                  </td>
+                  <td>
+                    <span style={{ fontWeight: 500 }}>{u.session_timeout_minutes || 15}m</span>
+                    <br />
+                    <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
+                  </td>
+                  <td style={{ fontSize: "0.83rem" }}>
+                    {u.otp_channel === "whatsapp" && u.whatsapp_phone ? (
+                      <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
+                    ) : u.otp_channel === "both" && u.whatsapp_phone ? (
+                      <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
+                    ) : u.telegram_chat_id ? (
+                      <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
+                    ) : (
+                      <span className="muted">Admin Telegram</span>
+                    )}
+                  </td>
+                  <td>
+                    <span
+                      className="gpt-status-chip"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "3px 9px",
+                        borderRadius: "999px",
+                        fontSize: "0.76rem",
+                        fontWeight: 500,
+                        border: "1px solid var(--line, #e2e8f0)",
+                      }}
+                    >
+                      <span
+                        className={`gpt-status-dot ${pillStatus}`}
+                        style={{
+                          width: "6px",
+                          height: "6px",
+                          borderRadius: "50%",
+                          background: pillStatus === "active" ? "#10a37f" : pillStatus === "deleted" ? "#ef4444" : "#9ca3af",
+                        }}
+                      />
+                      {pillLabel}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+            {!loading && !visible.length && (
+              <tr>
+                <td colSpan="9" className="empty-state">No users match your filters.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {showAddModal && (
+        <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Create dashboard user</h3>
+              <button type="button" className="toast-close" onClick={() => setShowAddModal(false)}>×</button>
+            </div>
+            <form onSubmit={create}>
+              <div className="two-col">
+                <label>Display name<input required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></label>
+                <label>Username<input required pattern="[a-zA-Z0-9._-]{3,40}" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label>
+                <label>Initial password (12+ chars)<input required type="password" minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
+                <label>
+                  Role
+                  <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                    <option value="operator">Operator</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                </label>
+                <label>
+                  OTP Verification Channel
+                  <select value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
+                    <option value="telegram">Telegram (Personal ID or Admin Chat)</option>
+                    <option value="whatsapp">WhatsApp (Free Meta Cloud / Dev Number)</option>
+                    <option value="both">Both (Telegram + WhatsApp)</option>
+                  </select>
+                </label>
+                <label>
+                  Timezone
+                  <select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option value={tz.value} key={tz.value}>{tz.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Personal Telegram Chat ID <span className="optional">(optional)</span>
+                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                </label>
+                <label>
+                  WhatsApp Phone <span className="optional">(with country code)</span>
+                  <input value={form.whatsapp_phone} onChange={(e) => setForm({ ...form, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
+                </label>
+              </div>
+              <div className="button-row form-actions-row">
+                <button className="primary" disabled={saving}>Create user</button>
+                <button type="button" className="secondary" onClick={() => setShowAddModal(false)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editUser && (
+        <div className="modal-backdrop" onClick={() => setEditUser(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Manage user @{editUser.username}</h3>
+              <button type="button" className="toast-close" onClick={() => setEditUser(null)}>×</button>
+            </div>
+            <form onSubmit={saveEditUser}>
+              <div className="two-col">
+                {editUser.role !== "superadmin" && (
+                  <>
+                    <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
+                    <label>
+                      Role
+                      <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
+                        <option value="operator">Operator</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                    </label>
+                    <label className="span-two">
+                      Account status
+                      <select
+                        value={editUser.active === false ? "suspended" : "active"}
+                        onChange={(e) => setEditUser({ ...editUser, active: e.target.value === "active" })}
+                      >
+                        <option value="active">Active</option>
+                        <option value="suspended">Suspended (Blocks login & revokes active session)</option>
+                      </select>
+                    </label>
+                    <label className="span-two">
+                      Reset password <span className="optional">(optional)</span>
+                      <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
+                    </label>
+                  </>
+                )}
+                <label>
+                  OTP Channel
+                  <select value={editUser.otp_channel || "telegram"} onChange={(e) => setEditUser({ ...editUser, otp_channel: e.target.value })}>
+                    <option value="telegram">Telegram (Personal or Admin)</option>
+                    <option value="whatsapp">WhatsApp (Meta Cloud / Dev)</option>
+                    <option value="both">Both (Telegram + WhatsApp)</option>
+                  </select>
+                </label>
+                <label>
+                  User Timezone
+                  <select value={editUser.timezone || "Asia/Kolkata"} onChange={(e) => setEditUser({ ...editUser, timezone: e.target.value })}>
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option value={tz.value} key={tz.value}>{tz.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Personal Telegram Chat ID
+                  <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                </label>
+                <label>
+                  WhatsApp Number <span className="optional">(country code)</span>
+                  <input value={editUser.whatsapp_phone || ""} onChange={(e) => setEditUser({ ...editUser, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
+                </label>
+                <label className="span-two">
+                  Session timeout (minutes, 5–720)
+                  <input
+                    type="number"
+                    min="5"
+                    max="720"
+                    required
+                    value={editUser.session_timeout_minutes || 15}
+                    onChange={(e) => setEditUser({ ...editUser, session_timeout_minutes: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <div className="button-row form-actions-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                <div className="button-row">
+                  <button className="primary" disabled={saving}>Save changes</button>
+                  {editUser.is_deleted && (
+                    <button type="button" className="secondary" disabled={saving} onClick={() => restoreUser(editUser)}>
+                      Restore user
+                    </button>
+                  )}
+                  <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
+                </div>
+                {editUser.role !== "superadmin" && (
+                  <div className="button-row">
+                    <button type="button" className="danger" disabled={saving} onClick={() => remove(editUser)}>Delete user</button>
+                  </div>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
+  const [events, setEvents] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [timeRange, setTimeRange] = useState("24h");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [filters, setFilters] = useState({
+    category: "security",
+    user: "all",
+    event: "all",
+    result: "all",
+  });
+  const [retentionDays, setRetentionDays] = useState(3);
+  const [autoPurge, setAutoPurge] = useState(true);
+  const [purging, setPurging] = useState(false);
+
+  const loadAudit = useCallback(async () => {
+    setLoading(true);
+    try {
+      const payload = {
+        range: timeRange,
+        start_at: timeRange === "custom" && customStart ? new Date(customStart).toISOString() : undefined,
+        end_at: timeRange === "custom" && customEnd ? new Date(customEnd).toISOString() : undefined,
+      };
+      const e = await callApi("security_audit", payload, session);
+      setEvents(e.events || []);
+      if (e.retention) {
+        setRetentionDays(Number(e.retention.retention_days || 3));
+        setAutoPurge(e.retention.auto_purge !== false);
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [session, notify, timeRange, customStart, customEnd]);
+
+  useEffect(() => {
+    if (timeRange !== "custom" || customStart) {
+      loadAudit();
+    }
+  }, [loadAudit, timeRange, customStart, refreshTick]);
+
+  const categories = [...new Set(events.map((x) => x.category).filter(Boolean))];
+  const eventTypes = [...new Set(events.map((x) => x.event_type).filter(Boolean))];
+  const eventUsers = [...new Set(events.map((x) => x.username).filter(Boolean))];
+
+  const nowMs = Date.now();
+  const rangeMsMap = {
+    "1h": 3600_000,
+    "2h": 2 * 3600_000,
+    "12h": 12 * 3600_000,
+    "24h": 24 * 3600_000,
+    "1d": 24 * 3600_000,
+    "2d": 2 * 86400_000,
+    "7d": 7 * 86400_000,
+    week: 7 * 86400_000,
+    month: 30 * 86400_000,
+  };
+
+  const visible = events.filter((x) => {
+    const ts = new Date(x.created_at).getTime();
+    if (Number.isFinite(ts)) {
+      if (timeRange === "custom") {
+        if (customStart && ts < new Date(customStart).getTime()) return false;
+        if (customEnd && ts > new Date(customEnd).getTime()) return false;
+      } else if (rangeMsMap[timeRange]) {
+        if (ts < nowMs - rangeMsMap[timeRange]) return false;
+      }
+    }
+    return (
+      (filters.category === "all" || x.category === filters.category) &&
+      (filters.user === "all" || x.username === filters.user) &&
+      (filters.event === "all" || x.event_type === filters.event) &&
+      (filters.result === "all" || String(x.success) === filters.result) &&
+      `${x.category || ""} ${x.username || ""} ${x.event_type || ""} ${x.ip_display || ""} ${x.device_summary || ""} ${x.details || ""}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+    );
+  });
+
+  const catLabel = {
+    security: "Auth & Security",
+    failover: "AI / Voice Failover",
+    studio_job: "Studio Job",
+    studio_usage: "AI / API Usage",
+    schedule: "Schedule",
+  };
+
+  const updateRetention = async (nextDays, nextAuto) => {
+    setPurging(true);
+    try {
+      const res = await callApi(
+        "set_audit_retention",
+        { retention_days: Number(nextDays), auto_purge: Boolean(nextAuto) },
+        session
+      );
+      setRetentionDays(Number(nextDays));
+      setAutoPurge(Boolean(nextAuto));
+      notify(res.message || "Audit retention updated.");
+      await loadAudit();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const handlePurgeNow = async (clearAll = false) => {
+    const msg = clearAll
+      ? "Clear ALL security audit entries right now?"
+      : `Delete security audit entries older than ${retentionDays} day(s)?`;
+    if (!confirm(msg)) return;
+    setPurging(true);
+    try {
+      const res = await callApi(
+        "purge_security_audit",
+        { days: Number(retentionDays), clear_all: clearAll },
+        session
+      );
+      notify(res.message || "Audit logs cleaned.");
+      await loadAudit();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const formatStatusLabel = (ev) => {
+    if (ev.status_label) return ev.status_label;
+    if (ev.category === "studio_usage") return "Logged";
+    if (ev.category === "studio_job") return String(ev.event_type || "").replace(/^job_/, "").replaceAll("_", " ");
+    return ev.success ? "Active / OK" : "Blocked";
+  };
+
+  useEffect(() => {
+    onBusyChange?.(Boolean(loading));
+    return () => onBusyChange?.(false);
+  }, [loading, onBusyChange]);
+
+  const litePillStyle = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "4px 9px",
+    borderRadius: "7px",
+    border: "1px solid var(--line, #e2e8f0)",
+    background: "var(--surface-subtle, #f8fafc)",
+    color: "var(--ink, #1e293b)",
+    fontSize: "0.79rem",
+    height: "32px",
+    boxSizing: "border-box",
+  };
+  const liteSelectStyle = {
+    background: "transparent",
+    color: "inherit",
+    border: "none",
+    fontSize: "0.79rem",
+    fontWeight: 600,
+    padding: "0 2px",
+    outline: "none",
+    cursor: "pointer",
+  };
+
+  if (loading && events.length === 0) {
+    return <PageStructureSkeleton page="Security audit" />;
+  }
+
+  return (
+    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
+      <div className="lm-toolbar" style={{ gap: "8px" }}>
+        <div className="lm-filter-group" style={{ gap: "8px" }}>
+          <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
+            <span style={{ opacity: 0.55 }}>⌕</span>
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Quick search log, job, model, user…" style={{ fontSize: "0.8rem" }} />
+          </div>
+
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Time:</span>
+            <select style={liteSelectStyle} value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
+              <option value="1h">1h</option>
+              <option value="2h">2h</option>
+              <option value="12h">12h</option>
+              <option value="24h">24h</option>
+              <option value="1d">1d</option>
+              <option value="2d">2d</option>
+              <option value="7d">7d</option>
+              <option value="week">Week</option>
+              <option value="month">Month</option>
+              <option value="all">All time</option>
+              <option value="custom">Custom range</option>
+            </select>
+          </div>
+
+          {timeRange === "custom" && (
+            <>
+              <input
+                type="datetime-local"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+              />
+              <input
+                type="datetime-local"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                style={{ width: "auto", padding: "6px 10px", fontSize: "0.82rem" }}
+              />
+            </>
+          )}
+
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Type:</span>
+            <select style={liteSelectStyle} value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value, event: "all" })}>
+              <option value="all">All logs</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>{catLabel[c] || c}</option>
+              ))}
+            </select>
+          </div>
+
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Actor:</span>
+            <select style={liteSelectStyle} value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })}>
+              <option value="all">All</option>
+              {eventUsers.map((x) => (
+                <option key={x} value={x}>{x}</option>
+              ))}
+            </select>
+          </div>
+
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Event:</span>
+            <select style={liteSelectStyle} value={filters.event} onChange={(e) => setFilters({ ...filters, event: e.target.value })}>
+              <option value="all">All</option>
+              {eventTypes.map((x) => (
+                <option key={x} value={x}>{String(x).replaceAll("_", " ")}</option>
+              ))}
+            </select>
+          </div>
+
+          <div style={litePillStyle}>
+            <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
+            <select style={liteSelectStyle} value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
+              <option value="all">All</option>
+              <option value="true">Active / OK</option>
+              <option value="false">Failed / Blocked</option>
+            </select>
+          </div>
+        </div>
+        <span className="muted">{loading ? "Loading…" : `${visible.length} entries`}</span>
+      </div>
+
+      <div
+        className="lm-toolbar"
+        style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(148,163,184,0.2)", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}
+      >
+        <div className="lm-filter-group">
+          <span className="lm-filter-label">Auto-delete audit logs:</span>
+          <select
+            value={retentionDays}
+            disabled={purging}
+            onChange={(e) => updateRetention(Number(e.target.value), autoPurge)}
+            style={{ width: "auto", padding: "5px 10px", fontSize: "0.82rem" }}
+          >
+            <option value={1}>Every 1 day</option>
+            <option value={3}>Every 3 days</option>
+            <option value={7}>Every 7 days</option>
+            <option value={14}>Every 14 days</option>
+            <option value={30}>Every 30 days</option>
+          </select>
+          <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
+            <input
+              type="checkbox"
+              checked={autoPurge}
+              disabled={purging}
+              onChange={(e) => updateRetention(retentionDays, e.target.checked)}
+            />
+            <span>Auto-purge active</span>
+          </label>
+        </div>
+        <div className="button-row">
+          <button type="button" className="secondary compact-btn" disabled={purging} onClick={() => handlePurgeNow(false)}>
+            {purging ? "Cleaning…" : `Purge >${retentionDays}d Now`}
+          </button>
+          <button type="button" className="danger compact-btn" disabled={purging} onClick={() => handlePurgeNow(true)}>
+            Clear All Audit Logs
+          </button>
+        </div>
+      </div>
+
+      <div className="table-scroll">
+        <table className="lm-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Type</th>
+              <th>Actor</th>
+              <th>Event</th>
+              <th>Status</th>
+              <th>Meta / Metric</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((event) => {
+              const labelText = formatStatusLabel(event);
+              const pillStatus = !event.success || /blocked|failed|suspended|deleted/i.test(labelText)
+                ? "failed"
+                : /logged|superseded|paused|disabled/i.test(labelText)
+                ? "suspended"
+                : "active";
+              return (
+                <tr key={event.id}>
+                  <td>{formatDate(event.created_at)}</td>
+                  <td><span className="chip">{catLabel[event.category] || event.category}</span></td>
+                  <td><strong>{event.username || "—"}</strong></td>
+                  <td>{String(event.event_type || "").replaceAll("_", " ")}</td>
+                  <td><StatusPill status={pillStatus} label={labelText} /></td>
+                  <td>
+                    {event.ip_display || "—"}
+                    {event.device_summary && event.device_summary !== "—" ? (
+                      <>
+                        <br />
+                        <span className="muted">{event.device_summary}</span>
+                      </>
+                    ) : null}
+                  </td>
+                  <td className="muted">{event.details || "—"}</td>
+                </tr>
+              );
+            })}
+            {!loading && !visible.length && (
+              <tr>
+                <td colSpan="7" className="empty-state">
+                  No matching audit or Studio log entries in this time window.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export function App() {
+  const [session, setSession] = useState(() => localStorage.getItem("admin_session") || "");
+  const [prefs, setPrefs] = useState(readPrefs);
+  const [page, setPage] = useState(readSavedPage);
+  const [historyTabTarget, setHistoryTabTarget] = useState(() => parseRouteFromHash()?.subTab || "");
+  const [menu, setMenu] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [pageLoading, setPageLoading] = useState(!PREVIEW);
+  const [subPageBusy, setSubPageBusy] = useState(false);
+  const [switchingSkeleton, setSwitchingSkeleton] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [ready, setReady] = useState(PREVIEW);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState(null);
+  const [passwordModal, setPasswordModal] = useState(false);
+  const [prefsModal, setPrefsModal] = useState(false);
+  const [completedVideoAlert, setCompletedVideoAlert] = useState(null);
+  const [approvingAlert, setApprovingAlert] = useState(false);
+  const prevOverviewRef = useRef({ status: "", jobId: "" });
+  const [theme, setTheme] = useState(() => localStorage.getItem("studio_theme") || "light");
+  const cachedTimeoutMins = Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45));
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(cachedTimeoutMins);
+  const [remainingSec, setRemainingSec] = useState(cachedTimeoutMins * 60);
+  const [store, setStore] = useState(() => (PREVIEW ? demo : emptyStore));
+  const toastTimer = useRef(null);
+  const visitedPagesRef = useRef(new Set(PREVIEW ? Array.from(validPages) : []));
+  const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
+
+  const navigateTo = useCallback((nextPage, subTab = "") => {
+    const targetPage = validPages.has(nextPage) ? nextPage : "Overview";
+    setPage((prev) => {
+      if (prev !== targetPage) {
+        setSubPageBusy(false);
+        if (!visitedPagesRef.current.has(targetPage)) {
+          setSwitchingSkeleton(true);
+        }
+      }
+      return targetPage;
+    });
+    localStorage.setItem("admin_active_page", targetPage);
+    if (targetPage === "History" && subTab) {
+      setHistoryTabTarget(subTab);
+      localStorage.setItem("admin_history_tab", subTab);
+    }
+    const nextHref = buildPageHref(targetPage, targetPage === "History" ? subTab : "");
+    if (window.location.hash !== nextHref) {
+      window.history.pushState(null, "", nextHref);
+    }
+    setMenu(false);
+  }, []);
+
+  useEffect(() => {
+    // Ensure initial URL always shows the dedicated section hash path and syncs Back/Forward/New Tab
+    const cur = parseRouteFromHash();
+    if (!cur) {
+      window.history.replaceState(null, "", buildPageHref(page));
+    }
+    const onHashChange = () => {
+      const parsed = parseRouteFromHash();
+      if (parsed?.page) {
+        setPage((prev) => {
+          if (prev !== parsed.page) {
+            setSubPageBusy(false);
+            if (!visitedPagesRef.current.has(parsed.page)) {
+              setSwitchingSkeleton(true);
+            }
+          }
+          return parsed.page;
+        });
+        localStorage.setItem("admin_active_page", parsed.page);
+        if (parsed.page === "History" && parsed.subTab) {
+          setHistoryTabTarget(parsed.subTab);
+          localStorage.setItem("admin_history_tab", parsed.subTab);
+        }
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onHashChange);
+    };
+  }, []);
+
+  const isAnyLoading = Boolean(session && (!ready || pageLoading || manualRefreshing || subPageBusy || switchingSkeleton));
+
+  useEffect(() => {
+    const expectedHash = buildPageHref(page);
+    if (!window.location.hash || !window.location.hash.startsWith(expectedHash)) {
+      window.history.replaceState(null, "", expectedHash);
+    }
+  }, [page]);
+
+  useEffect(() => {
+    if (!session) {
+      document.title = "Sign In - Arshad Media Studio";
+      return;
+    }
+    document.title = `${page} - Arshad Media Studio`;
+  }, [session, page]);
+
+  // Browser tab favicon stays static (in-app Refresh button + top progress bar handle loading state).
+
+
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("studio_theme", theme);
+  }, [theme]);
+
+  const notify = useCallback((text, type = "success") => {
+    clearTimeout(toastTimer.current);
+    setToast({ text, type });
+    toastTimer.current = setTimeout(() => setToast(null), 5500);
+  }, []);
+
+  const savePrefs = (nextPrefs) => {
+    const cleanPrefs = {
+      timezone: nextPrefs?.timezone || "Asia/Kolkata",
+      landingPage: validPages.has(nextPrefs?.landingPage) ? nextPrefs.landingPage : "Overview",
+    };
+    setPrefs(cleanPrefs);
+    setPage(cleanPrefs.landingPage);
+    localStorage.setItem("studio_prefs", JSON.stringify(cleanPrefs));
+    localStorage.setItem("admin_active_page", cleanPrefs.landingPage);
+    if (session && !PREVIEW) {
+      callApi("set_user_timezone", { scope: "self", timezone: cleanPrefs.timezone }, session).catch(() => {});
+    }
+    notify("Preferences & timezone saved.");
+  };
+
+  const login = (token, user, timeoutMins = 15) => {
+    const latestPrefs = readPrefs();
+    if (user?.timezone) {
+      latestPrefs.timezone = user.timezone;
+      localStorage.setItem("studio_prefs", JSON.stringify(latestPrefs));
+    }
+    localStorage.setItem("admin_session", token);
+    if (user) localStorage.setItem("admin_user", JSON.stringify(user));
+    const mins = Math.max(5, Number(timeoutMins || 15));
+    localStorage.setItem("admin_timeout_minutes", String(mins));
+    setSessionTimeoutMinutes(mins);
+    deadlineRef.current = Date.now() + mins * 60 * 1000;
+    setRemainingSec(mins * 60);
+    const urlTarget = parseRouteFromHash()?.page;
+    const landing = urlTarget || latestPrefs.landingPage;
+    setPrefs(latestPrefs);
+    setPage(landing);
+    localStorage.setItem("admin_active_page", landing);
+    window.history.replaceState(null, "", buildPageHref(landing));
+    setReady(false);
+    setSession(token);
+    setStore((x) => ({ ...x, user }));
+  };
+
+  const logout = useCallback(async () => {
+    try {
+      if (session && !PREVIEW) await callApi("logout", {}, session);
+    } catch {}
+    const savedPrefs = readPrefs();
+    localStorage.removeItem("admin_session");
+    localStorage.removeItem("admin_user");
+    localStorage.removeItem("admin_active_page");
+    setSession("");
+    setReady(false);
+    setPage(savedPrefs.landingPage);
+    setStore(PREVIEW ? demo : { ...emptyStore, user: null });
+  }, [session]);
+
+  const loadSecretsLive = useCallback(async () => {
+    if (!session) return null;
+    const res = await callApi("secrets_status", {}, session);
+    setStore((x) => ({
+      ...x,
+      secrets: res.secrets || {},
+      secretLocations: res.locations || {},
+      secretDetails: res.details || {},
+      workflowCron: res.workflow_cron || x.workflowCron,
+      secretsCheckedAt: res.checked_at || new Date().toISOString(),
+    }));
+    return res;
+  }, [session]);
+
+  const load = useCallback(
+    async (params = {}, isManual = false, isSilentBg = false) => {
+      if (!session) return;
+      let uiResetTimer;
+      const startedAt = Date.now();
+      if (!isSilentBg && !isManual) {
+        setPageLoading(true);
+      }
+      if (isManual) {
+        setManualRefreshing(true);
+        setRefreshTick((t) => t + 1);
+        uiResetTimer = setTimeout(() => setManualRefreshing(false), 3000);
+      }
+      setError("");
+      try {
+        const fastActions = ["overview", "history", "voices", "settings", "me"];
+        const actions = page === "Analytics" || Object.keys(params || {}).length > 0
+          ? [...fastActions, "analytics"]
+          : fastActions;
+
+        const results = await Promise.allSettled(
+          actions.map((action) => callApi(action, action === "analytics" ? params : {}, session))
+        );
+
+        const authErr = results.find(
+          (r) => r.status === "rejected" && /session|unauthorized|expired|elsewhere|suspended|disabled/i.test(r.reason?.message || "")
+        );
+        if (authErr) {
+          logout();
+          return;
+        }
+
+        const byAction = Object.fromEntries(
+          actions.map((actName, idx) => [actName, results[idx]?.status === "fulfilled" ? results[idx].value : null])
+        );
+
+        if (byAction.me?.user) {
+          localStorage.setItem("admin_user", JSON.stringify(byAction.me.user));
+        }
+        const serverTz = byAction.me?.timezone || byAction.me?.user?.timezone;
+        if (serverTz) {
+          const curP = readPrefs();
+          if (curP.timezone !== serverTz) {
+            const updatedP = { ...curP, timezone: serverTz };
+            localStorage.setItem("studio_prefs", JSON.stringify(updatedP));
+            setPrefs(updatedP);
+          }
+        }
+        if (byAction.me?.session_timeout_minutes) {
+         const mins = Math.max(5, Number(byAction.me.session_timeout_minutes));
+          localStorage.setItem("admin_timeout_minutes", String(mins));
+            setSessionTimeoutMinutes(mins);
+                      }
+
+
+        setStore((x) => ({
+          ...x,
+          overview: byAction.overview || x.overview,
+          jobs: byAction.history ? byAction.history.jobs || byAction.history : x.jobs,
+          scheduleHistory: byAction.history?.schedule_history || x.scheduleHistory,
+          analytics: byAction.analytics || x.analytics,
+          voices: byAction.voices ? byAction.voices.voices || byAction.voices : x.voices,
+          settings: byAction.settings ? { ...emptyStore.settings, ...(byAction.settings.settings || byAction.settings) } : x.settings,
+          user: byAction.me?.user || x.user,
+        }));
+        setReady(true);
+      } catch (e) {
+        setError(e.message);
+        setReady(true);
+      } finally {
+        visitedPagesRef.current.add(page);
+        setPageLoading(false);
+        setSwitchingSkeleton(false);
+        clearTimeout(uiResetTimer);
+        if (isManual) {
+          const elapsed = Date.now() - startedAt;
+          setTimeout(() => setManualRefreshing(false), Math.max(0, 350 - elapsed));
+        } else {
+          setManualRefreshing(false);
+        }
+      }
+    },
+    [session, logout, page]
+  );
+
+  const loadOverview = useCallback(async () => {
+    if (!session) return;
+    try {
+      const value = await callApi("overview", {}, session);
+      setStore((x) => ({ ...x, overview: value }));
+    } catch (e) {
+      if (/session|unauthorized|expired|elsewhere/i.test(e.message)) logout();
+    }
+  }, [session, logout]);
+
+  const playCompletionChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const t0 = now + idx * 0.11;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.32, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.36);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.38);
+      });
+    } catch {}
+  }, []);
+
+  const approveFromPopup = async () => {
+    if (!completedVideoAlert?.id) return;
+    setApprovingAlert(true);
+    try {
+      const res = await callApi("approve_and_upload", { job_id: completedVideoAlert.id }, session);
+      notify(res.message || "Approved! Publishing started.");
+      setCompletedVideoAlert(null);
+      await load({}, false, true);
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setApprovingAlert(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!session || !ready) return;
+    const curStatus = String(store.overview?.status || "").toLowerCase();
+    const curJob = store.overview?.current_job || store.overview?.latest_job || null;
+    const curJobId = String(curJob?.id || "");
+    const prev = prevOverviewRef.current;
+
+    const wasGenerating = ["queued", "running"].includes(prev.status);
+    const isNowReady =
+      ["awaiting_approval", "uploaded", "idle"].includes(curStatus) &&
+      curJobId &&
+      (curJob?.status === "awaiting_approval" || curJob?.status === "uploaded");
+
+    if (wasGenerating && isNowReady && curJobId !== prev.jobId) {
+      playCompletionChime();
+      setCompletedVideoAlert({
+        id: curJobId,
+        title: curJob.title || "Your new video is ready",
+        status: curJob.status || curStatus,
+      });
+    }
+    prevOverviewRef.current = { status: curStatus, jobId: curJobId || prev.jobId };
+  }, [session, ready, store.overview?.status, store.overview?.current_job, store.overview?.latest_job, playCompletionChime]);
+
+  useEffect(() => {
+    const onForceLogout = (ev) => {
+      logout();
+      if (ev?.detail) notify(String(ev.detail), "error");
+    };
+    window.addEventListener("studio:force-logout", onForceLogout);
+    return () => window.removeEventListener("studio:force-logout", onForceLogout);
+  }, [logout, notify]);
+
+  useEffect(() => {
+    if (!session || PREVIEW) return;
+    const hb = setInterval(() => {
+      callApi("me", {}, session).catch(() => {});
+    }, 45_000);
+    return () => clearInterval(hb);
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    load({}, false);
+  }, [session, page, load]);
+
+  useEffect(() => {
+    if (!session) return;
+    const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
+    if (!isBusy && !["Overview", "History"].includes(page)) return;
+    const intervalMs = isBusy ? 5000 : 18000;
+    const timer = setInterval(() => {
+      if (page === "History") load({}, false, true);
+      else loadOverview();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [session, page, store.overview?.status, loadOverview, load]);
+
+  useEffect(() => {
+    if (!session) return;
+    const timeoutMs = Math.max(5, sessionTimeoutMinutes) * 60 * 1000;
+    deadlineRef.current = Date.now() + timeoutMs;
+    setRemainingSec(Math.ceil(timeoutMs / 1000));
+    const touch = () => {
+      deadlineRef.current = Date.now() + timeoutMs;
+    };
+    ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true }));
+    const tick = setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
+      setRemainingSec(left);
+      if (left <= 0) {
+        clearInterval(tick);
+        logout();
+      }
+    }, 1000);
+    return () => {
+      clearInterval(tick);
+      ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch));
+    };
+  }, [session, sessionTimeoutMinutes, logout]);
+
+  if (!session) return <Login onLogin={login} />;
+
+  const descriptions = {
+    Overview: "Automation, upcoming scheduled runs and publishing status.",
+    Generate: "Build one complete, source-backed video with optional AI idea generation.",
+    Schedule: "Configure automatic daily IST creation, AI model, topic mode and test scheduled runs.",
+    "Manual upload": "Send an existing MP4 through Telegram approval.",
+    History: "Synced YouTube & generated videos, separate failed jobs and schedule logs.",
+    Analytics: "Understand usage, tokens and failures.",
+    "Voice profiles": "Free Linux voices and saved premium profiles.",
+    Customization: "Defaults for duration, multi-city coverage, AI providers and output.",
+    Secrets: "Click any card to add/replace secrets or add a new API.",
+    "Users & roles": "Manage operator and viewer accounts, roles, session timeouts and OTP routing.",
+    "Security audit": "Dedicated access log of logins, session takeovers and role updates.",
+  };
+
+  const content = {
+    Overview: (
+      <Overview
+        data={store.overview}
+        jobs={store.jobs}
+        settings={store.settings}
+        navigate={navigateTo}
+        user={store.user}
+        session={session}
+        notify={notify}
+        reload={() => load({}, false)}
+      />
+    ),
+    Analytics: <Analytics data={store.analytics} reload={(p) => load(p, false)} session={session} notify={notify} refreshing={pageLoading || manualRefreshing} onBusyChange={setSubPageBusy} />,
+    Generate: (
+      <Generate
+        data={store.settings}
+        voices={store.voices}
+        session={session}
+        onDone={() => {
+          load({}, false);
+          navigateTo("Overview");
+        }}
+        notify={notify}
+        navigate={navigateTo}
+      />
+    ),
+    Schedule: (
+      <Schedule
+        settings={store.settings}
+        voices={store.voices}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+        navigate={navigateTo}
+      />
+    ),
+    "Manual upload": <ManualUpload session={session} onDone={() => load({}, false)} notify={notify} />,
+    History: (
+      <History
+        jobs={store.jobs}
+        scheduleHistory={store.scheduleHistory}
+        settings={store.settings}
+        user={store.user}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+        initialTab={historyTabTarget}
+        onConsumeTab={() => setHistoryTabTarget("")}
+      />
+    ),
+    "Voice profiles": <Voices voices={store.voices} session={session} reload={() => load({}, false)} notify={notify} />,
+    Customization: (
+      <Customization
+        settings={store.settings}
+        session={session}
+        reload={() => load({}, false)}
+        notify={notify}
+        navigate={navigateTo}
+      />
+    ),
+    Secrets: (
+      <Secrets
+        status={store.secrets}
+        locations={store.secretLocations}
+        details={store.secretDetails}
+        checkedAt={store.secretsCheckedAt}
+        session={session}
+        onCheckLive={loadSecretsLive}
+        notify={notify}
+        user={store.user}
+        settings={store.settings}
+        onSettingsUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
+        refreshTick={refreshTick}
+        onBusyChange={setSubPageBusy}
+      />
+    ),
+    "Users & roles": (
+      <UsersRolesPage
+        session={session}
+        notify={notify}
+        onTimeoutUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
+        refreshTick={refreshTick}
+        onBusyChange={setSubPageBusy}
+      />
+    ),
+    "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} onBusyChange={setSubPageBusy} />,
+  }[store.user?.role && !((store.user.role === "superadmin" ? [...baseNav, "Schedule", "Users & roles", "Security audit"] : store.user.role === "viewer" ? ["Overview", "History", "Analytics"] : ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"]).includes(page)) ? "Overview" : page];
+
+  const navItems =
+    store.user?.role === "superadmin"
+      ? [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"]
+      : store.user?.role === "viewer"
+      ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
+      : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
+
+  useEffect(() => {
+    if (store.user?.role && !navItems.includes(page)) {
+      setPage("Overview");
+      localStorage.setItem("admin_active_page", "Overview");
+      window.location.hash = buildPageHref("Overview");
+    }
+  }, [store.user?.role, page]);
+
+  const showMasterSkeleton = !ready || switchingSkeleton;
+
+  return (
+    <>
+      {isAnyLoading && (
+        <div
+          className="yt-top-progress-track"
+          role="progressbar"
+          aria-label={`Loading ${page}`}
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: "3px",
+            zIndex: 9999,
+            background: "rgba(37, 99, 235, 0.16)",
+            pointerEvents: "none",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            className="yt-top-progress-bar"
+            style={{
+              width: "100%",
+              height: "100%",
+              background: "linear-gradient(90deg, #2563eb, #38bdf8, #2563eb)",
+            }}
+          />
+        </div>
+      )}
+      <div className="app-shell">
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
+      <ToastBanner toast={toast} onClose={() => setToast(null)} />
+      <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
+      <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} allowedPages={navItems} />
+      {completedVideoAlert && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9500,
+            background: "rgba(15, 23, 42, 0.48)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px",
+          }}
+          onClick={() => setCompletedVideoAlert(null)}
+        >
+          <div
+            className="modal-card"
+            style={{
+              maxWidth: "480px",
+              width: "100%",
+              padding: "24px",
+              borderRadius: "16px",
+              boxShadow: "0 24px 60px rgba(15, 23, 42, 0.32)",
+              border: "1px solid var(--line, #e2e8f0)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head" style={{ marginBottom: "10px" }}>
+              <div>
+                <span className="section-label" style={{ display: "block", marginBottom: "4px" }}>READY FOR REVIEW</span>
+                <h3 style={{ margin: 0 }}>🎬 Video Generation Complete</h3>
+              </div>
+              <button
+                type="button"
+                className="toast-close"
+                aria-label="Close announcement"
+                onClick={() => setCompletedVideoAlert(null)}
+                style={{ fontSize: "1.35rem", lineHeight: 1 }}
+              >
+                ×
+              </button>
+            </div>
+            <p style={{ fontWeight: 600, fontSize: "1rem", margin: "8px 0 6px" }}>{completedVideoAlert.title}</p>
+            <p className="muted" style={{ fontSize: "0.86rem", margin: "0 0 18px", lineHeight: 1.5 }}>
+              Your video finished rendering. Approve and publish right here, or open History to preview it first.
+            </p>
+            <div className="button-row form-actions-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+              {completedVideoAlert.status === "awaiting_approval" && store.user?.role !== "viewer" && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={approvingAlert}
+                  onClick={approveFromPopup}
+                >
+                  {approvingAlert ? "Approving…" : "✓ Approve & Upload"}
+                </button>
+              )}
+              <button
+                type="button"
+                className={completedVideoAlert.status === "awaiting_approval" ? "secondary" : "primary"}
+                onClick={() => {
+                  setCompletedVideoAlert(null);
+                  navigateTo("History", "adhoc");
+                }}
+              >
+                View in History →
+              </button>
+              <button type="button" className="secondary" onClick={() => setCompletedVideoAlert(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <aside className={`sidebar ${menu ? "open" : ""}`}>
+        <div
+          className="brand"
+          style={{ cursor: "pointer" }}
+          onClick={() => navigateTo(prefs.landingPage || "Overview")}
+          title={`Go to default landing page (${prefs.landingPage || "Overview"})`}
+        >
+          <span className="brand-mark">AM</span>
+          <div>
+            <strong>ARSHAD MEDIA</strong>
+            <small>STUDIO</small>
+          </div>
+        </div>
+        <nav style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          {navItems.map((item) => {
+            const isActive = page === item;
+            return (
+              <a
+                key={item}
+                href={buildPageHref(item)}
+                className={`nav-link-item ${isActive ? "active" : ""}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  width: "100%",
+                  textAlign: "left",
+                  textDecoration: "none",
+                  padding: "10px 14px",
+                  borderRadius: "10px",
+                  fontSize: "0.92rem",
+                  fontWeight: isActive ? 600 : 500,
+                  lineHeight: 1.35,
+                  color: isActive ? "#ffffff" : "rgba(226, 232, 240, 0.84)",
+                  background: isActive ? "rgba(37, 99, 235, 0.28)" : "transparent",
+                  border: isActive ? "1px solid rgba(96, 165, 250, 0.35)" : "1px solid transparent",
+                  boxSizing: "border-box",
+                  cursor: "pointer",
+                }}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                  e.preventDefault();
+                  navigateTo(item);
+                }}
+              >
+                {item}
+              </a>
+            );
+          })}
+        </nav>
+        <div className="sidebar-foot">
+          <span>{store.user?.display_name || "Administrator"}</span>
+          <small>
+            @{store.user?.username || "admin"} · {store.user?.role || "secure session"}
+          </small>
+        </div>
+      </aside>
+
+      <main className="workspace">
+        <Header
+          title={page}
+          subtitle={descriptions[page]}
+          user={store.user}
+          theme={theme}
+          prefs={prefs}
+          remainingSec={remainingSec}
+          onToggleTheme={setTheme}
+          onRefresh={() => load({}, true)}
+          onLogout={logout}
+          manualRefreshing={isAnyLoading}
+          onMenu={() => setMenu(!menu)}
+          onOpenPasswordModal={() => setPasswordModal(true)}
+          onOpenPreferencesModal={() => setPrefsModal(true)}
+          onNavigate={navigateTo}
+        />
+        {error && <p className="notice error global-error">{error}</p>}
+        <div className="page-content">
+          {showMasterSkeleton ? <PageStructureSkeleton page={page} /> : content}
+        </div>
+        <footer
+          style={{
+            marginTop: "24px",
+            padding: "14px 4px 8px",
+            borderTop: "1px solid var(--line, #e2e8f0)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "0.8rem",
+            color: "var(--muted, #64748b)",
+          }}
+        >
+          <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
+          <span>YouTube Shorts &amp; Instagram Reels Automation · {page}</span>
+        </footer>
+      </main>
+      {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
+      </div>
+    </>
+  );
+}
