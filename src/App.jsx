@@ -2399,11 +2399,17 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
 
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
   const isFilm = Boolean(form.ai_film_mode);
-  const combinedBrief = `${form.manual_topic || ""} ${form.story_background || ""}`.trim();
+  const hasCustomBgText = Boolean((form.story_background || "").trim());
+  // Ignore stale AI-generated previous topic in `manual_topic` if user typed a brand-new brief in `story_background`!
+  const activeTopicOnly = hasCustomBgText && form.manual_topic === (ideaPreview?.topic || "")
+    ? ""
+    : (form.manual_topic || "").trim();
+  const combinedBrief = `${activeTopicOnly} ${(form.story_background || "").trim()}`.trim();
   const bgIsGenericDailyNews = !isFilm && isGenericDailyNewsDigest(combinedBrief);
   const bgIsCreativeFiction = !isFilm && isPureCreativeFictionIntent(combinedBrief);
   const bgIsLiveSearchTopic = !isFilm && !bgIsCreativeFiction && isLiveSearchTopicIntent(combinedBrief);
-  const hasBackgroundOverride = isFilm || bgIsCreativeFiction;
+  // ALWAYS disable Target cities whenever AI Film is active OR anything is typed in Custom background (never flip back on!)
+  const hasBackgroundOverride = isFilm || hasCustomBgText;
 
   const switchTopicMode = (mode) => {
     if (mode === "auto") {
@@ -2433,18 +2439,29 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     }
 
     try {
-      const rawTopic = (form.manual_topic || "").trim();
       const rawBg = (form.story_background || "").trim();
-      const rawGuid = (form.guidance || "").trim();
+      const rawTopic = rawBg && form.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (form.manual_topic || "").trim();
+      const rawGuid = rawBg && form.guidance === (ideaPreview?.guidance || "")
+        ? ""
+        : (form.guidance || "").trim();
       const userSubject = forced || (rawTopic && rawBg ? `${rawTopic} — ${rawBg}` : rawBg || rawTopic);
       const pacingMandate = buildDurationPacingDirective(effectiveDuration, form.audio_language, isFilm, userSubject || rawGuid);
-      const isRepeatClick = !forced && !rawBg && !rawTopic && ideaPreview && form.manual_topic === ideaPreview.topic;
+      const isRepeatClick = !forced && !rawBg && Boolean(ideaPreview) && (form.manual_topic || "").trim() === (ideaPreview.topic || "");
 
-      // CRITICAL: Only put pure creative fiction/AI-film briefs in `story_background`.
-      // For ANY real-world topic (entertainment, Bigg Boss 20 promo spoiler, movies, cricket, politics, tech, news),
-      // pass the query in `manual_topic` with `story_background: ""` so the backend runs LIVE web/Tavily search instead of hallucinating from stale LLM memory!
+      // CRITICAL:
+      // 1. Target cities stays 100% DISABLED & empty (`cities: []`) whenever Custom background has text (`hasBackgroundOverride`).
+      // 2. If `admin-api` only honors user's custom topic when `story_background` OR `selected_headline` is passed (otherwise picking random RSS like "Telangana Nipah Virus"),
+      //    we pass `userSubject` in BOTH `manual_topic` AND `story_background` (when non-generic-daily-news) so `admin-api` NEVER ignores your query or replaces it with random Telangana news!
+      const isSpecificUserQuery = Boolean(userSubject) && !bgIsGenericDailyNews && !isRepeatClick;
+
       const effectiveStoryBg = (isFilm || bgIsCreativeFiction)
         ? `${userSubject || rawGuid}
+
+${pacingMandate}`
+        : isSpecificUserQuery
+        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${userSubject}
 
 ${pacingMandate}`
         : "";
@@ -2453,16 +2470,14 @@ ${pacingMandate}`
         ? forced
         : bgIsGenericDailyNews || isRepeatClick
         ? ""
-        : (isFilm || bgIsCreativeFiction)
-        ? rawTopic
         : userSubject;
 
       const effectiveGuidanceSeed = (isFilm || bgIsCreativeFiction)
         ? (rawGuid && !isRepeatClick ? rawGuid : pacingMandate)
         : bgIsGenericDailyNews
         ? `Fetch and cover today's most important verified live news (${userSubject || "top national & global stories"}). ${pacingMandate}`
-        : userSubject
-        ? `Research LIVE current December 2026 web facts, real names, and verified updates for: "${userSubject}". Answer the user's exact topic directly with concrete names and facts—zero generic filler. ${pacingMandate}`
+        : isSpecificUserQuery
+        ? `Write ONLY about "${userSubject}" using verified current December 2026 facts and real names—NEVER substitute unrelated news headlines. ${pacingMandate}`
         : `${rawGuid && !isRepeatClick ? `${rawGuid}
 
 ` : ""}${pacingMandate}`;
@@ -2534,14 +2549,15 @@ ${pacingMandate}`
     }
     setBusy(true);
     try {
-      const cleanManualTopic = (form.manual_topic || "").trim();
       const rawStoryBg = (form.story_background || "").trim();
+      const cleanManualTopic = rawStoryBg && form.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (form.manual_topic || "").trim();
       const subjectCombined = cleanManualTopic && rawStoryBg
         ? `${cleanManualTopic} — ${rawStoryBg}`
         : cleanManualTopic || rawStoryBg;
       const pacingNote = buildDurationPacingDirective(form.duration, form.audio_language, isFilm, subjectCombined);
 
-      // Route real-world topics (including entertainment/promos/spoilers) via manual_topic + live search, NOT story_background creative override
       const cleanStoryBg = (isFilm || bgIsCreativeFiction) ? rawStoryBg : "";
       const routedManualTopic = bgIsGenericDailyNews
         ? ""
@@ -2578,8 +2594,8 @@ ${pacingNote}`
         manual_topic: bgIsGenericDailyNews ? "" : hasPromptInput ? routedManualTopic : "",
         story_background: cleanStoryBg,
         guidance: mergedGuidance,
-        cities: (hasPromptInput || Boolean(routedManualTopic)) ? [] : form.cities,
-        city: (hasPromptInput || Boolean(routedManualTopic)) ? "" : form.cities.join(", "),
+        cities: (hasBackgroundOverride || hasPromptInput || Boolean(routedManualTopic)) ? [] : form.cities,
+        city: (hasBackgroundOverride || hasPromptInput || Boolean(routedManualTopic)) ? "" : form.cities.join(", "),
         ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
       };
       const result = await callApi("generate", { inputs: payload }, session);
@@ -6253,10 +6269,15 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const [ideaPreview, setIdeaPreview] = useState(null);
 
   const isFilm = Boolean(runPrefs.ai_film_mode);
-  const schedCombined = `${runPrefs.manual_topic || ""} ${runPrefs.story_background || ""}`.trim();
+  const hasSchedBgText = Boolean((runPrefs.story_background || "").trim());
+  const activeSchedManual = hasSchedBgText && runPrefs.manual_topic === (ideaPreview?.topic || "")
+    ? ""
+    : (runPrefs.manual_topic || "").trim();
+  const schedCombined = `${activeSchedManual} ${(runPrefs.story_background || "").trim()}`.trim();
   const schedIsGenericDailyNews = !isFilm && isGenericDailyNewsDigest(schedCombined);
   const schedIsCreativeFiction = !isFilm && isPureCreativeFictionIntent(schedCombined);
-  const hasSchedBackgroundOverride = isFilm || schedIsCreativeFiction;
+  // ALWAYS show Custom background override active whenever AI Film is on OR Custom background has text!
+  const hasSchedBackgroundOverride = isFilm || hasSchedBgText;
   const upcoming = getUpcomingRunsIST(form, 5);
   const activeProvCfg = providerConfig[runPrefs.llm_provider] || BASE_PROVIDER_CONFIG.groq;
   const compatibleVoices = (voices || []).filter(
@@ -6285,14 +6306,23 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
 
     try {
       const bg = (runPrefs.story_background || "").trim();
-      const rawManual = (runPrefs.manual_topic || "").trim();
-      const rawGuid = (runPrefs.guidance || "").trim();
+      const rawManual = bg && runPrefs.manual_topic === (ideaPreview?.topic || "")
+        ? ""
+        : (runPrefs.manual_topic || "").trim();
+      const rawGuid = bg && runPrefs.guidance === (ideaPreview?.guidance || "")
+        ? ""
+        : (runPrefs.guidance || "").trim();
       const schedSubject = forced || (rawManual && bg ? `${rawManual} — ${bg}` : bg || rawManual);
       const pacingMandate = buildDurationPacingDirective(effectiveDuration, runPrefs.audio_language, isFilm, schedSubject || rawGuid);
-      const isRepeatClick = !forced && !bg && !rawManual && ideaPreview && runPrefs.manual_topic === ideaPreview.topic;
+      const isRepeatClick = !forced && !bg && Boolean(ideaPreview) && (runPrefs.manual_topic || "").trim() === (ideaPreview.topic || "");
+      const isSpecificSchedQuery = Boolean(schedSubject) && !schedIsGenericDailyNews && !isRepeatClick;
 
       const effectiveStoryBg = (isFilm || schedIsCreativeFiction)
         ? `${schedSubject || rawGuid}
+
+${pacingMandate}`
+        : isSpecificSchedQuery
+        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${schedSubject}
 
 ${pacingMandate}`
         : "";
