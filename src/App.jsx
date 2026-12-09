@@ -1685,18 +1685,23 @@ function RefreshArrowIcon({ spinning }) {
   );
 }
 
-function PreferencesModal({ open, onClose, prefs, onSave }) {
+function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overview", "History", "Analytics"] }) {
+  const safePages = Array.isArray(allowedPages) && allowedPages.length ? allowedPages : ["Overview"];
   const [draft, setDraft] = useState(prefs);
 
   useEffect(() => {
-    if (open) setDraft(prefs);
+    if (open) {
+      const safeLanding = safePages.includes(prefs?.landingPage) ? prefs.landingPage : safePages[0];
+      setDraft({ ...prefs, landingPage: safeLanding });
+    }
   }, [open, prefs]);
 
   if (!open) return null;
 
   const submit = (e) => {
     e.preventDefault();
-    onSave(draft);
+    const safeLanding = safePages.includes(draft.landingPage) ? draft.landingPage : safePages[0];
+    onSave({ ...draft, landingPage: safeLanding });
     onClose();
   };
 
@@ -1718,8 +1723,11 @@ function PreferencesModal({ open, onClose, prefs, onSave }) {
           </label>
           <label>
             Default landing page
-            <select value={draft.landingPage} onChange={(e) => setDraft({ ...draft, landingPage: e.target.value })}>
-              {["Overview", "Generate", "Schedule", "Manual upload", "History", "Analytics", "Customization", "Secrets"].map((p) => (
+            <select
+              value={safePages.includes(draft.landingPage) ? draft.landingPage : safePages[0]}
+              onChange={(e) => setDraft({ ...draft, landingPage: e.target.value })}
+            >
+              {safePages.map((p) => (
                 <option value={p} key={p}>{p}</option>
               ))}
             </select>
@@ -1729,6 +1737,101 @@ function PreferencesModal({ open, onClose, prefs, onSave }) {
             <button type="button" className="secondary" onClick={onClose}>Cancel</button>
           </div>
         </form>
+      </div>
+    </div>
+  );
+}
+
+function VoicePreviewControls({ language = "Hindi", voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch }) {
+  const [playing, setPlaying] = useState(false);
+
+  const togglePreview = () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (playing) {
+      window.speechSynthesis.cancel();
+      setPlaying(false);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const isHi = String(language || "").toLowerCase() === "hindi";
+    const sample = isHi
+      ? "नमस्ते, यह आपकी वीडियो वॉइस का लाइव प्रीव्यू है। आप यहाँ से स्पीड और पिच सेट कर सकते हैं।"
+      : "Hello, this is a live voice pacing preview for your video. Adjust tempo and pitch right here.";
+    const utter = new SpeechSynthesisUtterance(sample);
+    utter.lang = isHi ? "hi-IN" : "en-IN";
+    utter.rate = Math.max(0.75, Math.min(1.4, Number(voiceSpeed || 1.05)));
+    utter.pitch = Math.max(0.7, Math.min(1.3, 1 + Number(voicePitch || 0) * 0.04));
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    const matched = voices.find((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en-in"))
+      || voices.find((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en"));
+    if (matched) utter.voice = matched;
+    utter.onend = () => setPlaying(false);
+    utter.onerror = () => setPlaying(false);
+    setPlaying(true);
+    window.speechSynthesis.speak(utter);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const pct = Math.round((Number(voiceSpeed || 1.05) - 1) * 100);
+  const pctLabel = `${pct >= 0 ? "+" : ""}${pct}%`;
+  const pitchNum = Number(voicePitch || 0);
+  const pitchLabel = `${pitchNum >= 0 ? "+" : ""}${pitchNum}Hz`;
+
+  return (
+    <div
+      className="span-two"
+      style={{
+        padding: "10px 12px",
+        borderRadius: "10px",
+        border: "1px solid var(--line, #dbe3f0)",
+        background: "var(--surface-subtle, rgba(148,163,184,0.06))",
+        display: "grid",
+        gap: "8px",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <span style={{ fontSize: "0.82rem", fontWeight: 600 }}>
+          Voice Tempo ({Number(voiceSpeed || 1.05).toFixed(2)}x · {pctLabel}) &amp; Pitch ({pitchLabel})
+        </span>
+        <button
+          type="button"
+          className={playing ? "danger compact-btn" : "secondary compact-btn"}
+          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+          onClick={togglePreview}
+        >
+          {playing ? "⏹ Stop Preview" : "▶ Test Voice"}
+        </button>
+      </div>
+      <div className="two-col" style={{ gap: "10px" }}>
+        <label style={{ margin: 0, fontSize: "0.78rem" }}>
+          Tempo / Speed: <strong>{Number(voiceSpeed || 1.05).toFixed(2)}x</strong>
+          <input
+            type="range"
+            min="0.85"
+            max="1.25"
+            step="0.05"
+            value={Number(voiceSpeed || 1.05)}
+            onChange={(e) => onChangeSpeed(Number(e.target.value))}
+          />
+        </label>
+        <label style={{ margin: 0, fontSize: "0.78rem" }}>
+          Pitch: <strong>{pitchLabel}</strong>
+          <input
+            type="range"
+            min="-4"
+            max="4"
+            step="1"
+            value={pitchNum}
+            onChange={(e) => onChangePitch(Number(e.target.value))}
+          />
+        </label>
       </div>
     </div>
   );
@@ -2579,6 +2682,8 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     privacy: defaults.privacy || "private",
     duration: parseDurationChoice(defaults.duration),
     voice_id: "",
+    voice_speed: Number(defaults.voice_speed || 1.05),
+    voice_pitch: Number(defaults.voice_pitch ?? 1),
     visual_mode: defaults.visual_mode || "multi_source",
     llm_provider: initialProvider,
     llm_model: getModelForProvider(initialProvider, defaults),
@@ -3169,6 +3274,13 @@ ${pacingNote}`
                 ))}
               </select>
             </label>
+            <VoicePreviewControls
+              language={form.audio_language}
+              voiceSpeed={form.voice_speed}
+              voicePitch={form.voice_pitch}
+              onChangeSpeed={(v) => set("voice_speed", v)}
+              onChangePitch={(v) => set("voice_pitch", v)}
+            />
             <label className="span-two">
               Credit savings: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
               <input
@@ -6484,6 +6596,8 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
     subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
     voice_id: settings?.schedule?.voice_id ?? "",
+    voice_speed: Number(settings?.schedule?.voice_speed ?? settings?.voice_speed ?? 1.05),
+    voice_pitch: Number(settings?.schedule?.voice_pitch ?? settings?.voice_pitch ?? 1),
     duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
     privacy: settings?.schedule?.privacy || settings?.privacy || "private",
     llm_provider: initialProv,
@@ -6508,6 +6622,8 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
       audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
       subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
       voice_id: settings?.schedule?.voice_id ?? "",
+      voice_speed: Number(settings?.schedule?.voice_speed ?? settings?.voice_speed ?? 1.05),
+      voice_pitch: Number(settings?.schedule?.voice_pitch ?? settings?.voice_pitch ?? 1),
       duration: parseDurationChoice(settings?.schedule?.duration ?? settings?.duration ?? 45),
       privacy: settings?.schedule?.privacy || settings?.privacy || "private",
       llm_provider: prov,
@@ -7070,6 +7186,13 @@ ${pacingNote}`
                 </select>
               </label>
 
+              <VoicePreviewControls
+                language={runPrefs.audio_language}
+                voiceSpeed={runPrefs.voice_speed}
+                voicePitch={runPrefs.voice_pitch}
+                onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
+                onChangePitch={(v) => setRunPrefs((p) => ({ ...p, voice_pitch: v }))}
+              />
               <label className="span-two">
                 Scheduled credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
                 <input
@@ -10207,7 +10330,7 @@ export function App() {
       />
     ),
     "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} onBusyChange={setSubPageBusy} />,
-  }[page];
+  }[store.user?.role && !((store.user.role === "superadmin" ? [...baseNav, "Schedule", "Users & roles", "Security audit"] : store.user.role === "viewer" ? ["Overview", "History", "Analytics"] : ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"]).includes(page)) ? "Overview" : page];
 
   const navItems =
     store.user?.role === "superadmin"
@@ -10215,6 +10338,14 @@ export function App() {
       : store.user?.role === "viewer"
       ? baseNav.filter((x) => !["Generate", "Manual upload", "Customization", "Secrets", "Voice profiles"].includes(x))
       : baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
+
+  useEffect(() => {
+    if (store.user?.role && !navItems.includes(page)) {
+      setPage("Overview");
+      localStorage.setItem("admin_active_page", "Overview");
+      window.location.hash = buildPageHref("Overview");
+    }
+  }, [store.user?.role, page]);
 
   const showMasterSkeleton = !ready || switchingSkeleton;
 
@@ -10251,7 +10382,7 @@ export function App() {
       <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
-      <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} />
+      <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} allowedPages={navItems} />
       {completedVideoAlert && (
         <div
           className="modal-backdrop"
