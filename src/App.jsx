@@ -1742,8 +1742,62 @@ function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overv
   );
 }
 
-function VoicePreviewControls({ language = "Hindi", voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch }) {
+function VoicePreviewControls({ language = "Hindi", voiceId = "", voices = [], voiceSpeed = 1.05, voicePitch = 1, onChangeSpeed, onChangePitch }) {
   const [playing, setPlaying] = useState(false);
+  const [browserVoices, setBrowserVoices] = useState(() =>
+    typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis.getVoices() || [] : []
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const load = () => setBrowserVoices(window.speechSynthesis.getVoices() || []);
+    load();
+    window.speechSynthesis.addEventListener?.("voiceschanged", load);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", load);
+  }, []);
+
+  const selectedObj = (voices || []).find((v) => String(v.id) === String(voiceId));
+  const selectedLabel = selectedObj ? selectedObj.name : "Expressive Shorts voice (Auto)";
+
+  const pickBrowserVoice = () => {
+    const all = browserVoices.length ? browserVoices : (window.speechSynthesis.getVoices?.() || []);
+    const isHi = String(language || "").toLowerCase() === "hindi";
+    const idLow = String(voiceId || "").toLowerCase();
+    const nameLow = String(selectedLabel || "").toLowerCase();
+
+    // 1. Exact name match (works on Edge / Chrome with Microsoft Neural or Google voices)
+    const nameTokens = ["swara", "madhur", "aarti", "arjun", "neerja", "prabhat", "andrew", "ryan", "lekha", "rishi", "hemant", "kalpana"];
+    for (const tok of nameTokens) {
+      if (nameLow.includes(tok) || idLow.includes(tok)) {
+        const hit = all.find((v) => v.name.toLowerCase().includes(tok));
+        if (hit) return hit;
+      }
+    }
+
+    // 2. Match locale (en-gb, en-us, en-in, hi-in)
+    let wantLang = isHi ? "hi" : "en-in";
+    if (idLow.includes("en-gb") || nameLow.includes("uk")) wantLang = "en-gb";
+    else if (idLow.includes("en-us") || nameLow.includes("us")) wantLang = "en-us";
+    else if (idLow.includes("en-in") || nameLow.includes("india")) wantLang = isHi ? "hi" : "en-in";
+
+    const langPool = all.filter((v) => v.lang?.toLowerCase().startsWith(wantLang));
+    const fallbackPool = langPool.length ? langPool : all.filter((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en"));
+    if (!fallbackPool.length) return null;
+
+    // 3. Match gender hint (male vs female) or hash voiceId across pool so every dropdown option sounds distinct
+    const wantMale = /madhur|arjun|prabhat|andrew|ryan|male|en-in-m|roger|adam|josh|daniel|rishi/.test(`${idLow} ${nameLow}`);
+    const wantFemale = /swara|aarti|neerja|female|en-in-f|hi-f|rachel|bella|lekha|samantha/.test(`${idLow} ${nameLow}`);
+    if (wantMale) {
+      const mHit = fallbackPool.find((v) => /male|madhur|prabhat|rishi|hemant|daniel|alex|ryan|andrew|david|mark|arjun/i.test(v.name));
+      if (mHit) return mHit;
+    }
+    if (wantFemale) {
+      const fHit = fallbackPool.find((v) => /female|swara|neerja|lekha|kalpana|samantha|victoria|zira|aria|aarti/i.test(v.name));
+      if (fHit) return fHit;
+    }
+    const idx = Math.abs(Array.from(String(voiceId || selectedLabel)).reduce((a, c) => a + c.charCodeAt(0), 0)) % fallbackPool.length;
+    return fallbackPool[idx];
+  };
 
   const togglePreview = () => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -1758,13 +1812,11 @@ function VoicePreviewControls({ language = "Hindi", voiceSpeed = 1.05, voicePitc
       ? "नमस्ते, यह आपकी वीडियो वॉइस का लाइव प्रीव्यू है। आप यहाँ से स्पीड और पिच सेट कर सकते हैं।"
       : "Hello, this is a live voice pacing preview for your video. Adjust tempo and pitch right here.";
     const utter = new SpeechSynthesisUtterance(sample);
-    utter.lang = isHi ? "hi-IN" : "en-IN";
+    const chosen = pickBrowserVoice();
+    utter.lang = chosen?.lang || (isHi ? "hi-IN" : "en-IN");
     utter.rate = Math.max(0.75, Math.min(1.4, Number(voiceSpeed || 1.05)));
     utter.pitch = Math.max(0.7, Math.min(1.3, 1 + Number(voicePitch || 0) * 0.04));
-    const voices = window.speechSynthesis.getVoices?.() || [];
-    const matched = voices.find((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en-in"))
-      || voices.find((v) => v.lang?.toLowerCase().startsWith(isHi ? "hi" : "en"));
-    if (matched) utter.voice = matched;
+    if (chosen) utter.voice = chosen;
     utter.onend = () => setPlaying(false);
     utter.onerror = () => setPlaying(false);
     setPlaying(true);
@@ -3276,6 +3328,8 @@ ${pacingNote}`
             </label>
             <VoicePreviewControls
               language={form.audio_language}
+              voiceId={form.voice_id}
+              voices={compatible}
               voiceSpeed={form.voice_speed}
               voicePitch={form.voice_pitch}
               onChangeSpeed={(v) => set("voice_speed", v)}
@@ -7188,6 +7242,8 @@ ${pacingNote}`
 
               <VoicePreviewControls
                 language={runPrefs.audio_language}
+                voiceId={runPrefs.voice_id}
+                voices={compatibleVoices}
                 voiceSpeed={runPrefs.voice_speed}
                 voicePitch={runPrefs.voice_pitch}
                 onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
