@@ -2582,16 +2582,26 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   const activeRunItems = [];
   if (isRunningNow) {
     const isUploadState = ["approved", "uploading"].includes(data.status) || /upload/i.test(String(data.stage || ""));
+    const cj = data.current_job || {};
     activeRunItems.push({
-      id: data.current_job?.id || "live-runner",
+      id: cj.id || "live-runner",
       kind: isUploadState ? "upload" : "generate",
       label: isUploadState ? "Uploading" : "Generating",
-      title: data.current_job?.title || data.stage || "Active video run",
+      title: cj.title || data.stage || "Active video run",
+      topic: cj.topic || (isUploadState ? "Publishing" : "Video generation"),
       status: data.status,
       stage: data.stage || "In progress",
       progress,
       started_at: data.started_at,
       updated_at: data.updated_at,
+      narration_language: cj.narration_language || current.audio || "",
+      subtitle_language: cj.subtitle_language || current.subtitles || "",
+      privacy_status: cj.privacy_status || current.privacy || "",
+      voice_label: cj.voice_label || current.voice || "",
+      visual_mode: cj.visual_mode || current.visuals || "",
+      llm_provider: cj.llm_provider || activeProvider || "",
+      llm_model: cj.llm_model || activeModel || "",
+      upload_target: cj.upload_target || "",
     });
   }
   for (const j of Array.isArray(jobs) ? jobs : []) {
@@ -2603,11 +2613,20 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
           kind: isUp ? "upload" : "generate",
           label: isUp ? "Uploading" : j.status === "awaiting_approval" ? "Awaiting approval" : "Generating",
           title: j.title || j.topic || "Video job",
+          topic: j.topic || "Video job",
           status: j.status,
           stage: isUp ? `Uploading: ${j.title || "video"}` : j.title || j.status,
           progress: isUp ? 92 : j.status === "awaiting_approval" ? 100 : 45,
           started_at: j.created_at,
           updated_at: j.updated_at || j.created_at,
+          narration_language: j.narration_language || "",
+          subtitle_language: j.subtitle_language || "",
+          privacy_status: j.privacy_status || "",
+          voice_label: j.voice_label || "",
+          visual_mode: j.visual_mode || "",
+          llm_provider: j.llm_provider || "",
+          llm_model: j.llm_model || "",
+          upload_target: j.upload_target || "",
         });
       }
     }
@@ -2619,12 +2638,35 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     );
     const alreadyShown = activeRunItems.some((item) => item.kind === tr.kind && item.title === tr.title);
     if (!alreadyInJobs && !alreadyShown) {
-      activeRunItems.push(tr);
+      activeRunItems.push({
+        topic: tr.kind === "upload" ? "Publishing" : "Queued generation",
+        narration_language: current.audio || "",
+        subtitle_language: current.subtitles || "",
+        privacy_status: current.privacy || "",
+        ...tr,
+      });
     }
   }
   const safeRunIdx = selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0;
   const activeView = activeRunItems[safeRunIdx] || null;
   const showingAltRun = activeRunItems.length > 1 && safeRunIdx > 0 && Boolean(activeView);
+  const compactTopicText = (raw, maxLen = 84) => {
+    const clean = String(raw || "")
+      .replace(/\[(?:OVERRIDE_LOCATION|AI_FILM_MODE)[^\]]*\]/gi, "")
+      .replace(/^(?:ADHOC|MANUAL|SCHEDULED)(?:\s*·\s*AI FILM)?:\s*/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return clean.length > maxLen ? `${clean.slice(0, maxLen).trim()}…` : clean;
+  };
+  const headlineText = isFailedState
+    ? data.stage && !/progress|running|queued/i.test(data.stage)
+      ? compactTopicText(data.stage, 90)
+      : "Video generation failed"
+    : showingAltRun
+    ? `${activeView.label}: ${compactTopicText(activeView.title, 78)}`
+    : isRunningNow
+    ? `${activeView?.label || "Generating"}: ${compactTopicText(activeView?.title || displayHeadline, 78)}`
+    : displayHeadline;
 
   return (
     <>
@@ -2640,7 +2682,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
                   className={idx === (selectedRunIdx < activeRunItems.length ? selectedRunIdx : 0) ? "primary compact-btn" : "secondary compact-btn"}
                   style={{ padding: "4px 10px", fontSize: "0.76rem", borderRadius: "999px" }}
                 >
-                  {item.label}: {String(item.title || "").slice(0, 26)}
+                  {item.label}: {compactTopicText(item.title, 26)}
                 </button>
               ))}
             </div>
@@ -2649,7 +2691,7 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
             <StatusPill
               status={
                 isRunningNow
-                  ? data.status
+                  ? (showingAltRun ? activeView.status : data.status)
                   : isFailedState
                   ? "failed"
                   : latestUploaded
@@ -2668,19 +2710,61 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
                   : undefined
               }
             />
-            {isRunningNow && data.started_at ? (
-              <span>Started {formatDate(data.started_at)}</span>
+            {isRunningNow && (showingAltRun ? activeView.started_at : data.started_at) ? (
+              <span>Started {formatDate(showingAltRun ? activeView.started_at : data.started_at)}</span>
             ) : (
               data.started_at && <span>Last run {formatDate(data.updated_at || data.started_at)}</span>
             )}
           </div>
-          <h2>
-            {isFailedState
-              ? data.stage && !/progress|running|queued/i.test(data.stage)
-                ? data.stage
-                : "Video generation failed"
-              : (showingAltRun ? `${activeView.label}: ${activeView.title}` : displayHeadline)}
-          </h2>
+          <h3
+            style={{
+              margin: "6px 0 8px",
+              fontSize: "1.08rem",
+              fontWeight: 700,
+              lineHeight: 1.35,
+              wordBreak: "break-word",
+            }}
+          >
+            {headlineText}
+          </h3>
+          {activeView && (isRunningNow || activeRunItems.length > 0) && (
+            <details
+              style={{
+                marginBottom: "10px",
+                padding: "7px 11px",
+                borderRadius: "9px",
+                border: "1px solid var(--line, #dbe3f0)",
+                background: "var(--surface-subtle, rgba(148,163,184,0.06))",
+                fontSize: "0.8rem",
+              }}
+            >
+              <summary style={{ cursor: "pointer", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                <span>▸ Active run details &amp; metadata ({activeView.label})</span>
+                <span className="muted" style={{ fontWeight: 400, fontSize: "0.74rem" }}>Expand</span>
+              </summary>
+              <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", display: "grid", gap: "6px", lineHeight: 1.4 }}>
+                <div>
+                  <strong>Topic / Title:</strong>{" "}
+                  <span className="muted">{activeView.title || "—"}</span>
+                </div>
+                {activeView.stage && activeView.stage !== activeView.title && (
+                  <div>
+                    <strong>Stage:</strong>{" "}
+                    <span className="muted">{activeView.stage}</span>
+                  </div>
+                )}
+                <div className="chips" style={{ marginTop: "2px" }}>
+                  {activeView.topic && <span>Category: {activeView.topic}</span>}
+                  {activeView.narration_language && <span>Audio: {activeView.narration_language}</span>}
+                  {activeView.subtitle_language && <span>Subs: {activeView.subtitle_language}</span>}
+                  {activeView.privacy_status && <span>Privacy: {activeView.privacy_status}</span>}
+                  {activeView.llm_model && <span>AI: {activeView.llm_model}</span>}
+                  {activeView.voice_label && <span>Voice: {activeView.voice_label}</span>}
+                  {activeView.upload_target && <span>Target: {activeView.upload_target}</span>}
+                </div>
+              </div>
+            </details>
+          )}
           <p>
             {isRunningNow
               ? "Live status refreshes every 5 seconds while GitHub Actions processes your video."
