@@ -53,14 +53,129 @@ const parseRouteFromHash = () => {
   return { page: matchedPage, subTab: decodeURIComponent(subPart || "") };
 };
 
-const TIMEZONE_OPTIONS = [
-  { value: "Asia/Kolkata", label: "GMT+05:30 (IST · India)" },
-  { value: "UTC", label: "UTC (Coordinated Universal Time)" },
-  { value: "America/New_York", label: "America/New_York (ET)" },
-  { value: "Europe/London", label: "Europe/London (UK)" },
-  { value: "Asia/Dubai", label: "Asia/Dubai (GST)" },
-  { value: "Asia/Singapore", label: "Asia/Singapore (SGT)" },
+const FALLBACK_TIMEZONES = [
+  "UTC",
+  "Pacific/Honolulu",
+  "America/Anchorage",
+  "America/Los_Angeles",
+  "America/Denver",
+  "America/Chicago",
+  "America/New_York",
+  "America/Toronto",
+  "America/Sao_Paulo",
+  "Atlantic/Azores",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Africa/Cairo",
+  "Africa/Johannesburg",
+  "Europe/Moscow",
+  "Asia/Riyadh",
+  "Asia/Dubai",
+  "Asia/Karachi",
+  "Asia/Kolkata",
+  "Asia/Kathmandu",
+  "Asia/Dhaka",
+  "Asia/Bangkok",
+  "Asia/Singapore",
+  "Asia/Hong_Kong",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Australia/Sydney",
+  "Pacific/Auckland",
 ];
+
+const buildAllTimezoneOptions = () => {
+  const now = new Date();
+  let rawZones = FALLBACK_TIMEZONES;
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+      const supported = Intl.supportedValuesOf("timeZone");
+      if (Array.isArray(supported) && supported.length > 20) {
+        rawZones = supported.includes("UTC") ? supported : ["UTC", ...supported];
+      }
+    }
+  } catch {}
+
+  const parseOffsetMins = (gmtStr) => {
+    const m = String(gmtStr || "").match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+    if (!m) return 0;
+    const sign = m[1] === "-" ? -1 : 1;
+    return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3] || "0", 10));
+  };
+
+  return rawZones
+    .map((tz) => {
+      let gmt = "GMT+00:00";
+      let shortName = "";
+      try {
+        const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(now);
+        const off = parts.find((p) => p.type === "timeZoneName")?.value || "GMT+00:00";
+        gmt = off === "GMT" ? "GMT+00:00" : off;
+      } catch {}
+      try {
+        const sp = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" }).formatToParts(now);
+        const sn = sp.find((p) => p.type === "timeZoneName")?.value || "";
+        if (sn && !sn.startsWith("GMT") && !sn.startsWith("UTC")) shortName = sn;
+      } catch {}
+      const prettyZone = tz.replaceAll("_", " ");
+      const label = tz === "UTC"
+        ? "GMT+00:00 · UTC (Coordinated Universal Time)"
+        : shortName
+        ? `${gmt} · ${prettyZone} (${shortName})`
+        : `${gmt} · ${prettyZone}`;
+      return { value: tz, label, offsetMins: parseOffsetMins(gmt) };
+    })
+    .sort((a, b) => a.offsetMins - b.offsetMins || a.value.localeCompare(b.value));
+};
+
+const TIMEZONE_OPTIONS = buildAllTimezoneOptions();
+
+function LiveClockBadge({ timezone }) {
+  const tz = timezone || "Asia/Kolkata";
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  let timeStr = "";
+  let shortTz = tz;
+  try {
+    timeStr = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    }).format(now);
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" }).formatToParts(now);
+    const sn = parts.find((p) => p.type === "timeZoneName")?.value;
+    const city = tz.includes("/") ? tz.split("/").pop().replaceAll("_", " ") : tz;
+    shortTz = sn ? `${city} (${sn})` : city;
+  } catch {
+    timeStr = now.toLocaleTimeString();
+  }
+
+  return (
+    <span
+      className="tz-label"
+      title={`Current live time in ${tz}`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        fontVariantNumeric: "tabular-nums",
+        fontWeight: 600,
+      }}
+    >
+      <span>🕒 {timeStr}</span>
+      <span style={{ opacity: 0.72, fontWeight: 500 }}>· {shortTz}</span>
+    </span>
+  );
+}
 
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DURATION_OPTIONS = [
@@ -1636,7 +1751,7 @@ function Header({
         <p>{subtitle}</p>
       </div>
       <div className="header-actions">
-        <span className="tz-label">{tzLabel}</span>
+        <LiveClockBadge timezone={prefs?.timezone} />
         <span
           className={`session-timer-pill ${remainingSec <= 120 ? "warn" : ""}`}
           title="Session auto-logout countdown (resets on activity)"
