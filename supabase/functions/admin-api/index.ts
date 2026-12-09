@@ -2955,6 +2955,8 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
     guidance,
     allow_another_today: String(Boolean(inputs.allow_another_today ?? true)),
     voice_id: voiceId,
+    voice_speed: String(inputs.voice_speed ?? saved.voice_speed ?? "1.05"),
+    voice_pitch: String(inputs.voice_pitch ?? saved.voice_pitch ?? "1"),
     visual_mode: inputs.visual_mode === "cards_only" ? "cards_only" : "multi_source",
     duration: String(chosenDuration),
     country,
@@ -4806,6 +4808,88 @@ Deno.serve(async (req) => {
       return json(await testInstagramToken());
     }
 
+    if (action === "preview_voice") {
+      const rawId = String(body.voice_id || "").trim();
+      const mode = String(body.mode || "free").toLowerCase();
+      const language = String(body.language || "Hindi");
+      const apiKey = await getVaultOrEnv("ELEVENLABS_API_KEY");
+      if (!apiKey) {
+        return json({ ok: false, fallback: "browser", error: "ELEVENLABS_API_KEY is not configured in Secrets." }, 400);
+      }
+
+      let elVoiceId = rawId;
+      let voiceName = rawId;
+      if (/^\d+$/.test(rawId)) {
+        const { data: profile } = await db
+          .from("voice_profiles")
+          .select("name,voice_id")
+          .eq("id", Number(rawId))
+          .maybeSingle();
+        if (!profile?.voice_id) {
+          return json({ ok: false, error: "Voice profile not found." }, 404);
+        }
+        elVoiceId = String(profile.voice_id).trim();
+        voiceName = String(profile.name || elVoiceId);
+      }
+      if (!elVoiceId) {
+        return json({ ok: false, error: "Select an ElevenLabs voice first." }, 400);
+      }
+
+      // 1) Zero-credit official ElevenLabs preview_url (default)
+      if (mode !== "tts") {
+        const metaRes = await fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(elVoiceId)}`, {
+          headers: { "xi-api-key": apiKey, Accept: "application/json" },
+        });
+        if (metaRes.ok) {
+          const meta = await metaRes.json().catch(() => ({}));
+          if (meta?.preview_url) {
+            return json({
+              ok: true,
+              mode: "preview_url",
+              voice_name: meta.name || voiceName,
+              audio_url: String(meta.preview_url),
+              credits_used: 0,
+            });
+          }
+        }
+      }
+
+      // 2) Live multilingual TTS sample (used when mode==="tts" or custom voice has no preview_url)
+      const isHi = language.toLowerCase() === "hindi";
+      const sampleText = isHi
+        ? "नमस्ते, यह आपकी ElevenLabs वॉइस का लाइव प्रीव्यू है।"
+        : "Hello, this is a live ElevenLabs voice preview for your video.";
+      const ttsRes = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(elVoiceId)}`, {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+          Accept: "audio/mpeg",
+        },
+        body: JSON.stringify({
+          text: sampleText,
+          model_id: "eleven_multilingual_v2",
+          voice_settings: { stability: 0.45, similarity_boost: 0.78 },
+        }),
+      });
+      if (!ttsRes.ok) {
+        const errTxt = await ttsRes.text().catch(() => "");
+        return json({ ok: false, error: `ElevenLabs preview failed (${ttsRes.status}): ${errTxt.slice(0, 140)}` }, 400);
+      }
+      const audioBytes = new Uint8Array(await ttsRes.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < audioBytes.length; i += 8192) {
+        bin += String.fromCharCode(...audioBytes.subarray(i, i + 8192));
+      }
+      return json({
+        ok: true,
+        mode: "tts",
+        voice_name: voiceName,
+        audio_base64: btoa(bin),
+        mime: "audio/mpeg",
+        credits_used: sampleText.length,
+      });
+    }
     if (action === "voices") {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
       return json({
