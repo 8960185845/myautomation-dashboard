@@ -90,6 +90,34 @@ const formatDurationTag = (v) => {
   return n >= 60 ? `${n % 60 === 0 ? `${n / 60}m` : `${(n / 60).toFixed(1)}m`} (${n}s)` : `${n}s`;
 };
 
+const parseBriefDurationOverride = (rawText, currentDuration) => {
+  const txt = String(rawText || "");
+  const minMatch = txt.match(/\b(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b/i);
+  if (minMatch) return Math.max(20, Math.round(parseFloat(minMatch[1]) * 60));
+  const secMatch = txt.match(/\b(\d{2,4})\s*(?:s|sec|secs|second|seconds)\b/i);
+  if (secMatch) return Math.max(20, Math.round(parseFloat(secMatch[1])));
+  return currentDuration === "auto" ? "auto" : Math.max(20, Number(currentDuration || 45));
+};
+
+const isLiveNewsIntent = (rawText) => {
+  const t = String(rawText || "").trim();
+  if (!t) return false;
+  return /\b(news|headlines?|breaking|current\s+affairs|top\s+stories|today'?s\s+news|daily\s+news|most\s+important\s+news|latest\s+update|trending\s+news|samachar|khabar|समाचार|खबर|ख़बर)\b/i.test(t) &&
+    !/\b(rhyme|poem|fairy\s*tale|moral\s+story|bedtime|fable|cartoon)\b/i.test(t);
+};
+
+const buildDurationPacingDirective = (durationVal, audioLang = "English", isFilm = false) => {
+  const sec = durationVal === "auto" ? 60 : Math.max(20, Number(durationVal || 45));
+  const wpm = String(audioLang).toLowerCase() === "hindi" ? 130 : 145;
+  const targetWords = Math.max(45, Math.round((sec / 60) * wpm));
+  const beatCount = Math.max(4, Math.min(24, Math.round(sec / 7.5)));
+  const secPerBeat = Math.round(sec / beatCount);
+  if (isFilm) {
+    return `[DURATION & PACING MANDATE: Total duration = ${sec} seconds (${beatCount} continuous shots, ~${secPerBeat}s per shot, ~${targetWords} spoken words total in ${audioLang}). Even if the user entered 1 word or a short phrase, expand it into a complete, concrete, richly detailed ${sec}-second ${beatCount}-shot 9:16 film script with real named subjects/facts, camera movement, lighting, and full spoken narration long enough to fill the entire ${sec}s without cutting short.]`;
+  }
+  return `[DURATION & DEPTH MANDATE: Target video length = ${sec} seconds (${beatCount} distinct scene beats, ~${secPerBeat}s per beat, ~${targetWords} spoken words total in ${audioLang}). Even if the seed is a single word or short request, expand it into a full, concrete, fact-rich ${sec}-second script with ${beatCount} complete spoken beats (2–3 full sentences per beat) and specific visual descriptions for every scene—NEVER output meta-summaries like "school assembly" or "Your Daily Brief", and NEVER write a thin 30s script for a ${sec}s video.]`;
+};
+
 function DurationPicker({ label = "Duration", value, onChange, disabled = false }) {
   const isAuto = String(value) === "auto" || String(value) === "0";
   const numericVal = isAuto ? 45 : Math.max(20, Number(value || 45));
@@ -2325,7 +2353,8 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
 
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
   const isFilm = Boolean(form.ai_film_mode);
-  const hasBackgroundOverride = isFilm || Boolean(form.story_background.trim());
+  const bgIsLiveNews = !isFilm && isLiveNewsIntent(`${form.manual_topic} ${form.story_background}`);
+  const hasBackgroundOverride = isFilm || (Boolean(form.story_background.trim()) && !bgIsLiveNews);
 
   const switchTopicMode = (mode) => {
     if (mode === "auto") {
@@ -2340,9 +2369,8 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
     setIdeaBusy(true);
 
-    const briefMatch = `${form.manual_topic} ${form.story_background}`.match(/\b(20|30|45|60)\s*(?:s|sec|secs|second|seconds)\b/i);
-    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : form.duration === "auto" ? "auto" : Number(form.duration || 45);
-    if (briefMatch && effectiveDuration !== form.duration) {
+    const effectiveDuration = parseBriefDurationOverride(`${form.manual_topic} ${form.story_background}`, form.duration);
+    if (effectiveDuration !== form.duration) {
       setForm((prev) => ({ ...prev, duration: effectiveDuration }));
     }
 
@@ -2356,19 +2384,48 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     }
 
     try {
-      const isRepeatClick = !forced && !hasBackgroundOverride && ideaPreview && form.manual_topic === ideaPreview.topic;
+      const rawTopic = (form.manual_topic || "").trim();
+      const rawBg = (form.story_background || "").trim();
+      const rawGuid = (form.guidance || "").trim();
+      const seedText = forced || rawBg || rawTopic || rawGuid;
+      const pacingMandate = buildDurationPacingDirective(effectiveDuration, form.audio_language, isFilm);
+      const isRepeatClick = !forced && !rawBg && !rawTopic && ideaPreview && form.manual_topic === ideaPreview.topic;
+
+      // Always pass user's topic/word even if topic_mode was left on "auto", and route live-news requests through real headlines!
+      const effectiveStoryBg = bgIsLiveNews
+        ? ""
+        : rawBg
+        ? `${rawBg}
+
+${pacingMandate}`
+        : rawTopic && !isRepeatClick
+        ? `${rawTopic}
+
+${pacingMandate}`
+        : "";
+
+      const effectiveGuidanceSeed = bgIsLiveNews
+        ? `${seedText ? `Focus on today's top verified breaking news (${seedText}). ` : ""}${pacingMandate}`
+        : !effectiveStoryBg
+        ? `${rawGuid && !isRepeatClick ? `${rawGuid}
+
+` : ""}${pacingMandate}`
+        : rawGuid && !isRepeatClick
+        ? rawGuid
+        : "";
+
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           ai_film_mode: isFilm,
           selected_headline: forced,
-          story_background: form.story_background.trim(),
-          manual_topic: forced || (isRepeatClick ? "" : form.topic_mode === "manual" ? form.manual_topic : ""),
-          current_guidance: forced || isRepeatClick ? "" : form.guidance,
+          story_background: effectiveStoryBg,
+          manual_topic: forced || (bgIsLiveNews ? "" : isRepeatClick ? "" : rawTopic),
+          current_guidance: forced ? pacingMandate : effectiveGuidanceSeed,
           cities: hasBackgroundOverride ? [] : form.cities,
           country: form.country,
-          duration: effectiveDuration,
+          duration: effectiveDuration === "auto" ? 60 : Number(effectiveDuration || 45),
           audio_language: form.audio_language,
           llm_provider: form.llm_provider,
           llm_model: form.llm_model,
@@ -2377,9 +2434,10 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
       );
 
       const finalTopic = forced || res.topic || "";
+      const durLabel = effectiveDuration === "auto" ? "Auto" : `${effectiveDuration}-second`;
       const cleanedGuidance = String(res.guidance || "").replace(
         /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
-        `${effectiveDuration}-second`
+        durLabel
       );
 
       setIdeaPreview({
@@ -2414,14 +2472,28 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
     }
     setBusy(true);
     try {
+      const pacingNote = buildDurationPacingDirective(form.duration, form.audio_language, isFilm);
+      const cleanManualTopic = (form.manual_topic || "").trim();
+      const cleanStoryBg = bgIsLiveNews ? "" : (form.story_background || "").trim();
       const hasPromptInput =
-        hasBackgroundOverride ||
-        Boolean((form.manual_topic || "").trim()) ||
-        (form.guidance || "").trim().length >= 24;
+        !bgIsLiveNews &&
+        (hasBackgroundOverride || Boolean(cleanManualTopic) || (form.guidance || "").trim().length >= 24);
+      const mergedGuidance = (form.guidance || "").trim()
+        ? `${form.guidance.trim()}
+
+${pacingNote}`
+        : bgIsLiveNews && (form.story_background || "").trim()
+        ? `Cover today's most important verified breaking news (${form.story_background.trim()}).
+
+${pacingNote}`
+        : pacingNote;
       const payload = {
         ...form,
-        topic_mode: hasPromptInput ? "manual" : form.topic_mode,
-        manual_topic: hasPromptInput ? (form.manual_topic || "").trim() : "",
+        duration: form.duration === "auto" ? "auto" : Math.max(20, Number(form.duration || 45)),
+        topic_mode: bgIsLiveNews ? "auto" : hasPromptInput ? "manual" : form.topic_mode,
+        manual_topic: bgIsLiveNews ? "" : hasPromptInput ? cleanManualTopic : "",
+        story_background: cleanStoryBg,
+        guidance: mergedGuidance,
         cities: hasPromptInput ? [] : form.cities,
         city: hasPromptInput ? "" : form.cities.join(", "),
         ai_savings_percent: isFilm ? 0 : form.ai_savings_percent,
@@ -5699,15 +5771,21 @@ function Customization({ settings, session, reload, notify, navigate }) {
   const generateEditorialRule = async () => {
     setIdeaBusy(true);
     try {
+      const rawSeed = editorialSeed.trim();
+      const effDur = form.duration === "auto" ? 60 : Math.max(20, Number(form.duration || 45));
+      const pacingSpec = buildDurationPacingDirective(effDur, form.audio_language, false);
+      const expandedSeed = rawSeed
+        ? `User request: "${rawSeed}". Expand this (even if 1 word) into a complete, actionable ${effDur}-second broadcast editorial & pacing rule in ${form.audio_language} covering hook style, ${Math.max(4, Math.round(effDur / 7.5))} scene beats, factual depth, visual framing, and closing CTA. ${pacingSpec}`
+        : `Create a high-retention ${effDur}-second broadcast editorial rule for ${form.country || "IN"} in ${form.audio_language}. ${pacingSpec}`;
       const res = await callApi(
         "generate_idea",
         {
           target: "editorial",
-          editorial_seed: editorialSeed.trim(),
-          current_guidance: form.editorial_rule || "",
+          editorial_seed: expandedSeed,
+          current_guidance: rawSeed ? "" : (form.editorial_rule || ""),
           cities: form.cities,
           country: form.country,
-          duration: form.duration,
+          duration: effDur,
           audio_language: form.audio_language,
           llm_provider: selectedProvider,
           llm_model: currentModelValue,
@@ -5716,7 +5794,7 @@ function Customization({ settings, session, reload, notify, navigate }) {
       );
       if (res.guidance) {
         change("editorial_rule", res.guidance);
-        notify("Editorial rule generated from your prompt! Click Save customization to keep it.");
+        notify(`Generated ${effDur}s editorial rule from "${rawSeed || "defaults"}"! Click Save customization to keep it.`);
       }
     } catch (err) {
       notify(err.message, "error");
@@ -6088,7 +6166,8 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const [ideaPreview, setIdeaPreview] = useState(null);
 
   const isFilm = Boolean(runPrefs.ai_film_mode);
-  const hasSchedBackgroundOverride = isFilm || Boolean((runPrefs.story_background || "").trim());
+  const schedIsLiveNews = !isFilm && isLiveNewsIntent(`${runPrefs.manual_topic} ${runPrefs.story_background}`);
+  const hasSchedBackgroundOverride = isFilm || (Boolean((runPrefs.story_background || "").trim()) && !schedIsLiveNews);
   const upcoming = getUpcomingRunsIST(form, 5);
   const activeProvCfg = providerConfig[runPrefs.llm_provider] || BASE_PROVIDER_CONFIG.groq;
   const compatibleVoices = (voices || []).filter(
@@ -6104,8 +6183,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const generateScheduleIdea = async (selectedHeadline = "") => {
     const forced = typeof selectedHeadline === "string" ? selectedHeadline.trim() : "";
     setIdeaBusy(true);
-    const briefMatch = `${runPrefs.manual_topic} ${runPrefs.story_background}`.match(/\b(20|30|45|60)\s*(?:s|sec|secs|second|seconds)\b/i);
-    const effectiveDuration = briefMatch ? Number(briefMatch[1]) : runPrefs.duration;
+    const effectiveDuration = parseBriefDurationOverride(`${runPrefs.manual_topic} ${runPrefs.story_background}`, runPrefs.duration);
 
     if (forced) {
       setRunPrefs((p) => ({
@@ -6118,19 +6196,45 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
 
     try {
       const bg = (runPrefs.story_background || "").trim();
-      const isRepeatClick = !forced && !hasSchedBackgroundOverride && ideaPreview && runPrefs.manual_topic === ideaPreview.topic;
+      const rawManual = (runPrefs.manual_topic || "").trim();
+      const rawGuid = (runPrefs.guidance || "").trim();
+      const pacingMandate = buildDurationPacingDirective(effectiveDuration, runPrefs.audio_language, isFilm);
+      const isRepeatClick = !forced && !bg && !rawManual && ideaPreview && runPrefs.manual_topic === ideaPreview.topic;
+
+      const effectiveStoryBg = schedIsLiveNews
+        ? ""
+        : bg
+        ? `${bg}
+
+${pacingMandate}`
+        : rawManual && !isRepeatClick
+        ? `${rawManual}
+
+${pacingMandate}`
+        : "";
+
+      const effectiveGuidance = schedIsLiveNews
+        ? `Fetch and present today's #1 most important verified breaking news story (${bg || rawManual || "top national & global impact"}). Do NOT lock to old dates or school-assembly digests. ${pacingMandate}`
+        : !effectiveStoryBg
+        ? `${rawGuid && !isRepeatClick ? `${rawGuid}
+
+` : ""}${pacingMandate}`
+        : rawGuid && !isRepeatClick
+        ? rawGuid
+        : "";
+
       const res = await callApi(
         "generate_idea",
         {
           target: "generate",
           ai_film_mode: isFilm,
           selected_headline: forced,
-          story_background: bg,
-          manual_topic: forced || (bg || isRepeatClick ? "" : runPrefs.topic_mode === "manual" ? runPrefs.manual_topic.trim() : ""),
-          current_guidance: forced || bg || isRepeatClick ? "" : runPrefs.guidance.trim(),
+          story_background: effectiveStoryBg,
+          manual_topic: forced || (schedIsLiveNews ? "" : isRepeatClick ? "" : rawManual),
+          current_guidance: forced ? pacingMandate : effectiveGuidance,
           cities: hasSchedBackgroundOverride ? [] : parseCities(settings),
           country: settings?.country || "IN",
-          duration: effectiveDuration,
+          duration: effectiveDuration === "auto" ? 60 : Number(effectiveDuration || 45),
           audio_language: runPrefs.audio_language,
           llm_provider: runPrefs.llm_provider,
           llm_model: runPrefs.llm_model,
@@ -6138,9 +6242,10 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
         session
       );
       const finalTopic = forced || res.topic || "";
+      const durLabel = effectiveDuration === "auto" ? "Auto" : `${effectiveDuration}-second`;
       const cleanedGuidance = String(res.guidance || "").replace(
         /^(?:Ten|Fifteen|Twenty|Thirty|Forty-five|Sixty|\d+)-second\b/i,
-        `${effectiveDuration}-second`
+        durLabel
       );
       setIdeaPreview({
         ...res,
@@ -6150,12 +6255,19 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
         model: res.model || runPrefs.llm_model,
         headlines: isFilm ? [] : res.headlines || [],
       });
+      // If user asked for daily/today's live news (without clicking a specific fixed headline), keep topic_mode="auto"
+      // so tomorrow's scheduled run fetches TOMORROW's real breaking news instead of repeating today's frozen script!
       setRunPrefs((p) => ({
         ...p,
         duration: effectiveDuration,
-        topic_mode: finalTopic ? "manual" : p.topic_mode,
-        manual_topic: finalTopic || p.manual_topic,
-        guidance: cleanedGuidance || p.guidance,
+        topic_mode: schedIsLiveNews && !forced ? "auto" : finalTopic ? "manual" : p.topic_mode,
+        manual_topic: schedIsLiveNews && !forced ? "" : finalTopic || p.manual_topic,
+        guidance:
+          schedIsLiveNews && !forced
+            ? `Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact.
+
+${pacingMandate}`
+            : cleanedGuidance || p.guidance,
       }));
       const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider;
       notify(
@@ -6174,9 +6286,23 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     e.preventDefault();
     setBusy(true);
     try {
+      const pacingNote = buildDurationPacingDirective(runPrefs.duration, runPrefs.audio_language, isFilm);
       const payload = {
         ...form,
         ...runPrefs,
+        topic_mode: schedIsLiveNews ? "auto" : runPrefs.topic_mode,
+        manual_topic: schedIsLiveNews ? "" : runPrefs.manual_topic,
+        story_background: schedIsLiveNews ? "" : runPrefs.story_background,
+        guidance:
+          schedIsLiveNews && !(runPrefs.guidance || "").includes("[DURATION")
+            ? `Cover today's most important verified live news stories with real facts and figures.
+
+${pacingNote}`
+            : (runPrefs.guidance || "").trim() && !(runPrefs.guidance || "").includes("[DURATION")
+            ? `${runPrefs.guidance.trim()}
+
+${pacingNote}`
+            : runPrefs.guidance,
         ai_savings_percent: isFilm ? 0 : runPrefs.ai_savings_percent,
       };
       const res = await callApi("save_schedule", payload, session);
@@ -9254,7 +9380,7 @@ export function App() {
     };
   }, []);
 
-  const isAnyLoading = Boolean(session && (!ready || pageLoading || manualRefreshing || subPageBusy || switchingSkeleton));
+  const isAnyLoading = Boolean(session && (!ready || pageLoading || subPageBusy || switchingSkeleton));
 
   useEffect(() => {
     const expectedHash = buildPageHref(page);
@@ -9410,7 +9536,7 @@ export function App() {
       if (!session) return;
       let uiResetTimer;
       const startedAt = Date.now();
-      if (!isSilentBg) {
+      if (!isSilentBg && !isManual) {
         setPageLoading(true);
       }
       if (isManual) {
