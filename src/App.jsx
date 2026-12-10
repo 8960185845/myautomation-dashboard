@@ -1419,10 +1419,34 @@ async function callApi(action, payload = {}, session = "") {
 function ToastBanner({ toast, onClose }) {
   if (!toast?.text) return null;
   return (
-    <div className={`top-toast ${toast.type || "success"}`} role="status" aria-live="polite">
-      <span className="toast-icon">{toast.type === "error" ? "!" : "✓"}</span>
-      <span className="toast-message">{toast.text}</span>
-      <button type="button" className="toast-close" aria-label="Dismiss notification" onClick={onClose}>
+    <div
+      className={`top-toast ${toast.type || "success"}`}
+      role="status"
+      aria-live="polite"
+      style={{
+        width: "fit-content",
+        maxWidth: "min(400px, calc(100vw - 32px))",
+        padding: "7px 12px",
+        borderRadius: "10px",
+        fontSize: "0.8rem",
+        lineHeight: 1.35,
+        gap: "8px",
+        boxShadow: "0 8px 22px rgba(15, 23, 42, 0.18)",
+      }}
+    >
+      <span className="toast-icon" style={{ width: "18px", height: "18px", fontSize: "0.7rem", flexShrink: 0 }}>
+        {toast.type === "error" ? "!" : "✓"}
+      </span>
+      <span className="toast-message" style={{ fontSize: "0.8rem", fontWeight: 500 }}>
+        {toast.text}
+      </span>
+      <button
+        type="button"
+        className="toast-close"
+        aria-label="Dismiss notification"
+        onClick={onClose}
+        style={{ fontSize: "1rem", padding: "0 2px", lineHeight: 1 }}
+      >
         ×
       </button>
     </div>
@@ -7840,10 +7864,9 @@ ${pacingMandate}`
       const isAutoDur = runPrefs.duration === "auto" || String(runPrefs.duration) === "0";
       const routedManual = schedIsGenericDailyNews
         ? ""
-        : (isFilm || schedIsCreativeFiction)
-        ? rawManual
-        : subjectCombined;
-      const routedBg = (isFilm || schedIsCreativeFiction) ? rawBg : "";
+        : rawManual || (isFilm || schedIsCreativeFiction ? "" : rawBg.slice(0, 160));
+      // ALWAYS preserve the user's `story_background` in Schedule so it never disappears after saving!
+      const routedBg = rawBg;
       const curGuid = (runPrefs.guidance || "").trim();
 
       const payload = {
