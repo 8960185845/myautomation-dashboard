@@ -6813,251 +6813,179 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
               }
             };
 
+            const totalTokens = (data.summary || [])
+              .filter((s) => s.metric === "input_tokens" || s.metric === "output_tokens")
+              .reduce((acc, s) => acc + Number(s.total || 0), 0);
+            const totalImages = (data.summary || [])
+              .filter((s) => s.metric === "generated_images" || s.metric === "fetched_images")
+              .reduce((acc, s) => acc + Number(s.total || 0), 0);
+            const totalVideos = (data.status_totals || []).reduce((acc, s) => acc + Number(s.total || 0), 0);
+            const totalFailures = (data.failures || []).reduce((acc, r) => acc + Number(r.total || 0), 0);
+
+            // Keep the main chart clean: exclude internal debug/fallback noise unless user explicitly filters for it,
+            // and cap to the top 6 active series so the legend never explodes into 22 pills!
+            const rawUsagePts = data.usage_daily || [];
+            const noisyMetrics = new Set(["fallbacks", "failover", "token_status", "duplicates_prevented"]);
+            const filteredUsagePts =
+              metric !== "all"
+                ? rawUsagePts
+                : rawUsagePts.filter((p) => !noisyMetrics.has(String(p.metric || "")));
+            const seriesSums = new Map();
+            for (const p of filteredUsagePts) {
+              const sName = p.series || "Total";
+              seriesSums.set(sName, (seriesSums.get(sName) || 0) + Number(p.total || 0));
+            }
+            const topSixSeries = new Set(
+              [...seriesSums.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 6)
+                .map(([k]) => k)
+            );
+            const cleanUsageDaily = filteredUsagePts.filter((p) => topSixSeries.has(p.series || "Total"));
+
             return (
               <>
-                <section className="panel" style={{ marginBottom: "16px", padding: "16px 20px", borderLeft: "4px solid #f59e0b" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
-                    <div>
-                      <span className="section-label">CLOUDFLARE WORKERS AI TOKEN POOL (TRY ORDER: #1 → #2 → #3 → BACKUPS)</span>
-                      <h3 style={{ margin: "2px 0 0", fontSize: "1.02rem" }}>
-                        Cloudflare Tokens 1, 2 &amp; 3 Live Routing &amp; Quota Health
-                      </h3>
-                    </div>
-                    <small className="muted">
-                      Each free account provides 10,000 daily neurons (~170 FLUX images/day). When #1 hits quota/error, worker auto-shifts to #2 → #3 → HF ZeroGPU.
-                    </small>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: "12px" }}>
-                    {cfPoolCards.map((cf) => {
-                      const stStyle =
-                        cf.status === "active"
-                          ? { bg: "rgba(16,185,129,0.14)", color: "#047857", border: "rgba(16,185,129,0.4)", text: "✓ Active · Generating" }
-                          : cf.status === "fallback"
-                          ? { bg: "rgba(245,158,11,0.18)", color: "#b45309", border: "rgba(245,158,11,0.48)", text: "↪ Quota / Error → Shifted Next" }
-                          : cf.status === "github_only"
-                          ? { bg: "rgba(239,68,68,0.14)", color: "#b91c1c", border: "rgba(239,68,68,0.42)", text: "⚠️ In GitHub Only — Save in Studio Vault!" }
-                          : cf.status === "incomplete"
-                          ? { bg: "rgba(239,68,68,0.14)", color: "#b91c1c", border: "rgba(239,68,68,0.42)", text: "⚠️ Incomplete (Need Account ID + Token)" }
-                          : cf.configured
-                          ? { bg: "rgba(37,99,235,0.11)", color: "#1d4ed8", border: "rgba(37,99,235,0.32)", text: "● Standby · Ready in Reserve" }
-                          : { bg: "rgba(148,163,184,0.15)", color: "#64748b", border: "rgba(148,163,184,0.35)", text: "○ Not Configured" };
-
-                      return (
-                        <div
-                          key={cf.slot}
-                          style={{
-                            padding: "13px 15px",
-                            borderRadius: "12px",
-                            border: `1px solid ${stStyle.border}`,
-                            background: "var(--surface-subtle, rgba(148,163,184,0.05))",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "8px",
-                          }}
-                        >
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                            <strong style={{ fontSize: "0.94rem" }}>Cloudflare Token #{cf.slot}</strong>
-                            <span
-                              style={{
-                                fontSize: "0.73rem",
-                                fontWeight: 700,
-                                padding: "3px 9px",
-                                borderRadius: "999px",
-                                background: stStyle.bg,
-                                color: stStyle.color,
-                              }}
-                            >
-                              {stStyle.text}
-                            </span>
-                          </div>
-
-                          <div className="muted" style={{ fontSize: "0.76rem", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
-                            {cf.token_key}
-                            {cf.account_hint || cf.token_hint ? (
-                              <span> · acct {cf.account_hint || "—"} · tok {cf.token_hint || "—"}</span>
-                            ) : null}
-                          </div>
-
-                          <div style={{ display: "flex", gap: "14px", fontSize: "0.83rem", paddingTop: "2px" }}>
-                            <span>
-                              Images: <strong>{Number(cf.images_generated || 0).toLocaleString()}</strong>
-                            </span>
-                            <span>
-                              Fallbacks:{" "}
-                              <strong style={{ color: cf.fallbacks > 0 ? "#b45309" : "inherit" }}>
-                                {Number(cf.fallbacks || 0).toLocaleString()}
-                              </strong>
-                            </span>
-                          </div>
-
-                          {cf.status === "github_only" && (
-                            <small style={{ color: "#b91c1c", fontSize: "0.75rem", lineHeight: 1.35 }}>
-                              Saved in GitHub Secrets, but missing from Studio Vault. Add <code>{cf.token_key}</code> in <strong>Secrets → AI &amp; Video</strong> so the worker can use Token #{cf.slot}!
-                            </small>
-                          )}
-                          {cf.last_fallback_detail && (
-                            <small style={{ color: "#b45309", fontSize: "0.75rem", lineHeight: 1.35, wordBreak: "break-word" }}>
-                              Last fallback: {cf.last_fallback_detail}
-                            </small>
-                          )}
-                          {!cf.last_fallback_detail && cf.last_success_detail && (
-                            <small className="muted" style={{ fontSize: "0.74rem", lineHeight: 1.35, wordBreak: "break-word" }}>
-                              Last run: {cf.last_success_detail}
-                            </small>
-                          )}
-                          {cf.last_used_at && (
-                            <small className="muted" style={{ fontSize: "0.72rem" }}>
-                              Last active: {exactTimeFmt(cf.last_used_at)}
-                            </small>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {Array.isArray(data.multi_key_pools) && data.multi_key_pools.length > 0 && (
-                  <section className="panel" style={{ marginBottom: "16px", padding: "16px 20px", borderLeft: "4px solid #2563eb" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
-                      <div>
-                        <span className="section-label">MULTI-KEY AUTO-FAILOVER POOLS (ELEVENLABS &amp; OTHER _2 / _3 / _4 / _5 APIS)</span>
-                        <h3 style={{ margin: "2px 0 0", fontSize: "1.02rem" }}>
-                          Active Multi-API Key Pools ({data.multi_key_pools.map((g) => g.title).join(" · ")})
-                        </h3>
-                      </div>
-                      <small className="muted">
-                        Tip: Add <code>_2</code>, <code>_3</code> (up to <code>_5</code>) to any API key in <strong>Secrets</strong> (e.g. <code>ELEVENLABS_API_KEY_2</code>, <code>HF_TOKEN_2</code>, <code>GROQ_API_KEY_2</code>, <code>TAVILY_API_KEY_2</code>) for automatic rotation!
-                      </small>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-                      {data.multi_key_pools.map((grp) => (
-                        <div key={grp.id}>
-                          <div style={{ fontSize: "0.82rem", fontWeight: 700, marginBottom: "8px", color: "var(--muted, #475569)" }}>
-                            {grp.title} — Try Order: {grp.slots.map((s) => `#${s.slot}`).join(" → ")}
-                          </div>
-                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(235px, 1fr))", gap: "10px" }}>
-                            {grp.slots.map((sl) => {
-                              const st =
-                                sl.status === "active"
-                                  ? { bg: "rgba(16,185,129,0.14)", color: "#047857", border: "rgba(16,185,129,0.4)", text: "✓ Active" }
-                                  : sl.status === "fallback"
-                                  ? { bg: "rgba(245,158,11,0.18)", color: "#b45309", border: "rgba(245,158,11,0.48)", text: "↪ Quota/Err → Shifted Next" }
-                                  : sl.status === "github_only"
-                                  ? { bg: "rgba(239,68,68,0.14)", color: "#b91c1c", border: "rgba(239,68,68,0.42)", text: "⚠️ GitHub Only — Add in Studio Vault" }
-                                  : sl.configured
-                                  ? { bg: "rgba(37,99,235,0.11)", color: "#1d4ed8", border: "rgba(37,99,235,0.32)", text: "● Standby Ready" }
-                                  : { bg: "rgba(148,163,184,0.15)", color: "#64748b", border: "rgba(148,163,184,0.35)", text: "○ Not Configured" };
-
-                              return (
-                                <div
-                                  key={`${grp.id}-${sl.slot}`}
-                                  style={{
-                                    padding: "11px 14px",
-                                    borderRadius: "11px",
-                                    border: `1px solid ${st.border}`,
-                                    background: "var(--surface-subtle, rgba(148,163,184,0.05))",
-                                    display: "flex",
-                                    flexDirection: "column",
-                                    gap: "6px",
-                                  }}
-                                >
-                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                    <strong style={{ fontSize: "0.89rem" }}>{grp.title} #{sl.slot}</strong>
-                                    <span style={{ fontSize: "0.71rem", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: st.bg, color: st.color }}>
-                                      {st.text}
-                                    </span>
-                                  </div>
-                                  <div className="muted" style={{ fontSize: "0.74rem", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
-                                    {sl.key_name}{sl.key_hint ? ` · key ${sl.key_hint}` : ""}
-                                  </div>
-                                  <div style={{ display: "flex", gap: "12px", fontSize: "0.81rem" }}>
-                                    <span>{grp.unit_label}: <strong>{Number(sl.usage_total || 0).toLocaleString()}</strong></span>
-                                    <span>Fallbacks: <strong style={{ color: sl.fallbacks > 0 ? "#b45309" : "inherit" }}>{Number(sl.fallbacks || 0).toLocaleString()}</strong></span>
-                                  </div>
-                                  {sl.last_fallback_detail && (
-                                    <small style={{ color: "#b45309", fontSize: "0.73rem", lineHeight: 1.35, wordBreak: "break-word" }}>
-                                      Last fallback: {sl.last_fallback_detail}
-                                    </small>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
                 {refreshing && !(data.summary || []).length ? (
                   <PageStructureSkeleton page="Analytics" />
                 ) : (
-                  <section className="metrics-grid compact-metrics">
-                    {(data.summary || []).slice(0, 4).map((s) => (
-                      <Metric
-                        key={s.provider + s.metric}
-                        label={`${friendlyProviderName(s.provider)} · ${s.metric.replaceAll("_", " ")}`}
-                        value={Number(s.total).toLocaleString()}
-                      />
-                    ))}
+                  <section className="metrics-grid compact-metrics" style={{ marginBottom: "16px" }}>
+                    <Metric label="AI Tokens Used" value={totalTokens.toLocaleString()} hint="Input + Output tokens" />
+                    <Metric label="Images & Visuals" value={totalImages.toLocaleString()} hint="Generated + Editorial photos" />
+                    <Metric label="Videos Processed" value={totalVideos.toLocaleString()} hint={totalFailures === 0 ? "100% healthy" : `${totalFailures} failed`} />
+                    <Metric
+                      label="Failures"
+                      value={totalFailures.toLocaleString()}
+                      hint={parsedFailovers.length > 0 ? `${parsedFailovers.length} auto-fallback(s)` : "Zero fallbacks"}
+                    />
                   </section>
                 )}
 
-                <section className="analytics-grid">
+                <section className="analytics-grid" style={{ marginBottom: "16px" }}>
                   <article className="panel" style={{ gridColumn: "1 / -1" }}>
-                    <LineChart points={data.usage_daily || []} label="Provider & token slot usage over time (click legend to toggle · hover for exact time)" />
+                    <LineChart
+                      points={cleanUsageDaily}
+                      label="Top AI & media usage over time (hover for exact values)"
+                      empty="No usage recorded in this time window."
+                    />
                   </article>
-                  <article className="panel">
-                    <LineChart points={data.job_daily || []} label="Video outcomes over time" />
+
+                  <article className="panel" style={totalFailures === 0 ? { gridColumn: "1 / -1" } : undefined}>
+                    <LineChart
+                      points={data.job_daily || []}
+                      label="Video outcomes over time"
+                      empty="No video runs in this period."
+                    />
                   </article>
-                  <article className="panel">
-                    <LineChart points={data.failure_daily || []} label="Failures over time by reason" empty="No failures in this period." />
-                  </article>
-                  <article className="panel">
-                    <div className="chart-heading">
-                      <span>Failure reasons</span>
-                      <strong>{(data.failures || []).reduce((s, r) => s + Number(r.total), 0)}</strong>
-                    </div>
-                    {(data.failures || []).map((row) => (
-                      <div key={row.reason} style={{ margin: "14px 0" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
-                          <span>{row.reason}</span>
-                          <strong>{row.total}</strong>
-                        </div>
-                        <progress
-                          style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
-                          max={Math.max(...data.failures.map((r) => r.total), 1)}
-                          value={row.total}
-                        />
+
+                  {totalFailures > 0 && (
+                    <article className="panel">
+                      <div className="chart-heading">
+                        <span>Failure reasons</span>
+                        <strong>{totalFailures}</strong>
                       </div>
-                    ))}
-                    {!data.failures?.length && <p className="muted">No failures in this period.</p>}
-                  </article>
+                      {(data.failures || []).map((row) => (
+                        <div key={row.reason} style={{ margin: "12px 0" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem", marginBottom: "6px" }}>
+                            <span>{row.reason}</span>
+                            <strong>{row.total}</strong>
+                          </div>
+                          <progress
+                            style={{ width: "100%", height: "8px", accentColor: "var(--danger)" }}
+                            max={Math.max(...data.failures.map((r) => r.total), 1)}
+                            value={row.total}
+                          />
+                        </div>
+                      ))}
+                    </article>
+                  )}
                 </section>
 
-                <section className="panel" style={{ marginTop: "20px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
-                    <div>
-                      <span className="section-label">FALLBACK &amp; TRY-CHAIN ROUTING MONITOR (1 → 2 → 3 → BACKUP)</span>
-                      <h2 style={{ margin: "2px 0 0" }}>
-                        Exact Fallbacks &amp; Which Token Was Tried ({filteredFailovers.length}
-                        {failoverFilter !== "all" ? ` of ${parsedFailovers.length}` : ""})
-                      </h2>
-                    </div>
-                    {parsedFailovers.length === 0 ? (
-                      <span className="pill" style={{ background: "rgba(15,159,110,0.14)", color: "#0f766e", fontWeight: 700 }}>
-                        ✓ Zero fallbacks in this window (Primary #1 handled 100% of requests)
-                      </span>
-                    ) : (
-                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                <details className="panel" style={{ marginBottom: "14px", padding: "12px 16px" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", listStyle: "none" }}>
+                    <span>▸ API Key Pools Health (Cloudflare #1–#3{(data.multi_key_pools || []).length ? ` · ${data.multi_key_pools.map((g) => g.title).join(", ")}` : ""})</span>
+                    <span style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap" }}>
+                      {cfPoolCards.map((cf) => (
+                        <span
+                          key={cf.slot}
+                          style={{
+                            fontSize: "0.72rem",
+                            fontWeight: 600,
+                            padding: "2px 8px",
+                            borderRadius: "999px",
+                            background: cf.status === "active" ? "rgba(16,185,129,0.14)" : cf.status === "fallback" ? "rgba(245,158,11,0.16)" : "rgba(148,163,184,0.15)",
+                            color: cf.status === "active" ? "#047857" : cf.status === "fallback" ? "#b45309" : "#64748b",
+                          }}
+                        >
+                          CF #{cf.slot}: {Number(cf.images_generated || 0)} img
+                        </span>
+                      ))}
+                    </span>
+                  </summary>
+
+                  <div style={{ marginTop: "14px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
+                    {cfPoolCards.map((cf) => (
+                      <div
+                        key={cf.slot}
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "10px",
+                          border: "1px solid var(--line, #e2e8f0)",
+                          background: "var(--surface-subtle, rgba(148,163,184,0.04))",
+                          fontSize: "0.82rem",
+                          display: "grid",
+                          gap: "4px",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <strong>Cloudflare #{cf.slot}</strong>
+                          <span className="muted" style={{ fontSize: "0.73rem" }}>{cf.status}</span>
+                        </div>
+                        <div className="muted" style={{ fontSize: "0.76rem" }}>
+                          Images: <strong>{Number(cf.images_generated || 0)}</strong> · Fallbacks: <strong>{Number(cf.fallbacks || 0)}</strong>
+                        </div>
+                      </div>
+                    ))}
+                    {(data.multi_key_pools || []).flatMap((grp) =>
+                      grp.slots.map((sl) => (
+                        <div
+                          key={`${grp.id}-${sl.slot}`}
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: "10px",
+                            border: "1px solid var(--line, #e2e8f0)",
+                            background: "var(--surface-subtle, rgba(148,163,184,0.04))",
+                            fontSize: "0.82rem",
+                            display: "grid",
+                            gap: "4px",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <strong>{grp.title} #{sl.slot}</strong>
+                            <span className="muted" style={{ fontSize: "0.73rem" }}>{sl.status}</span>
+                          </div>
+                          <div className="muted" style={{ fontSize: "0.76rem" }}>
+                            {grp.unit_label}: <strong>{Number(sl.usage_total || 0).toLocaleString()}</strong> · Fallbacks: <strong>{Number(sl.fallbacks || 0)}</strong>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </details>
+
+                <details className="panel" style={{ marginBottom: "14px", padding: "12px 16px" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", listStyle: "none" }}>
+                    <span>▸ Auto-Fallback &amp; Routing History ({parsedFailovers.length})</span>
+                    <span className="muted" style={{ fontSize: "0.78rem" }}>Click to expand</span>
+                  </summary>
+                  <div style={{ marginTop: "12px" }}>
+                    {parsedFailovers.length > 0 && (
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "10px" }}>
                         {[
                           ["all", `All (${parsedFailovers.length})`],
-                          ["cloudflare", "Cloudflare #1/#2/#3"],
-                          ["image", "Images & Video"],
+                          ["cloudflare", "Cloudflare"],
+                          ["image", "Images"],
                           ["llm", "AI Writer"],
-                          ["tts", "Voice / TTS"],
+                          ["tts", "Voice"],
                           ["search", "Search"],
                         ].map(([fk, flabel]) => (
                           <button
@@ -7065,13 +6993,13 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
                             type="button"
                             onClick={() => setFailoverFilter(fk)}
                             style={{
-                              padding: "4px 10px",
+                              padding: "3px 9px",
                               borderRadius: "999px",
-                              fontSize: "0.76rem",
+                              fontSize: "0.74rem",
                               fontWeight: 600,
                               cursor: "pointer",
                               border: failoverFilter === fk ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-                              background: failoverFilter === fk ? "rgba(37,99,235,0.14)" : "transparent",
+                              background: failoverFilter === fk ? "rgba(37,99,235,0.12)" : "transparent",
                               color: failoverFilter === fk ? "#1d4ed8" : "inherit",
                             }}
                           >
@@ -7080,141 +7008,74 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
                         ))}
                       </div>
                     )}
-                  </div>
-
-                  {filteredFailovers.length > 0 ? (
-                    <div className="table-scroll" style={{ maxHeight: "340px", overflowY: "auto" }}>
-                      <table className="lm-table">
-                        <thead>
-                          <tr>
-                            <th>Exact Time</th>
-                            <th>Stage</th>
-                            <th>Tried / Failed Source</th>
-                            <th>Switched To</th>
-                            <th>Reason &amp; Try Chain (1 → 2 → 3)</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredFailovers.map((fo, idx) => (
-                            <tr key={`${fo.created_at}-${idx}`}>
-                              <td style={{ whiteSpace: "nowrap", fontSize: "0.8rem" }}>{exactTimeFmt(fo.created_at)}</td>
-                              <td>
-                                <span
-                                  style={{
-                                    display: "inline-block",
-                                    padding: "2px 8px",
-                                    borderRadius: "6px",
-                                    fontSize: "0.74rem",
-                                    fontWeight: 700,
-                                    background: fo.cf_slot ? "rgba(245,158,11,0.16)" : "rgba(37,99,235,0.12)",
-                                    color: fo.cf_slot ? "#b45309" : "#1d4ed8",
-                                  }}
-                                >
-                                  {fo.stage}
-                                </span>
-                              </td>
-                              <td>
-                                <span style={{ color: "#b91c1c", fontWeight: 700, fontSize: "0.82rem" }}>
-                                  ✗ {fo.from_source}
-                                </span>
-                              </td>
-                              <td>
-                                <span style={{ color: "#047857", fontWeight: 700, fontSize: "0.82rem" }}>
-                                  → {fo.to_target}
-                                </span>
-                              </td>
-                              <td style={{ fontSize: "0.81rem", lineHeight: 1.4 }}>
-                                <div>{fo.reason}</div>
-                                {fo.chain && (
-                                  <div
-                                    style={{
-                                      marginTop: "3px",
-                                      fontSize: "0.74rem",
-                                      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                      color: "var(--muted, #64748b)",
-                                    }}
-                                  >
-                                    Chain: {fo.chain}
-                                  </div>
-                                )}
-                              </td>
+                    {filteredFailovers.length > 0 ? (
+                      <div className="table-scroll" style={{ maxHeight: "300px", overflowY: "auto" }}>
+                        <table className="lm-table">
+                          <thead>
+                            <tr>
+                              <th>Time</th>
+                              <th>Stage</th>
+                              <th>From → To</th>
+                              <th>Reason</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="muted" style={{ margin: 0 }}>
-                      {parsedFailovers.length > 0
-                        ? "No fallback events match this category filter."
-                        : "Every request ran directly on your primary provider & Cloudflare Token #1 without shifting. Whenever Token #1 hits its 10k daily neuron quota or an error and shifts to Token #2 → Token #3 → HF ZeroGPU, the exact route and reason appear right here."}
-                    </p>
-                  )}
-                </section>
+                          </thead>
+                          <tbody>
+                            {filteredFailovers.slice(0, 60).map((fo, idx) => (
+                              <tr key={`${fo.created_at}-${idx}`}>
+                                <td style={{ whiteSpace: "nowrap", fontSize: "0.78rem" }}>{exactTimeFmt(fo.created_at)}</td>
+                                <td style={{ fontSize: "0.78rem", fontWeight: 600 }}>{fo.stage}</td>
+                                <td style={{ fontSize: "0.78rem" }}>{fo.from_source} → {fo.to_target}</td>
+                                <td className="muted" style={{ fontSize: "0.78rem" }}>{fo.reason}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="muted" style={{ margin: 0, fontSize: "0.84rem" }}>No fallbacks recorded in this window.</p>
+                    )}
+                  </div>
+                </details>
 
                 {data.events_log?.length > 0 && (
-                  <section className="panel" style={{ marginTop: "20px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "10px" }}>
-                      <div>
-                        <span className="section-label">EXACT TOKEN &amp; API TRANSACTIONS</span>
-                        <h2 style={{ margin: "2px 0 0" }}>
-                          Timestamped usage &amp; token slot log ({filteredEvents.length}
-                          {logSearch.trim() ? ` of ${data.events_log.length}` : ""})
-                        </h2>
-                      </div>
+                  <details className="panel" style={{ padding: "12px 16px" }}>
+                    <summary style={{ cursor: "pointer", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", listStyle: "none" }}>
+                      <span>▸ Raw API Transaction Log ({filteredEvents.length})</span>
+                      <span className="muted" style={{ fontSize: "0.78rem" }}>Click to expand</span>
+                    </summary>
+                    <div style={{ marginTop: "12px" }}>
                       <input
-                        style={{ maxWidth: "320px", width: "100%" }}
+                        style={{ maxWidth: "300px", width: "100%", marginBottom: "10px" }}
                         value={logSearch}
                         onChange={(e) => setLogSearch(e.target.value)}
-                        placeholder="Search CF #1, CF #2, CF #3, fallback, model…"
+                        placeholder="Filter transactions…"
                       />
-                    </div>
-                    <div className="table-scroll" style={{ maxHeight: "360px", overflowY: "auto" }}>
-                      <table className="lm-table">
-                        <thead>
-                          <tr>
-                            <th>Exact Timestamp</th>
-                            <th>Provider / Token Slot</th>
-                            <th>Metric</th>
-                            <th>Amount</th>
-                            <th>Token Fingerprint / Model / Try Chain</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredEvents.slice(0, 150).map((ev, idx) => {
-                            const isFb = ev.metric === "fallbacks" || ev.metric === "failover" || ev.provider === "llm_failover" || ev.provider === "image_router";
-                            return (
-                              <tr
-                                key={`${ev.created_at}-${idx}`}
-                                style={isFb ? { background: "rgba(245, 158, 11, 0.08)" } : undefined}
-                              >
-                                <td style={{ whiteSpace: "nowrap", fontSize: "0.8rem" }}>{exactTimeFmt(ev.created_at)}</td>
-                                <td>
-                                  <strong>{friendlyProviderName(ev.provider, ev.details)}</strong>
-                                  <small className="muted" style={{ display: "block", fontSize: "0.71rem" }}>{ev.provider}</small>
-                                </td>
-                                <td>
-                                  <span
-                                    style={
-                                      isFb
-                                        ? { color: "#b45309", fontWeight: 700 }
-                                        : ev.metric === "generated_images"
-                                        ? { color: "#047857", fontWeight: 600 }
-                                        : undefined
-                                    }
-                                  >
-                                    {String(ev.metric || "").replaceAll("_", " ")}
-                                  </span>
-                                </td>
-                                <td><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
-                                <td className="muted" style={{ fontSize: "0.81rem", wordBreak: "break-word" }}>{ev.details || "—"}</td>
+                      <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
+                        <table className="lm-table">
+                          <thead>
+                            <tr>
+                              <th>Time</th>
+                              <th>Provider</th>
+                              <th>Metric</th>
+                              <th>Amount</th>
+                              <th>Details</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredEvents.slice(0, 100).map((ev, idx) => (
+                              <tr key={`${ev.created_at}-${idx}`}>
+                                <td style={{ whiteSpace: "nowrap", fontSize: "0.78rem" }}>{exactTimeFmt(ev.created_at)}</td>
+                                <td style={{ fontSize: "0.8rem", fontWeight: 600 }}>{friendlyProviderName(ev.provider, ev.details)}</td>
+                                <td style={{ fontSize: "0.78rem" }}>{String(ev.metric || "").replaceAll("_", " ")}</td>
+                                <td style={{ fontSize: "0.8rem" }}><strong>{Number(ev.amount || 0).toLocaleString()}</strong></td>
+                                <td className="muted" style={{ fontSize: "0.78rem", wordBreak: "break-word" }}>{ev.details || "—"}</td>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
-                  </section>
+                  </details>
                 )}
               </>
             );
