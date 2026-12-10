@@ -4726,12 +4726,49 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
           </div>
           {job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.instagram_error}</p>}
           {job.error && !job.instagram_error && <p className="notice error" style={{ marginTop: "8px" }}>{job.error}</p>}
-          {job.description && (
-            <details className="dropdown-details">
-              <summary>Description and sources</summary>
-              <div className="details-body"><p>{job.description}</p></div>
-            </details>
-          )}
+          {job.description && (() => {
+            const cleanedDesc = String(job.description || "")
+              .split("\n")
+              .filter((ln) => !/studio\.local/i.test(ln))
+              .join("\n")
+              .replace(/\n{2,}Sources(?:\s*&\s*References)?:\s*$/i, "")
+              .trim();
+            let realSrcs = [];
+            try {
+              const parsedSrcs = JSON.parse(job.sources_json || "[]");
+              if (Array.isArray(parsedSrcs)) {
+                realSrcs = parsedSrcs.filter(
+                  (s) => s?.url && /^https?:\/\//i.test(String(s.url)) && !/studio\.local/i.test(String(s.url))
+                );
+              }
+            } catch {}
+            if (!cleanedDesc && !realSrcs.length) return null;
+            return (
+              <details className="dropdown-details">
+                <summary>{realSrcs.length > 0 ? `Description & verified sources (${realSrcs.length})` : "Description"}</summary>
+                <div className="details-body">
+                  {cleanedDesc && <p style={{ whiteSpace: "pre-line", margin: 0 }}>{cleanedDesc}</p>}
+                  {realSrcs.length > 0 && !/Sources\s*&\s*References:/i.test(cleanedDesc) && (
+                    <div style={{ marginTop: cleanedDesc ? "10px" : 0, fontSize: "0.81rem" }}>
+                      <strong style={{ display: "block", marginBottom: "4px" }}>Verified Sources:</strong>
+                      <ul style={{ margin: 0, paddingLeft: "18px", display: "grid", gap: "4px" }}>
+                        {realSrcs.map((s, sIdx) => (
+                          <li key={`${s.url}-${sIdx}`}>
+                            <a href={s.url} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>
+                              {s.title || s.publisher || s.url}
+                            </a>
+                            {s.publisher && s.title && !String(s.title).toLowerCase().includes(String(s.publisher).toLowerCase())
+                              ? ` (${s.publisher})`
+                              : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </details>
+            );
+          })()}
         </div>
         <div
           className="row-actions"
@@ -4981,7 +5018,16 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                             title: job.title,
                             isPublished,
                             instagram_url: job.instagram_url,
-                            instagram_caption: job.instagram_caption || job.description || job.title || "",
+                            instagram_caption:
+                              job.instagram_caption ||
+                              String(job.description || "")
+                                .split("\n")
+                                .filter((ln) => !/studio\.local/i.test(ln))
+                                .join("\n")
+                                .replace(/\n{2,}Sources(?:\s*&\s*References)?:\s*$/i, "")
+                                .trim() ||
+                              job.title ||
+                              "",
                             instagram_share_to_feed: job.instagram_share_to_feed !== false,
                             instagram_comment_enabled: job.instagram_comment_enabled !== false,
                           })
