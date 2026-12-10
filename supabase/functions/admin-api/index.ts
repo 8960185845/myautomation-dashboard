@@ -2857,11 +2857,55 @@ async function overview(session?: any) {
       }
     : null;
 
-  // Build unified server-side `active_runs` list so 5s Overview polling shows identical tabs for Superadmin (all runs),
-  // Viewer (all runs read-only), and Operator (strictly their own runs + awaiting_approval drafts)!
+  const isGenericWorkflowName = (t: unknown) =>
+    /^(?:upload[-_ ]approved(?:[-_ ]video)?|upload[-_ ]video|generate[-_ ]video|daily[-_ ]news[-_ ]video|publishing[-_ ]video|active[-_ ]video[-_ ]generation|video[-_ ]job)$/i.test(
+      String(t || "").trim()
+    );
+
+  // Build unified server-side `active_runs` list:
+  // 1) Add active DB jobs FIRST (real video title, real job ID, real owner) so GitHub's generic workflow name
+  //    ("Upload approved video" / "Generate video") NEVER creates a duplicate pill alongside the real video!
   const activeRunsList: any[] = [];
   if (activeRunPayload) {
     activeRunsList.push(activeRunPayload);
+  }
+
+  for (const j of scopedJobs) {
+    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
+      if (activeRunsList.some((r) => String(r.id) === String(j.id))) continue;
+      const isUp = ["uploading", "approved"].includes(j.status);
+      const isAwait = j.status === "awaiting_approval";
+      const jKind = isUp ? "upload" : isAwait ? "approval" : "generate";
+      // If `activeRunPayload` is already the live `generate` run for this newly created DB job, merge instead of duplicating
+      const sameGenIdx = !isAwait && !isUp ? activeRunsList.findIndex((r) => r.kind === "generate" && (String(r.id).startsWith("live-gen-") || r.title === j.title)) : -1;
+      if (sameGenIdx >= 0) {
+        activeRunsList[sameGenIdx] = {
+          ...activeRunsList[sameGenIdx],
+          id: j.id,
+          title: j.title || activeRunsList[sameGenIdx].title,
+          username: activeRunsList[sameGenIdx].username || fullOwnerMap[String(j.id)]?.username || null,
+        };
+        continue;
+      }
+      activeRunsList.push({
+        id: j.id,
+        kind: jKind,
+        label: isUp ? "Uploading" : isAwait ? "Awaiting approval" : "Generating",
+        title: j.title || j.topic || "Video job",
+        topic: j.topic || "Video job",
+        status: j.status,
+        stage: isUp ? `Uploading: ${j.title || "video"}` : isAwait ? `Ready for review & approval` : (j.title || j.status),
+        progress: isUp ? 92 : isAwait ? 100 : 45,
+        started_at: j.created_at,
+        updated_at: updatedAt || j.created_at,
+        narration_language: j.narration_language || "",
+        subtitle_language: j.subtitle_language || "",
+        privacy_status: j.privacy_status || "",
+        voice_label: j.voice_label || "",
+        visual_mode: j.visual_mode || "",
+        username: fullOwnerMap[String(j.id)]?.username || null,
+      });
+    }
   }
 
   let effectiveProgress = progress;
@@ -2869,10 +2913,9 @@ async function overview(session?: any) {
   let effectiveUpdatedAt = updatedAt;
   let effectiveActiveRun = activeRunPayload;
 
-  // Always check live GitHub Actions runs (4.5s edge-cached) so:
-  // 1) If `upload-approved.yml` (#48) finished first and wrote `generation_status = "idle"` or `"uploaded"` (or cleared `generation_active_meta`)
-  //    while `generate-video.yml` (#113) is STILL running, Overview immediately self-heals and shows the live generation + progress bar!
-  // 2) Even a workflow triggered directly from GitHub Actions (`workflow_dispatch`) shows up live on Overview!
+  // 2) Reconcile live GitHub Actions runs (4.5s edge-cached):
+  //    - If an `upload` or `generate` DB job is ALREADY in `activeRunsList`, ENRICH it in-place (never add a second generic "Uploading: Upload approved video" pill!).
+  //    - Only add a new item when no item of that `kind` exists yet (e.g., `upload-approved.yml` finished and cleared `generation_status` while `generate-video.yml` is still running before creating its DB row).
   const operatorOwnsMeta =
     session?.user?.role === "operator" &&
     activeMeta &&
@@ -2883,93 +2926,104 @@ async function overview(session?: any) {
     const ghLiveRuns = await fetchLiveGithubActiveRuns();
     for (const gr of ghLiveRuns) {
       if (session?.user?.role === "operator" && gr.kind !== "generate") continue;
-      const alreadyCovered = activeRunsList.some((r) => r.kind === gr.kind);
-      if (!alreadyCovered) {
-        const metaMatchesRun =
-          gr.kind === "generate" &&
-          activeMeta &&
-          (!activeMeta.started_at ||
-            Math.abs(new Date(activeMeta.started_at).getTime() - new Date(gr.started_at).getTime()) < 20 * 60_000);
-        const mergedRun = metaMatchesRun
-          ? {
-              id: `gh-${gr.gh_run_id}`,
-              kind: "generate",
-              label: "Generating",
-              title: gr.title && !/^generate[-_ ]video$/i.test(gr.title) ? gr.title : (activeMeta.title || activeMeta.topic || gr.title),
-              topic: activeMeta.source_type || "Video generation",
-              status: gr.status,
-              stage: gr.stage,
-              progress: progress > 4 && progress < 100 ? progress : gr.progress,
-              started_at: gr.started_at || activeMeta.started_at,
-              updated_at: gr.updated_at,
-              narration_language: activeMeta.narration_language || "",
-              subtitle_language: activeMeta.subtitle_language || "",
-              privacy_status: activeMeta.privacy_status || "",
-              llm_provider: activeMeta.llm_provider || "",
-              llm_model: activeMeta.llm_model || "",
-              voice_label: activeMeta.voice_label || "",
-              visual_mode: activeMeta.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : "",
-              upload_target: activeMeta.upload_target || "",
-              username: activeMeta.username || null,
-            }
-          : {
-              id: `gh-${gr.gh_run_id}`,
-              ...gr,
-            };
-        activeRunsList.unshift(mergedRun);
-        if (!["queued", "running"].includes(status) && gr.kind === "generate") {
-          status = gr.status;
-          stage = mergedRun.stage;
-          effectiveProgress = mergedRun.progress;
-          effectiveStartedAt = mergedRun.started_at;
-          effectiveUpdatedAt = mergedRun.updated_at;
-          effectiveActiveRun = mergedRun;
-          // Persist self-healed running state back to DB so the dashboard stays locked onto #113 without flicker
-          db.from("state")
-            .upsert([
-              { key: "generation_status", value: gr.status },
-              { key: "generation_stage", value: mergedRun.stage },
-              { key: "generation_progress", value: String(mergedRun.progress) },
-              { key: "generation_started_at", value: mergedRun.started_at },
-              { key: "generation_updated_at", value: new Date().toISOString() },
-            ])
-            .then(() => {})
-            .catch(() => {});
-        } else if (status === "idle" && gr.kind === "upload") {
-          status = gr.status;
-          stage = mergedRun.stage;
-          effectiveProgress = mergedRun.progress;
-          effectiveStartedAt = mergedRun.started_at;
-          effectiveUpdatedAt = mergedRun.updated_at;
-          effectiveActiveRun = mergedRun;
-        }
+      const existingKindIdx = activeRunsList.findIndex((r) => r.kind === gr.kind);
+      if (existingKindIdx >= 0) {
+        // Enrich the existing real-titled item with live GitHub timestamp/status without duplicating it!
+        const existing = activeRunsList[existingKindIdx];
+        activeRunsList[existingKindIdx] = {
+          ...existing,
+          gh_run_id: gr.gh_run_id,
+          status: gr.kind === "upload" ? "uploading" : existing.status,
+          progress: gr.kind === "upload" ? Math.max(Number(existing.progress || 90), Number(gr.progress || 90)) : existing.progress,
+          updated_at: gr.updated_at || existing.updated_at,
+          title: !isGenericWorkflowName(existing.title)
+            ? existing.title
+            : (!isGenericWorkflowName(gr.title) ? gr.title : (uploadingOrApprovedJob?.title || activeMeta?.title || existing.title)),
+        };
+        continue;
       }
-    }
-  }
 
-  for (const j of scopedJobs) {
-    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
-      if (activeRunsList.some((r) => String(r.id) === String(j.id))) continue;
-      const isUp = ["uploading", "approved"].includes(j.status);
-      const isAwait = j.status === "awaiting_approval";
-      activeRunsList.push({
-        id: j.id,
-        kind: isUp ? "upload" : isAwait ? "approval" : "generate",
-        label: isUp ? "Uploading" : isAwait ? "Awaiting approval" : "Generating",
-        title: j.title || j.topic || "Video job",
-        topic: j.topic || "Video job",
-        status: j.status,
-        stage: isUp ? `Uploading: ${j.title || "video"}` : isAwait ? `Ready for review & approval` : (j.title || j.status),
-        progress: isUp ? 92 : isAwait ? 100 : 45,
-        started_at: j.created_at,
-        updated_at: j.created_at,
-        narration_language: j.narration_language || "",
-        subtitle_language: j.subtitle_language || "",
-        privacy_status: j.privacy_status || "",
-        voice_label: j.voice_label || "",
-        visual_mode: j.visual_mode || "",
-        username: fullOwnerMap[String(j.id)]?.username || null,
-      });
+      const metaMatchesRun =
+        gr.kind === "generate" &&
+        activeMeta &&
+        (!activeMeta.started_at ||
+          Math.abs(new Date(activeMeta.started_at).getTime() - new Date(gr.started_at).getTime()) < 20 * 60_000);
+
+      const resolvedUploadJob = gr.kind === "upload" ? uploadingOrApprovedJob : null;
+      const mergedRun = metaMatchesRun
+        ? {
+            id: `gh-${gr.gh_run_id}`,
+            gh_run_id: gr.gh_run_id,
+            kind: "generate",
+            label: "Generating",
+            title: gr.title && !isGenericWorkflowName(gr.title) ? gr.title : (activeMeta.title || activeMeta.topic || gr.title),
+            topic: activeMeta.source_type || "Video generation",
+            status: gr.status,
+            stage: gr.stage,
+            progress: progress > 4 && progress < 100 ? progress : gr.progress,
+            started_at: gr.started_at || activeMeta.started_at,
+            updated_at: gr.updated_at,
+            narration_language: activeMeta.narration_language || "",
+            subtitle_language: activeMeta.subtitle_language || "",
+            privacy_status: activeMeta.privacy_status || "",
+            llm_provider: activeMeta.llm_provider || "",
+            llm_model: activeMeta.llm_model || "",
+            voice_label: activeMeta.voice_label || "",
+            visual_mode: activeMeta.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : "",
+            upload_target: activeMeta.upload_target || "",
+            username: activeMeta.username || null,
+          }
+        : resolvedUploadJob
+        ? {
+            id: resolvedUploadJob.id,
+            gh_run_id: gr.gh_run_id,
+            kind: "upload",
+            label: "Uploading",
+            title: resolvedUploadJob.title || gr.title,
+            topic: resolvedUploadJob.topic || "Publishing",
+            status: "uploading",
+            stage: `Uploading: ${resolvedUploadJob.title || "approved video"}`,
+            progress: Math.max(92, Number(gr.progress || 90)),
+            started_at: gr.started_at || resolvedUploadJob.created_at,
+            updated_at: gr.updated_at,
+            narration_language: resolvedUploadJob.narration_language || "",
+            subtitle_language: resolvedUploadJob.subtitle_language || "",
+            privacy_status: resolvedUploadJob.privacy_status || "",
+            voice_label: resolvedUploadJob.voice_label || "",
+            visual_mode: resolvedUploadJob.visual_mode || "",
+            username: fullOwnerMap[String(resolvedUploadJob.id)]?.username || null,
+          }
+        : {
+            id: `gh-${gr.gh_run_id}`,
+            ...gr,
+          };
+
+      activeRunsList.unshift(mergedRun);
+      if (!["queued", "running"].includes(status) && gr.kind === "generate") {
+        status = gr.status;
+        stage = mergedRun.stage;
+        effectiveProgress = mergedRun.progress;
+        effectiveStartedAt = mergedRun.started_at;
+        effectiveUpdatedAt = mergedRun.updated_at;
+        effectiveActiveRun = mergedRun;
+        db.from("state")
+          .upsert([
+            { key: "generation_status", value: gr.status },
+            { key: "generation_stage", value: mergedRun.stage },
+            { key: "generation_progress", value: String(mergedRun.progress) },
+            { key: "generation_started_at", value: mergedRun.started_at },
+            { key: "generation_updated_at", value: new Date().toISOString() },
+          ])
+          .then(() => {})
+          .catch(() => {});
+      } else if (status === "idle" && gr.kind === "upload") {
+        status = mergedRun.status;
+        stage = mergedRun.stage;
+        effectiveProgress = mergedRun.progress;
+        effectiveStartedAt = mergedRun.started_at;
+        effectiveUpdatedAt = mergedRun.updated_at;
+        effectiveActiveRun = mergedRun;
+      }
     }
   }
 
