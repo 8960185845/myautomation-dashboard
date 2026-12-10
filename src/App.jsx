@@ -3425,7 +3425,7 @@ ${pacingNote}`
               🎬 100% AI Cinematic Film Mode (Real-motion Reels / Movie Short — No slides or cards)
             </strong>
             <small className="muted" style={{ display: "block", marginTop: "2px" }}>
-              Generates lifelike 9:16 cinema footage with camera movement, natural voice & ambient sound from your concept below. Standard news/slide settings are greyed out.
+              Generates lifelike 9:16 cinema visuals & camera motion with your chosen narrator voice, tempo & pitch from the Output panel.
             </small>
           </div>
         </label>
@@ -3714,44 +3714,40 @@ ${pacingNote}`
           </label>
         </div>
 
-        <fieldset
-          disabled={isFilm}
-          style={{ border: "none", padding: 0, margin: "12px 0", opacity: isFilm ? 0.38 : 1 }}
-        >
-          <div className="two-col">
-            <label className="span-two">
-              Voice {isFilm ? "(Native AI Film Audio active)" : ""}
-              <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
-                <option value="">Expressive Shorts voice (Auto)</option>
-                {compatible.map((v) => (
-                  <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
-                ))}
-              </select>
-            </label>
-            <VoicePreviewControls
-              language={form.audio_language}
-              voiceId={form.voice_id}
-              voices={compatible}
-              voiceSpeed={form.voice_speed}
-              voicePitch={form.voice_pitch}
-              onChangeSpeed={(v) => set("voice_speed", v)}
-              onChangePitch={(v) => set("voice_pitch", v)}
-              session={session}
-              notify={notify}
+        <div className="two-col" style={{ margin: "12px 0" }}>
+          <label className="span-two">
+            {isFilm ? "🎬 Cinematic Narrator Voice" : "Voice"}
+            <select value={form.voice_id} onChange={(e) => set("voice_id", e.target.value)}>
+              <option value="">{isFilm ? "Auto Cinema Cast (Multi-Character Dialogue + Deep Narrator)" : "Expressive Shorts voice (Auto)"}</option>
+              {compatible.map((v) => (
+                <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
+              ))}
+            </select>
+          </label>
+          <VoicePreviewControls
+            language={form.audio_language}
+            voiceId={form.voice_id}
+            voices={compatible}
+            voiceSpeed={form.voice_speed}
+            voicePitch={form.voice_pitch}
+            onChangeSpeed={(v) => set("voice_speed", v)}
+            onChangePitch={(v) => set("voice_pitch", v)}
+            session={session}
+            notify={notify}
+          />
+          <label className="span-two" style={{ opacity: isFilm ? 0.42 : 1 }}>
+            Credit savings {isFilm ? "(Disabled in AI Film Mode)" : ""}: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
+            <input
+              type="range"
+              min="0"
+              max="90"
+              step="10"
+              disabled={isFilm}
+              value={isFilm ? 0 : form.ai_savings_percent || 0}
+              onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
             />
-            <label className="span-two">
-              Credit savings: <strong>{isFilm ? 0 : form.ai_savings_percent || 0}%</strong>
-              <input
-                type="range"
-                min="0"
-                max="90"
-                step="10"
-                value={isFilm ? 0 : form.ai_savings_percent || 0}
-                onChange={(e) => set("ai_savings_percent", Number(e.target.value))}
-              />
-            </label>
-          </div>
-        </fieldset>
+          </label>
+        </div>
 
         {isFilm && (
           <label style={{ display: "block", marginBottom: "12px" }}>
@@ -7805,50 +7801,49 @@ ${pacingNote}`
             </div>
           </div>
 
-          <fieldset disabled={isFilm} style={{ border: "none", padding: 0, margin: "12px 0 0", opacity: isFilm ? 0.38 : 1 }}>
-            <div className="two-col">
-              <label>
-                Scheduled voice
-                <select value={runPrefs.voice_id} onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}>
-                  <option value="">Expressive Shorts voice (Auto)</option>
-                  {compatibleVoices.map((v) => (
-                    <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
-                  ))}
-                </select>
-              </label>
+          <div className="two-col" style={{ marginTop: "12px" }}>
+            <label>
+              {isFilm ? "🎬 Scheduled Cinematic Voice" : "Scheduled voice"}
+              <select value={runPrefs.voice_id} onChange={(e) => setRunPrefs((p) => ({ ...p, voice_id: e.target.value }))}>
+                <option value="">{isFilm ? "Auto Cinema Cast (Multi-Character Dialogue + Deep Narrator)" : "Expressive Shorts voice (Auto)"}</option>
+                {compatibleVoices.map((v) => (
+                  <option value={v.id} key={v.id}>{v.name} · {v.provider}</option>
+                ))}
+              </select>
+            </label>
 
-              <label>
-                Visual style
-                <select value={runPrefs.visual_mode} onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}>
-                  <option value="multi_source">Photos + AI scene visuals (No text on cards)</option>
-                  <option value="cards_only">Pure visual artwork</option>
-                </select>
-              </label>
+            <label style={{ opacity: isFilm ? 0.42 : 1 }}>
+              Visual style {isFilm ? "(AI Film active)" : ""}
+              <select disabled={isFilm} value={runPrefs.visual_mode} onChange={(e) => setRunPrefs((p) => ({ ...p, visual_mode: e.target.value }))}>
+                <option value="multi_source">Photos + AI scene visuals (No text on cards)</option>
+                <option value="cards_only">Pure visual artwork</option>
+              </select>
+            </label>
 
-              <VoicePreviewControls
-                language={runPrefs.audio_language}
-                voiceId={runPrefs.voice_id}
-                voices={compatibleVoices}
-                voiceSpeed={runPrefs.voice_speed}
-                voicePitch={runPrefs.voice_pitch}
-                onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
-                onChangePitch={(v) => setRunPrefs((p) => ({ ...p, voice_pitch: v }))}
-                session={session}
-                notify={notify}
+            <VoicePreviewControls
+              language={runPrefs.audio_language}
+              voiceId={runPrefs.voice_id}
+              voices={compatibleVoices}
+              voiceSpeed={runPrefs.voice_speed}
+              voicePitch={runPrefs.voice_pitch}
+              onChangeSpeed={(v) => setRunPrefs((p) => ({ ...p, voice_speed: v }))}
+              onChangePitch={(v) => setRunPrefs((p) => ({ ...p, voice_pitch: v }))}
+              session={session}
+              notify={notify}
+            />
+            <label className="span-two" style={{ opacity: isFilm ? 0.42 : 1 }}>
+              Scheduled credit savings {isFilm ? "(Disabled in AI Film Mode)" : ""}: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
+              <input
+                type="range"
+                min="0"
+                max="90"
+                step="10"
+                disabled={isFilm}
+                value={isFilm ? 0 : runPrefs.ai_savings_percent || 0}
+                onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
               />
-              <label className="span-two">
-                Scheduled credit savings: <strong>{isFilm ? 0 : runPrefs.ai_savings_percent || 0}%</strong>
-                <input
-                  type="range"
-                  min="0"
-                  max="90"
-                  step="10"
-                  value={isFilm ? 0 : runPrefs.ai_savings_percent || 0}
-                  onChange={(e) => setRunPrefs((p) => ({ ...p, ai_savings_percent: Number(e.target.value) }))}
-                />
-              </label>
-            </div>
-          </fieldset>
+            </label>
+          </div>
 
           <div
             style={{
