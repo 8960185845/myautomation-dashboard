@@ -1,4 +1,50 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
+
+class StudioErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: String(error?.message || error || "Unexpected UI error") };
+  }
+  componentDidCatch(error, info) {
+    console.error("[StudioErrorBoundary]", error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "24px", fontFamily: "system-ui, -apple-system, sans-serif" }}>
+          <section style={{ maxWidth: "460px", width: "100%", padding: "24px", borderRadius: "16px", border: "1px solid rgba(148,163,184,0.35)", background: "var(--surface, #ffffff)", boxShadow: "0 16px 40px rgba(15,23,42,0.10)" }}>
+            <h2 style={{ margin: "0 0 8px", fontSize: "1.15rem" }}>Recovering Studio view…</h2>
+            <p style={{ margin: "0 0 16px", fontSize: "0.88rem", color: "#64748b", lineHeight: 1.5 }}>
+              {this.state.message}
+            </p>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  this.setState({ hasError: false, message: "" });
+                }}
+              >
+                Continue
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => window.location.reload()}
+              >
+                Reload tab
+              </button>
+            </div>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const PUBLIC_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
@@ -10231,6 +10277,14 @@ function SecurityAuditPage({ session, notify, refreshTick, onBusyChange }) {
 }
 
 export function App() {
+  return (
+    <StudioErrorBoundary>
+      <StudioAppInner />
+    </StudioErrorBoundary>
+  );
+}
+
+function StudioAppInner() {
   const [session, setSession] = useState(() => localStorage.getItem("admin_session") || "");
   const [prefs, setPrefs] = useState(readPrefs);
   const [page, setPage] = useState(readSavedPage);
@@ -10659,13 +10713,54 @@ export function App() {
         logout();
       }
     }, 1000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        const leftNow = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
+        setRemainingSec(leftNow);
+        if (leftNow <= 0) logout();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVis);
       ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch));
     };
   }, [session, sessionTimeoutMinutes, logout]);
 
-  if (!session) return <Login onLogin={login} />;
+  const activeUserObj = store.user || readCachedUser();
+  const effectiveRole = activeUserObj?.role || "viewer";
+  const navItems = getAllowedPagesForRole(effectiveRole);
+  const safeActivePage = navItems.includes(page) ? page : (navItems[0] || "Overview");
+
+  // CRITICAL: Keep ALL React hooks ABOVE `if (!session) return <Login ... />` so signing in (session "" -> token)
+  // or auto-logging out on timeout (session token -> "") NEVER changes the hook count and NEVER blanks the screen!
+  useEffect(() => {
+    if (!session) return;
+    const allowedNow = getAllowedPagesForRole(effectiveRole);
+    if (!allowedNow.includes(page)) {
+      const fallbackPage = allowedNow.includes(prefs?.landingPage) ? prefs.landingPage : (allowedNow[0] || "Overview");
+      setPage(fallbackPage);
+      localStorage.setItem("admin_active_page", fallbackPage);
+      window.history.replaceState(null, "", buildPageHref(fallbackPage));
+    }
+    if (prefs?.landingPage && !allowedNow.includes(prefs.landingPage)) {
+      const fixedPrefs = { ...prefs, landingPage: allowedNow[0] || "Overview" };
+      setPrefs(fixedPrefs);
+      const uKey = activeUserObj?.username ? `studio_prefs_${activeUserObj.username.toLowerCase()}` : "studio_prefs";
+      localStorage.setItem(uKey, JSON.stringify(fixedPrefs));
+      localStorage.setItem("studio_prefs", JSON.stringify(fixedPrefs));
+    }
+  }, [session, effectiveRole, page, prefs?.landingPage, activeUserObj?.username]);
+
+  if (!session) {
+    return (
+      <>
+        <ToastBanner toast={toast} onClose={() => setToast(null)} />
+        <Login onLogin={login} />
+      </>
+    );
+  }
 
   const descriptions = {
     Overview: "Automation, upcoming scheduled runs and publishing status.",
@@ -10688,7 +10783,7 @@ export function App() {
         jobs={store.jobs}
         settings={store.settings}
         navigate={navigateTo}
-        user={store.user || readCachedUser()}
+        user={activeUserObj}
         session={session}
         notify={notify}
         reload={() => load({}, false)}
@@ -10724,7 +10819,7 @@ export function App() {
         jobs={store.jobs}
         scheduleHistory={store.scheduleHistory}
         settings={store.settings}
-        user={store.user}
+        user={activeUserObj}
         session={session}
         reload={() => load({}, false)}
         notify={notify}
@@ -10751,7 +10846,7 @@ export function App() {
         session={session}
         onCheckLive={loadSecretsLive}
         notify={notify}
-        user={store.user}
+        user={activeUserObj}
         settings={store.settings}
         onSettingsUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
         refreshTick={refreshTick}
@@ -10768,29 +10863,7 @@ export function App() {
       />
     ),
     "Security audit": <SecurityAuditPage session={session} notify={notify} refreshTick={refreshTick} onBusyChange={setSubPageBusy} />,
-  }[getAllowedPagesForRole(store.user?.role || readCachedUser()?.role || "viewer").includes(page) ? page : "Overview"];
-
-  const effectiveRole = store.user?.role || readCachedUser()?.role || "viewer";
-  const navItems = getAllowedPagesForRole(effectiveRole);
-  const safeActivePage = navItems.includes(page) ? page : (navItems[0] || "Overview");
-
-  useEffect(() => {
-    const allowedNow = getAllowedPagesForRole(effectiveRole);
-    if (!allowedNow.includes(page)) {
-      const fallbackPage = allowedNow.includes(prefs?.landingPage) ? prefs.landingPage : (allowedNow[0] || "Overview");
-      setPage(fallbackPage);
-      localStorage.setItem("admin_active_page", fallbackPage);
-      window.history.replaceState(null, "", buildPageHref(fallbackPage));
-    }
-    if (prefs?.landingPage && !allowedNow.includes(prefs.landingPage)) {
-      const fixedPrefs = { ...prefs, landingPage: allowedNow[0] || "Overview" };
-      setPrefs(fixedPrefs);
-      const activeU = store.user || readCachedUser();
-      const uKey = activeU?.username ? `studio_prefs_${activeU.username.toLowerCase()}` : "studio_prefs";
-      localStorage.setItem(uKey, JSON.stringify(fixedPrefs));
-      localStorage.setItem("studio_prefs", JSON.stringify(fixedPrefs));
-    }
-  }, [effectiveRole, page, prefs?.landingPage]);
+  }[safeActivePage];
 
   const showMasterSkeleton = !ready || switchingSkeleton;
 
@@ -10966,7 +11039,7 @@ export function App() {
         <Header
           title={safeActivePage}
           subtitle={descriptions[safeActivePage]}
-          user={store.user}
+          user={activeUserObj}
           theme={theme}
           prefs={prefs}
           remainingSec={remainingSec}
