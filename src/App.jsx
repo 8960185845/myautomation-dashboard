@@ -2561,12 +2561,15 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     ["queued", "running", "uploading"].includes(data.status) &&
     (Boolean(data.error) || updatedAgeMs > 12 * 60 * 1000);
 
-  const isFailedState = data.status === "failed" || looksStuck;
+  const hasLiveActiveRunItem =
+    Array.isArray(data.active_runs) &&
+    data.active_runs.some((r) => ["queued", "running", "approved", "uploading"].includes(r?.status));
+  const isFailedState = (data.status === "failed" || looksStuck) && !hasLiveActiveRunItem;
   const isRunningNow =
-    ["queued", "running", "approved", "uploading"].includes(data.status) && !isFailedState;
+    (["queued", "running", "approved", "uploading"].includes(data.status) || hasLiveActiveRunItem) && !isFailedState;
 
   const canCancelQueue =
-    ["queued", "running", "uploading", "stale"].includes(data.status) &&
+    (["queued", "running", "uploading", "stale"].includes(data.status) || hasLiveActiveRunItem) &&
     user?.role !== "viewer";
   const canClearFailed =
     (isFailedState || Boolean(data.error)) && user?.role !== "viewer";
@@ -10867,7 +10870,10 @@ function StudioAppInner() {
 
   useEffect(() => {
     if (!session) return;
-    const isBusy = ["queued", "running", "approved", "uploading"].includes(store.overview?.status);
+    const isBusy =
+      ["queued", "running", "approved", "uploading"].includes(store.overview?.status) ||
+      (Array.isArray(store.overview?.active_runs) &&
+        store.overview.active_runs.some((r) => ["queued", "running", "approved", "uploading"].includes(r?.status)));
     if (!isBusy && !["Overview", "History"].includes(page)) return;
     const intervalMs = isBusy ? 5000 : 18000;
     const timer = setInterval(() => {
