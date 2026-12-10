@@ -5827,43 +5827,45 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
   const [igSort, setIgSort] = useState("views");
   const [igQuery, setIgQuery] = useState("");
 
-  const loadYoutubeStats = useCallback(async () => {
+  const socialAutoFetchedRef = useRef({ yt: false, ig: false });
+
+  const loadYoutubeStats = useCallback(async (silent = false) => {
     if (!session) return;
     setYtLoading(true);
     try {
       const res = await callApi("youtube_analytics", {}, session);
       setYtData(res);
     } catch (e) {
-      notify?.(e.message, "error");
+      if (!silent) notify?.(e.message, "error");
     } finally {
       setYtLoading(false);
     }
   }, [session, notify]);
 
-  useEffect(() => {
-    if (subTab === "youtube" && !ytData && !ytLoading) {
-      loadYoutubeStats();
-    }
-  }, [subTab, ytData, ytLoading, loadYoutubeStats]);
-
-  const loadInstagramStats = useCallback(async () => {
+  const loadInstagramStats = useCallback(async (silent = false) => {
     if (!session) return;
     setIgLoading(true);
     try {
       const res = await callApi("instagram_analytics", {}, session);
       setIgData(res);
     } catch (e) {
-      notify?.(e.message, "error");
+      if (!silent) notify?.(e.message, "error");
     } finally {
       setIgLoading(false);
     }
   }, [session, notify]);
 
   useEffect(() => {
-    if (subTab === "instagram" && !igData && !igLoading) {
-      loadInstagramStats();
+    if (!session) return;
+    if (!socialAutoFetchedRef.current.yt && !ytData && !ytLoading) {
+      socialAutoFetchedRef.current.yt = true;
+      loadYoutubeStats(subTab !== "youtube");
     }
-  }, [subTab, igData, igLoading, loadInstagramStats]);
+    if (!socialAutoFetchedRef.current.ig && !igData && !igLoading) {
+      socialAutoFetchedRef.current.ig = true;
+      loadInstagramStats(subTab !== "instagram");
+    }
+  }, [session, subTab, ytData, ytLoading, igData, igLoading, loadYoutubeStats, loadInstagramStats]);
 
   const applyFilters = () => {
     const daysMap = { "1d": 1, "2d": 2, "7d": 7, week: 7, month: 30 };
@@ -5884,7 +5886,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
       if (ytSource !== "all" && v.source !== ytSource) return false;
       if (ytQuery && !String(v.title || "").toLowerCase().includes(ytQuery.toLowerCase())) return false;
       if (ytPeriod !== "all" && v.published_at) {
-        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const daysMap = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
         const cutoff = Date.now() - (daysMap[ytPeriod] || 3650) * 86400_000;
         if (new Date(v.published_at).getTime() < cutoff) return false;
       }
@@ -5922,7 +5924,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
       if (igSource !== "all" && m.source !== igSource) return false;
       if (igQuery && !`${m.title || ""} ${m.caption || ""}`.toLowerCase().includes(igQuery.toLowerCase())) return false;
       if (igPeriod !== "all" && m.published_at) {
-        const daysMap = { "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
+        const daysMap = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
         const cutoff = Date.now() - (daysMap[igPeriod] || 3650) * 86400_000;
         if (new Date(m.published_at).getTime() < cutoff) return false;
       }
@@ -5972,6 +5974,27 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
     return <PageStructureSkeleton page="Analytics" />;
   }
 
+  const cutoff24hMs = Date.now() - 24 * 3600_000;
+  const yt24hList = (ytData?.videos || []).filter(
+    (v) => v.published_at && new Date(v.published_at).getTime() >= cutoff24hMs
+  );
+  const ig24hList = (igData?.media || []).filter(
+    (m) => m.published_at && new Date(m.published_at).getTime() >= cutoff24hMs
+  );
+
+  const yt24h = {
+    count: yt24hList.length,
+    views: yt24hList.reduce((s, v) => s + Number(v.views || 0), 0),
+    likes: yt24hList.reduce((s, v) => s + Number(v.likes || 0), 0),
+    comments: yt24hList.reduce((s, v) => s + Number(v.comments || 0), 0),
+  };
+  const ig24h = {
+    count: ig24hList.length,
+    views: ig24hList.reduce((s, m) => s + Number(m.views || 0), 0),
+    likes: ig24hList.reduce((s, m) => s + Number(m.likes || 0), 0),
+    comments: ig24hList.reduce((s, m) => s + Number(m.comments || 0), 0),
+  };
+
   return (
     <>
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
@@ -5986,17 +6009,96 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
             📸 Instagram Views & Engagement
           </button>
         </div>
-        {subTab === "youtube" && (
-          <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={loadYoutubeStats}>
-            {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="secondary compact-btn"
+            disabled={ytLoading || igLoading}
+            onClick={() => {
+              loadYoutubeStats(false);
+              loadInstagramStats(false);
+            }}
+          >
+            {ytLoading || igLoading ? "Refreshing YT & IG…" : "↻ Refresh 24h YT & IG"}
           </button>
-        )}
-        {subTab === "instagram" && (
-          <button type="button" className="secondary compact-btn" disabled={igLoading} onClick={loadInstagramStats}>
-            {igLoading ? "Refreshing Instagram…" : "↻ Refresh Instagram Stats"}
-          </button>
-        )}
+        </div>
       </div>
+
+      <section className="two-col" style={{ marginBottom: "16px" }}>
+        <article
+          className="panel"
+          style={{ padding: "15px 18px", borderLeft: "4px solid #dc2626", cursor: "pointer" }}
+          onClick={() => {
+            setSubTab("youtube");
+            setYtPeriod("24h");
+          }}
+          title="Click to inspect YouTube videos published in the last 24 hours"
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span className="section-label">
+              ▶ YOUTUBE · LAST 24 HOURS ({ytLoading && !ytData ? "Loading…" : `${yt24h.count} ${yt24h.count === 1 ? "video" : "videos"}`})
+            </span>
+            <small className="muted" style={{ fontSize: "0.75rem" }}>Click to filter →</small>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px", marginTop: "10px" }}>
+            <div>
+              <small className="muted">24h Views</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {ytLoading && !ytData ? "…" : yt24h.views.toLocaleString()}
+              </strong>
+            </div>
+            <div>
+              <small className="muted">24h Likes</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {ytLoading && !ytData ? "…" : yt24h.likes.toLocaleString()}
+              </strong>
+            </div>
+            <div>
+              <small className="muted">24h Comments</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {ytLoading && !ytData ? "…" : yt24h.comments.toLocaleString()}
+              </strong>
+            </div>
+          </div>
+        </article>
+
+        <article
+          className="panel"
+          style={{ padding: "15px 18px", borderLeft: "4px solid #db2777", cursor: "pointer" }}
+          onClick={() => {
+            setSubTab("instagram");
+            setIgPeriod("24h");
+          }}
+          title="Click to inspect Instagram Reels published in the last 24 hours"
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span className="section-label">
+              📸 INSTAGRAM · LAST 24 HOURS ({igLoading && !igData ? "Loading…" : `${ig24h.count} ${ig24h.count === 1 ? "Reel" : "Reels"}`})
+            </span>
+            <small className="muted" style={{ fontSize: "0.75rem" }}>Click to filter →</small>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px", marginTop: "10px" }}>
+            <div>
+              <small className="muted">24h Views</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {igLoading && !igData ? "…" : ig24h.views.toLocaleString()}
+              </strong>
+            </div>
+            <div>
+              <small className="muted">24h Likes</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {igLoading && !igData ? "…" : ig24h.likes.toLocaleString()}
+              </strong>
+            </div>
+            <div>
+              <small className="muted">24h Comments</small>
+              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
+                {igLoading && !igData ? "…" : ig24h.comments.toLocaleString()}
+              </strong>
+            </div>
+          </div>
+        </article>
+      </section>
 
       {subTab === "instagram" ? (
         <>
@@ -6006,6 +6108,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
                 Published period
                 <select value={igPeriod} onChange={(e) => setIgPeriod(e.target.value)}>
                   <option value="all">All time</option>
+                  <option value="24h">Last 24 hours</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
                   <option value="90d">Last 90 days</option>
@@ -6162,6 +6265,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
                 Published period
                 <select value={ytPeriod} onChange={(e) => setYtPeriod(e.target.value)}>
                   <option value="all">All time</option>
+                  <option value="24h">Last 24 hours</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
                   <option value="90d">Last 90 days</option>
