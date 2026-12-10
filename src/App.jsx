@@ -5827,6 +5827,9 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
   const [igSort, setIgSort] = useState("views");
   const [igQuery, setIgQuery] = useState("");
 
+  const [ytRecentWindow, setYtRecentWindow] = useState("24h");
+  const [igRecentWindow, setIgRecentWindow] = useState("24h");
+
   const socialAutoFetchedRef = useRef({ yt: false, ig: false });
 
   const loadYoutubeStats = useCallback(async (silent = false) => {
@@ -5857,13 +5860,13 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
 
   useEffect(() => {
     if (!session) return;
-    if (!socialAutoFetchedRef.current.yt && !ytData && !ytLoading) {
+    if (subTab === "youtube" && !socialAutoFetchedRef.current.yt && !ytData && !ytLoading) {
       socialAutoFetchedRef.current.yt = true;
-      loadYoutubeStats(subTab !== "youtube");
+      loadYoutubeStats(false);
     }
-    if (!socialAutoFetchedRef.current.ig && !igData && !igLoading) {
+    if (subTab === "instagram" && !socialAutoFetchedRef.current.ig && !igData && !igLoading) {
       socialAutoFetchedRef.current.ig = true;
-      loadInstagramStats(subTab !== "instagram");
+      loadInstagramStats(false);
     }
   }, [session, subTab, ytData, ytLoading, igData, igLoading, loadYoutubeStats, loadInstagramStats]);
 
@@ -5886,8 +5889,8 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
       if (ytSource !== "all" && v.source !== ytSource) return false;
       if (ytQuery && !String(v.title || "").toLowerCase().includes(ytQuery.toLowerCase())) return false;
       if (ytPeriod !== "all" && v.published_at) {
-        const daysMap = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
-        const cutoff = Date.now() - (daysMap[ytPeriod] || 3650) * 86400_000;
+        const hoursMap = { "1h": 1, "2h": 2, "6h": 6, "12h": 12, "24h": 24, "7d": 168, "30d": 720, "90d": 2160, "365d": 8760 };
+        const cutoff = Date.now() - (hoursMap[ytPeriod] || 87600) * 3600_000;
         if (new Date(v.published_at).getTime() < cutoff) return false;
       }
       return true;
@@ -5924,8 +5927,8 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
       if (igSource !== "all" && m.source !== igSource) return false;
       if (igQuery && !`${m.title || ""} ${m.caption || ""}`.toLowerCase().includes(igQuery.toLowerCase())) return false;
       if (igPeriod !== "all" && m.published_at) {
-        const daysMap = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365 };
-        const cutoff = Date.now() - (daysMap[igPeriod] || 3650) * 86400_000;
+        const hoursMap = { "1h": 1, "2h": 2, "6h": 6, "12h": 12, "24h": 24, "7d": 168, "30d": 720, "90d": 2160, "365d": 8760 };
+        const cutoff = Date.now() - (hoursMap[igPeriod] || 87600) * 3600_000;
         if (new Date(m.published_at).getTime() < cutoff) return false;
       }
       return true;
@@ -5974,25 +5977,38 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
     return <PageStructureSkeleton page="Analytics" />;
   }
 
-  const cutoff24hMs = Date.now() - 24 * 3600_000;
-  const yt24hList = (ytData?.videos || []).filter(
-    (v) => v.published_at && new Date(v.published_at).getTime() >= cutoff24hMs
+  const RECENT_WINDOW_OPTIONS = [
+    { key: "1h", hours: 1, short: "Last 1h", full: "LAST 1 HOUR" },
+    { key: "2h", hours: 2, short: "Last 2h", full: "LAST 2 HOURS" },
+    { key: "6h", hours: 6, short: "Last 6h", full: "LAST 6 HOURS" },
+    { key: "12h", hours: 12, short: "Last 12h", full: "LAST 12 HOURS" },
+    { key: "24h", hours: 24, short: "Last 24h", full: "LAST 24 HOURS" },
+  ];
+  const ytWinMeta = RECENT_WINDOW_OPTIONS.find((w) => w.key === ytRecentWindow) || RECENT_WINDOW_OPTIONS[4];
+  const igWinMeta = RECENT_WINDOW_OPTIONS.find((w) => w.key === igRecentWindow) || RECENT_WINDOW_OPTIONS[4];
+
+  const ytWinCutoffMs = Date.now() - ytWinMeta.hours * 3600_000;
+  const igWinCutoffMs = Date.now() - igWinMeta.hours * 3600_000;
+
+  const ytRecentList = (ytData?.videos || []).filter(
+    (v) => v.published_at && new Date(v.published_at).getTime() >= ytWinCutoffMs
   );
-  const ig24hList = (igData?.media || []).filter(
-    (m) => m.published_at && new Date(m.published_at).getTime() >= cutoff24hMs
+  const igRecentList = (igData?.media || []).filter(
+    (m) => m.published_at && new Date(m.published_at).getTime() >= igWinCutoffMs
   );
 
-  const yt24h = {
-    count: yt24hList.length,
-    views: yt24hList.reduce((s, v) => s + Number(v.views || 0), 0),
-    likes: yt24hList.reduce((s, v) => s + Number(v.likes || 0), 0),
-    comments: yt24hList.reduce((s, v) => s + Number(v.comments || 0), 0),
+  const ytRecent = {
+    count: ytRecentList.length,
+    views: ytRecentList.reduce((s, v) => s + Number(v.views || 0), 0),
+    likes: ytRecentList.reduce((s, v) => s + Number(v.likes || 0), 0),
+    comments: ytRecentList.reduce((s, v) => s + Number(v.comments || 0), 0),
   };
-  const ig24h = {
-    count: ig24hList.length,
-    views: ig24hList.reduce((s, m) => s + Number(m.views || 0), 0),
-    likes: ig24hList.reduce((s, m) => s + Number(m.likes || 0), 0),
-    comments: ig24hList.reduce((s, m) => s + Number(m.comments || 0), 0),
+  const igRecent = {
+    count: igRecentList.length,
+    views: igRecentList.reduce((s, m) => s + Number(m.views || 0), 0),
+    likes: igRecentList.reduce((s, m) => s + Number(m.likes || 0), 0),
+    comments: igRecentList.reduce((s, m) => s + Number(m.comments || 0), 0),
+    reach: igRecentList.reduce((s, m) => s + Number(m.reach || 0), 0),
   };
 
   return (
@@ -6009,105 +6025,96 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
             📸 Instagram Views & Engagement
           </button>
         </div>
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="secondary compact-btn"
-            disabled={ytLoading || igLoading}
-            onClick={() => {
-              loadYoutubeStats(false);
-              loadInstagramStats(false);
-            }}
-          >
-            {ytLoading || igLoading ? "Refreshing YT & IG…" : "↻ Refresh 24h YT & IG"}
+        {subTab === "youtube" && (
+          <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={() => loadYoutubeStats(false)}>
+            {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
           </button>
-        </div>
+        )}
+        {subTab === "instagram" && (
+          <button type="button" className="secondary compact-btn" disabled={igLoading} onClick={() => loadInstagramStats(false)}>
+            {igLoading ? "Refreshing Instagram…" : "↻ Refresh Instagram Stats"}
+          </button>
+        )}
       </div>
-
-      <section className="two-col" style={{ marginBottom: "16px" }}>
-        <article
-          className="panel"
-          style={{ padding: "15px 18px", borderLeft: "4px solid #dc2626", cursor: "pointer" }}
-          onClick={() => {
-            setSubTab("youtube");
-            setYtPeriod("24h");
-          }}
-          title="Click to inspect YouTube videos published in the last 24 hours"
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span className="section-label">
-              ▶ YOUTUBE · LAST 24 HOURS ({ytLoading && !ytData ? "Loading…" : `${yt24h.count} ${yt24h.count === 1 ? "video" : "videos"}`})
-            </span>
-            <small className="muted" style={{ fontSize: "0.75rem" }}>Click to filter →</small>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px", marginTop: "10px" }}>
-            <div>
-              <small className="muted">24h Views</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {ytLoading && !ytData ? "…" : yt24h.views.toLocaleString()}
-              </strong>
-            </div>
-            <div>
-              <small className="muted">24h Likes</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {ytLoading && !ytData ? "…" : yt24h.likes.toLocaleString()}
-              </strong>
-            </div>
-            <div>
-              <small className="muted">24h Comments</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {ytLoading && !ytData ? "…" : yt24h.comments.toLocaleString()}
-              </strong>
-            </div>
-          </div>
-        </article>
-
-        <article
-          className="panel"
-          style={{ padding: "15px 18px", borderLeft: "4px solid #db2777", cursor: "pointer" }}
-          onClick={() => {
-            setSubTab("instagram");
-            setIgPeriod("24h");
-          }}
-          title="Click to inspect Instagram Reels published in the last 24 hours"
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span className="section-label">
-              📸 INSTAGRAM · LAST 24 HOURS ({igLoading && !igData ? "Loading…" : `${ig24h.count} ${ig24h.count === 1 ? "Reel" : "Reels"}`})
-            </span>
-            <small className="muted" style={{ fontSize: "0.75rem" }}>Click to filter →</small>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px", marginTop: "10px" }}>
-            <div>
-              <small className="muted">24h Views</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {igLoading && !igData ? "…" : ig24h.views.toLocaleString()}
-              </strong>
-            </div>
-            <div>
-              <small className="muted">24h Likes</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {igLoading && !igData ? "…" : ig24h.likes.toLocaleString()}
-              </strong>
-            </div>
-            <div>
-              <small className="muted">24h Comments</small>
-              <strong style={{ display: "block", fontSize: "1.28rem", marginTop: "2px" }}>
-                {igLoading && !igData ? "…" : ig24h.comments.toLocaleString()}
-              </strong>
-            </div>
-          </div>
-        </article>
-      </section>
 
       {subTab === "instagram" ? (
         <>
+          <article className="panel" style={{ marginBottom: "16px", padding: "16px 20px", borderLeft: "4px solid #db2777" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+              <div>
+                <span className="section-label">
+                  📸 INSTAGRAM · {igWinMeta.full} ({igLoading && !igData ? "Loading…" : `${igRecent.count} ${igRecent.count === 1 ? "Reel/Post" : "Reels/Posts"}`})
+                </span>
+                <small className="muted" style={{ display: "block", marginTop: "2px", fontSize: "0.78rem" }}>
+                  Live engagement on Instagram posts published in {igWinMeta.short.toLowerCase()}
+                  {igRecent.reach > 0 ? ` · Reach: ${igRecent.reach.toLocaleString()}` : ""}
+                </small>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                {RECENT_WINDOW_OPTIONS.map((opt) => {
+                  const active = igRecentWindow === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setIgRecentWindow(opt.key)}
+                      style={{
+                        padding: "5px 11px",
+                        borderRadius: "999px",
+                        fontSize: "0.78rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        border: active ? "1px solid #db2777" : "1px solid var(--line, #cbd5e1)",
+                        background: active ? "rgba(219, 39, 119, 0.14)" : "var(--surface-subtle, transparent)",
+                        color: active ? "#be185d" : "inherit",
+                      }}
+                    >
+                      {opt.short}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  style={{ marginLeft: "4px", fontSize: "0.76rem", padding: "5px 10px" }}
+                  onClick={() => setIgPeriod(igPeriod === igRecentWindow ? "all" : igRecentWindow)}
+                >
+                  {igPeriod === igRecentWindow ? "Show all in table" : `Filter table (${igWinMeta.short})`}
+                </button>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px", marginTop: "14px", paddingTop: "12px", borderTop: "1px solid var(--line, #e2e8f0)" }}>
+              <div>
+                <small className="muted">{igWinMeta.short} Views</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {igLoading && !igData ? "…" : igRecent.views.toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <small className="muted">{igWinMeta.short} Likes</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {igLoading && !igData ? "…" : igRecent.likes.toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <small className="muted">{igWinMeta.short} Comments</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {igLoading && !igData ? "…" : igRecent.comments.toLocaleString()}
+                </strong>
+              </div>
+            </div>
+          </article>
+
           <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
               <label>
                 Published period
                 <select value={igPeriod} onChange={(e) => setIgPeriod(e.target.value)}>
                   <option value="all">All time</option>
+                  <option value="1h">Last 1 hour</option>
+                  <option value="2h">Last 2 hours</option>
+                  <option value="6h">Last 6 hours</option>
+                  <option value="12h">Last 12 hours</option>
                   <option value="24h">Last 24 hours</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
@@ -6259,12 +6266,81 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
         </>
       ) : subTab === "youtube" ? (
         <>
+          <article className="panel" style={{ marginBottom: "16px", padding: "16px 20px", borderLeft: "4px solid #dc2626" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+              <div>
+                <span className="section-label">
+                  ▶ YOUTUBE · {ytWinMeta.full} ({ytLoading && !ytData ? "Loading…" : `${ytRecent.count} ${ytRecent.count === 1 ? "video" : "videos"}`})
+                </span>
+                <small className="muted" style={{ display: "block", marginTop: "2px", fontSize: "0.78rem" }}>
+                  Live engagement on YouTube videos published in {ytWinMeta.short.toLowerCase()} (incl. Public, Unlisted &amp; Private)
+                </small>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                {RECENT_WINDOW_OPTIONS.map((opt) => {
+                  const active = ytRecentWindow === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setYtRecentWindow(opt.key)}
+                      style={{
+                        padding: "5px 11px",
+                        borderRadius: "999px",
+                        fontSize: "0.78rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        border: active ? "1px solid #dc2626" : "1px solid var(--line, #cbd5e1)",
+                        background: active ? "rgba(220, 38, 38, 0.13)" : "var(--surface-subtle, transparent)",
+                        color: active ? "#b91c1c" : "inherit",
+                      }}
+                    >
+                      {opt.short}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  style={{ marginLeft: "4px", fontSize: "0.76rem", padding: "5px 10px" }}
+                  onClick={() => setYtPeriod(ytPeriod === ytRecentWindow ? "all" : ytRecentWindow)}
+                >
+                  {ytPeriod === ytRecentWindow ? "Show all in table" : `Filter table (${ytWinMeta.short})`}
+                </button>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px", marginTop: "14px", paddingTop: "12px", borderTop: "1px solid var(--line, #e2e8f0)" }}>
+              <div>
+                <small className="muted">{ytWinMeta.short} Views</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {ytLoading && !ytData ? "…" : ytRecent.views.toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <small className="muted">{ytWinMeta.short} Likes</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {ytLoading && !ytData ? "…" : ytRecent.likes.toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <small className="muted">{ytWinMeta.short} Comments</small>
+                <strong style={{ display: "block", fontSize: "1.38rem", marginTop: "2px" }}>
+                  {ytLoading && !ytData ? "…" : ytRecent.comments.toLocaleString()}
+                </strong>
+              </div>
+            </div>
+          </article>
+
           <section className="panel filter-bar" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end", width: "100%" }}>
               <label>
                 Published period
                 <select value={ytPeriod} onChange={(e) => setYtPeriod(e.target.value)}>
                   <option value="all">All time</option>
+                  <option value="1h">Last 1 hour</option>
+                  <option value="2h">Last 2 hours</option>
+                  <option value="6h">Last 6 hours</option>
+                  <option value="12h">Last 12 hours</option>
                   <option value="24h">Last 24 hours</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
@@ -6412,6 +6488,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
                 <select value={range} onChange={(e) => setRange(e.target.value)}>
                   <option value="1h">Last 1 hour</option>
                   <option value="2h">Last 2 hours</option>
+                  <option value="6h">Last 6 hours</option>
                   <option value="12h">Last 12 hours</option>
                   <option value="24h">Last 24 hours</option>
                   <option value="1d">1 day (24h)</option>
