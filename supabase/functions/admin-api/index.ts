@@ -1669,13 +1669,53 @@ async function generateIdea(body: any) {
       `${storyBackground} ${manualSeed}`
     );
 
-  const headlines = isPureCreativeBrief
+  let headlines = isPureCreativeBrief
     ? []
     : await fetchLiveHeadlines(
         cities,
         country || "IN",
         forcedHeadline ? "" : storyBackground ? storyBackground.slice(0, 90) : manualSeed
       );
+
+  // Also query Tavily live web search for specific entertainment / reality-TV / news queries (e.g. "Bigg Boss 20 Gullu")
+  // when Google News RSS returns <2 matches, so AI Idea NEVER invents fake contestants or outdated season names!
+  if (!isPureCreativeBrief && headlines.length < 2 && (storyBackground || manualSeed)) {
+    const tavKey = String(
+      storedKeys.TAVILY_API_KEY ||
+        storedKeys.TAVILY_API_KEY_2 ||
+        env("TAVILY_API_KEY") ||
+        env("TAVILY_API_KEY_2") ||
+        ""
+    ).trim();
+    if (tavKey) {
+      try {
+        const cleanQ = `${manualSeed} ${storyBackground}`
+          .replace(/\[[^\]]*\]/g, " ")
+          .replace(/USER REQUIRED TOPIC[^:]*:/gi, " ")
+          .replace(/big\s+boss/gi, "Bigg Boss")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 140);
+        const tRes = await fetch("https://api.tavily.com/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: tavKey,
+            query: cleanQ,
+            search_depth: "basic",
+            max_results: 5,
+          }),
+        });
+        if (tRes.ok) {
+          const tData = await tRes.json().catch(() => ({}));
+          const tSnips = (tData?.results || [])
+            .map((r: any) => `${String(r?.title || "").trim()} — ${String(r?.content || "").trim().slice(0, 180)}`)
+            .filter((s: string) => s.length > 15);
+          headlines = [...new Set([...headlines, ...tSnips])].slice(0, 6);
+        }
+      } catch {}
+    }
+  }
 
   const scopeText = storyBackground
     ? "Global / Any location matching user background (ignore city/country limits)"
@@ -1727,7 +1767,7 @@ ${storyBackground}
 Title hint: ${manualSeed || "Create a sharp, accurate title directly matching the topic and live facts below"}${headlinesBlock}
 ${creatorVoiceNote}
 CRITICAL RULES:
-- If live verified headlines are provided above, ground your topic and every beat strictly in those REAL current events/box-office/news facts — NEVER hallucinate fake playlists or unrelated stories.
+- STRICT ZERO-HALLUCINATION ENTITY RULE: Use ONLY real person/contestant/player names explicitly written by the user OR present in the live verified headlines above. NEVER guess or add extra contestant/celebrity names from older seasons or training memory! If a second person's name is not verified above, refer to them generically ("a rival contestant" / "housemate") instead of inventing a false name.
 - If this is a creative/kids/story brief with no news headlines, keep it 100% creative, vivid, and accurate to the exact characters/topic.
 - Write a COMPLETE, detailed ${duration}-second beat-by-beat plan (650-1200 characters, finishing cleanly with a complete closing sentence):
   • Hook (0-3s): Scroll-stopping opening spoken hook
@@ -2802,13 +2842,55 @@ async function overview(session?: any) {
     stage = "Latest video published on YouTube";
   }
 
+  const TERMINAL_GEN_JOB_STATUSES = ["awaiting_approval", "approved", "uploading", "uploaded", "upload_failed", "failed", "rejected", "expired"];
+  const startedMs = startedAt ? new Date(startedAt).getTime() : 0;
+
+  // CRITICAL SELF-HEAL: If `state` still says `queued` / `running` (e.g. from an earlier GitHub poll during runner teardown),
+  // check if the worker ALREADY created the finished job row in `jobs` (`awaiting_approval` / `uploaded` / `failed`).
+  // If so, generation is 100% finished — reset `status` to `idle` immediately so Overview NEVER gets stuck at 88%!
+  const finishedJobForCurrentGen =
+    ["queued", "running"].includes(status) && startedMs > 0
+      ? jobs.find((j: any) => {
+          const jMs = new Date(j.created_at || 0).getTime();
+          return (
+            jMs >= startedMs - 15_000 &&
+            TERMINAL_GEN_JOB_STATUSES.includes(String(j.status || "")) &&
+            !String(j.id || "").startsWith("yt-") &&
+            !String(j.id || "").startsWith("ig-") &&
+            !String(j.id || "").startsWith("manual-")
+          );
+        }) || null
+      : null;
+
+  if (finishedJobForCurrentGen) {
+    status = "idle";
+    stage =
+      finishedJobForCurrentGen.status === "awaiting_approval"
+        ? "Draft prepared and ready for approval"
+        : finishedJobForCurrentGen.status === "uploaded"
+        ? "Latest video published on YouTube"
+        : "Ready for a new video";
+    db.from("state")
+      .upsert([
+        { key: "generation_status", value: "idle" },
+        { key: "generation_stage", value: stage },
+        { key: "generation_progress", value: "100" },
+        { key: "generation_active_meta", value: "" },
+      ])
+      .then(() => {})
+      .catch(() => {});
+  }
+
   const isGeneratingLive = ["queued", "running"].includes(status);
   const isUploadingLive = ["approved", "uploading"].includes(status);
-  // Look up a job created AFTER startedAt if the runner already created its DB row; NEVER attach a previously completed video!
-  const startedMs = startedAt ? new Date(startedAt).getTime() : 0;
+  // Look up an in-flight job ONLY (`queued` / `running`) — NEVER treat `awaiting_approval` as still generating!
   const newlyCreatedRunJob =
     isGeneratingLive && startedMs > 0
-      ? scopedJobs.find((j: any) => new Date(j.created_at || 0).getTime() >= startedMs - 5000 && !["uploaded", "failed", "rejected", "expired"].includes(j.status)) || null
+      ? scopedJobs.find(
+          (j: any) =>
+            new Date(j.created_at || 0).getTime() >= startedMs - 5000 &&
+            !TERMINAL_GEN_JOB_STATUSES.includes(String(j.status || ""))
+        ) || null
       : null;
 
   const fullOwnerMap = await getJobOwnershipMap().catch(() => ({} as Record<string, JobOwnerMeta>));
@@ -2926,6 +3008,29 @@ async function overview(session?: any) {
     const ghLiveRuns = await fetchLiveGithubActiveRuns();
     for (const gr of ghLiveRuns) {
       if (session?.user?.role === "operator" && gr.kind !== "generate") continue;
+      const grStartMs = gr.started_at ? new Date(gr.started_at).getTime() : 0;
+
+      // CRITICAL: When Python finishes rendering & inserts the `awaiting_approval` (or `failed`) job row in DB,
+      // the GitHub Actions VM takes ~15-40s to tear down. Do NOT resurrect a completed job at 88%!
+      if (gr.kind === "generate" && grStartMs > 0) {
+        const alreadyFinishedInDb = jobs.some((j: any) => {
+          const jMs = new Date(j.created_at || 0).getTime();
+          return (
+            jMs >= grStartMs - 15_000 &&
+            TERMINAL_GEN_JOB_STATUSES.includes(String(j.status || "")) &&
+            !String(j.id || "").startsWith("yt-") &&
+            !String(j.id || "").startsWith("ig-") &&
+            !String(j.id || "").startsWith("manual-")
+          );
+        });
+        if (alreadyFinishedInDb) continue;
+      }
+
+      // Similarly, if `upload-approved.yml` already marked the job `uploaded` / `upload_failed` and is just tearing down, skip it!
+      if (gr.kind === "upload" && !uploadingOrApprovedJob && grStartMs > 0 && Date.now() - grStartMs > 20_000) {
+        continue;
+      }
+
       const existingKindIdx = activeRunsList.findIndex((r) => r.kind === gr.kind);
       if (existingKindIdx >= 0) {
         // Enrich the existing real-titled item with live GitHub timestamp/status without duplicating it!
@@ -3000,22 +3105,14 @@ async function overview(session?: any) {
 
       activeRunsList.unshift(mergedRun);
       if (!["queued", "running"].includes(status) && gr.kind === "generate") {
+        // Compute in-memory ONLY — NEVER overwrite `state.generation_status` / `generation_progress` in DB with an estimated 88%,
+        // otherwise `state` stays permanently stuck at "running / 88%" after the GitHub Actions VM exits!
         status = gr.status;
         stage = mergedRun.stage;
         effectiveProgress = mergedRun.progress;
         effectiveStartedAt = mergedRun.started_at;
         effectiveUpdatedAt = mergedRun.updated_at;
         effectiveActiveRun = mergedRun;
-        db.from("state")
-          .upsert([
-            { key: "generation_status", value: gr.status },
-            { key: "generation_stage", value: mergedRun.stage },
-            { key: "generation_progress", value: String(mergedRun.progress) },
-            { key: "generation_started_at", value: mergedRun.started_at },
-            { key: "generation_updated_at", value: new Date().toISOString() },
-          ])
-          .then(() => {})
-          .catch(() => {});
       } else if (status === "idle" && gr.kind === "upload") {
         status = mergedRun.status;
         stage = mergedRun.stage;
