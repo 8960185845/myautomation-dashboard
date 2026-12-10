@@ -1763,7 +1763,24 @@ Return ONLY valid JSON:
   "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
 }`;
 
-  const getKey = (envName: string) => storedKeys[envName] || env(envName);
+  const getKeyPool = (baseName: string): Array<{ num: number; val: string; key: string }> => {
+    if (!baseName) return [];
+    const found: Array<{ num: number; val: string; key: string }> = [];
+    const seen = new Set<string>();
+    for (let slot = 1; slot <= 5; slot++) {
+      const cands = slot === 1 ? [baseName, `${baseName}_1`, `${baseName}1`] : [`${baseName}_${slot}`, `${baseName}${slot}`];
+      for (const ck of cands) {
+        const v = String(storedKeys[ck] || env(ck) || "").trim();
+        if (v && !seen.has(v)) {
+          seen.add(v);
+          found.push({ num: slot, val: v, key: ck });
+          break;
+        }
+      }
+    }
+    return found;
+  };
+
   const customProviders = Array.isArray(s.custom_ai_providers) ? s.custom_ai_providers : [];
   const candidates = [provider, "groq", "gemini", "openrouter", "openai", "anthropic"].filter(
     (v, idx, arr) => arr.indexOf(v) === idx
@@ -1779,135 +1796,173 @@ Return ONLY valid JSON:
     try {
       if (p.startsWith("custom:")) {
         const customCfg = customProviders.find((c: any) => c?.id === p);
-        const cKey = getKey(String(customCfg?.secret_key || "").toUpperCase());
+        const cPool = getKeyPool(String(customCfg?.secret_key || "").toUpperCase());
         const cUrl = String(customCfg?.api_url || "").trim();
         const cModel = String(body.llm_model || s.custom_ai_models?.[p] || customCfg?.default_model || "default");
         const authHeader = String(customCfg?.auth_header || "Authorization").trim();
         const authPrefix = customCfg?.auth_prefix ?? "Bearer ";
-        if (cKey && cUrl) {
-          const r = await fetch(cUrl, {
-            method: "POST",
-            headers: { [authHeader]: `${authPrefix}${cKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
-          });
-          if (!r.ok) throw new Error(`${p} HTTP ${r.status}`);
-          const d = await r.json();
-          rawText = String(d?.choices?.[0]?.message?.content || d?.output_text || "").trim();
-          if (rawText) {
-            usedProvider = p;
-            usedModel = cModel;
-            break;
+        for (const kp of cPool) {
+          if (!cUrl) break;
+          try {
+            const r = await fetch(cUrl, {
+              method: "POST",
+              headers: { [authHeader]: `${authPrefix}${kp.val}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+            });
+            if (!r.ok) throw new Error(`${p}#${kp.num} HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = String(d?.choices?.[0]?.message?.content || d?.output_text || "").trim();
+            if (rawText) {
+              usedProvider = cPool.length > 1 ? `${p} (#${kp.num})` : p;
+              usedModel = cModel;
+              break;
+            }
+          } catch (ce) {
+            lastErr = safeError(ce);
+            fallbackErrors.push(lastErr);
           }
         }
-      } else if (p === "groq" && getKey("GROQ_API_KEY")) {
-        const model = String(body.llm_model && provider === "groq" ? body.llm_model : s.groq_model || "openai/gpt-oss-120b");
-        const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${getKey("GROQ_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model,
-            temperature: 0.3,
-            max_tokens: 1800,
-            messages: [{ role: "user", content: prompt }],
-          }),
-        });
-        if (!r.ok) throw new Error(`Groq HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
-        if (rawText) {
-          usedProvider = "Groq";
-          usedModel = model === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : model;
-          break;
+        if (rawText) break;
+      } else if (p === "groq" && getKeyPool("GROQ_API_KEY").length) {
+        const gPool = getKeyPool("GROQ_API_KEY");
+        const rawM = String(body.llm_model && provider === "groq" ? body.llm_model : s.groq_model || "openai/gpt-oss-120b");
+        const effM = rawM === "llama-3.3-70b-versatile" ? "openai/gpt-oss-120b" : rawM;
+        for (const kp of gPool) {
+          try {
+            const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: effM, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+            });
+            if (!r.ok) throw new Error(`Groq#${kp.num} HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+            if (rawText) {
+              usedProvider = gPool.length > 1 ? `Groq #${kp.num}` : "Groq";
+              usedModel = effM;
+              break;
+            }
+          } catch (ge) {
+            lastErr = safeError(ge);
+            fallbackErrors.push(lastErr);
+          }
         }
-      } else if (p === "gemini" && getKey("GEMINI_API_KEY")) {
+        if (rawText) break;
+      } else if (p === "gemini" && getKeyPool("GEMINI_API_KEY").length) {
+        const gemPool = getKeyPool("GEMINI_API_KEY");
         const primaryModel = String(body.llm_model && provider === "gemini" ? body.llm_model : s.gemini_model || "gemini-3.5-flash-lite");
         const geminiModels = [primaryModel, String(s.gemini_fallback_model || "gemini-3.5-flash-lite")].filter(
           (v, idx, arr) => v && arr.indexOf(v) === idx
         );
-        for (const model of geminiModels) {
-          try {
-            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-              method: "POST",
-              headers: { "x-goog-api-key": getKey("GEMINI_API_KEY"), "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
-              }),
-            });
-            if (!r.ok) throw new Error(`Gemini (${model}) HTTP ${r.status}`);
-            const d = await r.json();
-            rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
-            if (rawText) {
-              usedProvider = "Gemini";
-              usedModel = model;
-              break;
+        for (const kp of gemPool) {
+          for (const model of geminiModels) {
+            try {
+              const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+                method: "POST",
+                headers: { "x-goog-api-key": kp.val, "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
+                }),
+              });
+              if (!r.ok) throw new Error(`Gemini#${kp.num} (${model}) HTTP ${r.status}`);
+              const d = await r.json();
+              rawText = (d?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("").trim();
+              if (rawText) {
+                usedProvider = gemPool.length > 1 ? `Gemini #${kp.num}` : "Gemini";
+                usedModel = model;
+                break;
+              }
+            } catch (ge) {
+              const gErr = safeError(ge);
+              lastErr = gErr;
+              fallbackErrors.push(gErr);
             }
-          } catch (ge) {
-            const gErr = safeError(ge);
-            lastErr = gErr;
-            fallbackErrors.push(gErr);
           }
+          if (rawText) break;
         }
         if (rawText) break;
-      } else if (p === "openrouter" && getKey("OPENROUTER_API_KEY")) {
+      } else if (p === "openrouter" && getKeyPool("OPENROUTER_API_KEY").length) {
+        const orPool = getKeyPool("OPENROUTER_API_KEY");
         const primaryModel = String(body.llm_model && provider === "openrouter" ? body.llm_model : s.openrouter_model || "openrouter/free");
         const openrouterModels = [primaryModel, "openrouter/free"].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-        for (const model of openrouterModels) {
+        for (const kp of orPool) {
+          for (const model of openrouterModels) {
+            try {
+              const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
+              });
+              if (!r.ok) throw new Error(`OpenRouter#${kp.num} (${model}) HTTP ${r.status}`);
+              const d = await r.json();
+              rawText = String(d?.choices?.[0]?.message?.content || "").trim();
+              if (rawText) {
+                usedProvider = orPool.length > 1 ? `OpenRouter #${kp.num}` : "OpenRouter";
+                usedModel = model;
+                break;
+              }
+            } catch (oe) {
+              const oErr = safeError(oe);
+              lastErr = oErr;
+              fallbackErrors.push(oErr);
+            }
+          }
+          if (rawText) break;
+        }
+        if (rawText) break;
+      } else if (p === "openai" && getKeyPool("OPENAI_API_KEY").length) {
+        const oaiPool = getKeyPool("OPENAI_API_KEY");
+        const model = String(body.llm_model && provider === "openai" ? body.llm_model : s.openai_model || "gpt-4o-mini");
+        for (const kp of oaiPool) {
           try {
-            const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            const r = await fetch("https://api.openai.com/v1/chat/completions", {
               method: "POST",
-              headers: { Authorization: `Bearer ${getKey("OPENROUTER_API_KEY")}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
+              headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
             });
-            if (!r.ok) throw new Error(`OpenRouter (${model}) HTTP ${r.status}`);
+            if (!r.ok) throw new Error(`OpenAI#${kp.num} HTTP ${r.status}`);
             const d = await r.json();
             rawText = String(d?.choices?.[0]?.message?.content || "").trim();
             if (rawText) {
-              usedProvider = "OpenRouter";
+              usedProvider = oaiPool.length > 1 ? `OpenAI #${kp.num}` : "OpenAI";
               usedModel = model;
               break;
             }
           } catch (oe) {
-            const oErr = safeError(oe);
-            lastErr = oErr;
-            fallbackErrors.push(oErr);
+            lastErr = safeError(oe);
+            fallbackErrors.push(lastErr);
           }
         }
         if (rawText) break;
-      } else if (p === "openai" && getKey("OPENAI_API_KEY")) {
-        const model = String(body.llm_model && provider === "openai" ? body.llm_model : s.openai_model || "gpt-4o-mini");
-        const r = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${getKey("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
-        });
-        if (!r.ok) throw new Error(`OpenAI HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = String(d?.choices?.[0]?.message?.content || "").trim();
-        if (rawText) {
-          usedProvider = "OpenAI";
-          usedModel = model;
-          break;
-        }
-      } else if (p === "anthropic" && getKey("ANTHROPIC_API_KEY")) {
+      } else if (p === "anthropic" && getKeyPool("ANTHROPIC_API_KEY").length) {
+        const anthPool = getKeyPool("ANTHROPIC_API_KEY");
         const model = String(body.llm_model && provider === "anthropic" ? body.llm_model : s.anthropic_model || "claude-sonnet-4-5");
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: {
-            "x-api-key": getKey("ANTHROPIC_API_KEY"),
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ model, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
-        });
-        if (!r.ok) throw new Error(`Anthropic HTTP ${r.status}`);
-        const d = await r.json();
-        rawText = (d?.content || []).map((x: any) => x.text || "").join("").trim();
-        if (rawText) {
-          usedProvider = "Anthropic";
-          usedModel = model;
-          break;
+        for (const kp of anthPool) {
+          try {
+            const r = await fetch("https://api.anthropic.com/v1/messages", {
+              method: "POST",
+              headers: {
+                "x-api-key": kp.val,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ model, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+            });
+            if (!r.ok) throw new Error(`Anthropic#${kp.num} HTTP ${r.status}`);
+            const d = await r.json();
+            rawText = (d?.content || []).map((x: any) => x.text || "").join("").trim();
+            if (rawText) {
+              usedProvider = anthPool.length > 1 ? `Anthropic #${kp.num}` : "Anthropic";
+              usedModel = model;
+              break;
+            }
+          } catch (ae) {
+            lastErr = safeError(ae);
+            fallbackErrors.push(lastErr);
+          }
         }
+        if (rawText) break;
       }
     } catch (e) {
       lastErr = safeError(e);
@@ -3062,23 +3117,230 @@ async function analytics(body: any) {
     }
   }
 
-  const [{ data: catalogUsage }, savedSettings, { data: failoverRows }] = await Promise.all([
+  const [{ data: catalogUsage }, savedSettings, { data: failoverRows }, storedKeys, ghProbe] = await Promise.all([
     db.from("usage_events").select("provider,metric").order("created_at", { ascending: false }).limit(600),
     getSettings().catch(() => ({} as any)),
     db
       .from("usage_events")
       .select("provider,metric,amount,created_at,details")
-      .or("provider.eq.llm_failover,metric.eq.failover,metric.eq.fallbacks")
+      .or("provider.eq.llm_failover,provider.eq.image_router,metric.eq.failover,metric.eq.fallbacks")
       .gte("created_at", sinceIso)
       .lte("created_at", untilIso)
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(120),
+    getStoredApiKeys().catch(() => ({} as Record<string, string>)),
+    probeGithubAndYoutube().catch(() => ({ secretNames: new Set<string>() } as any)),
   ]);
+
+  const maskTail = (v: string) => {
+    const clean = String(v || "").trim();
+    if (!clean) return "";
+    return clean.length > 4 ? `…${clean.slice(-4)}` : "set";
+  };
+  const readVaultOrEdge = (keys: string[]) => {
+    for (const k of keys) {
+      const sv = String(storedKeys?.[k] || "").trim();
+      if (sv) return { val: sv, key: k, source: "vault" as const };
+      const ev = env(k);
+      if (ev) return { val: ev, key: k, source: "edge" as const };
+    }
+    return { val: "", key: keys[0], source: "" as const };
+  };
+
+  const cfSlotSpecs = [
+    {
+      slot: 1,
+      accKeys: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID_1", "CLOUDFLARE_ACCOUNT_ID1", "CF_ACCOUNT_ID", "CF_ACCOUNT_ID_1"],
+      tokKeys: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_TOKEN_1", "CLOUDFLARE_API_TOKEN1", "CLOUDFLARE_TOKEN", "CLOUDFLARE_TOKEN_1", "CF_API_TOKEN", "CF_API_TOKEN_1"],
+    },
+    {
+      slot: 2,
+      accKeys: ["CLOUDFLARE_ACCOUNT_ID_2", "CLOUDFLARE_ACCOUNT_ID2", "CF_ACCOUNT_ID_2"],
+      tokKeys: ["CLOUDFLARE_API_TOKEN_2", "CLOUDFLARE_API_TOKEN2", "CLOUDFLARE_TOKEN_2", "CF_API_TOKEN_2"],
+    },
+    {
+      slot: 3,
+      accKeys: ["CLOUDFLARE_ACCOUNT_ID_3", "CLOUDFLARE_ACCOUNT_ID3", "CF_ACCOUNT_ID_3"],
+      tokKeys: ["CLOUDFLARE_API_TOKEN_3", "CLOUDFLARE_API_TOKEN3", "CLOUDFLARE_TOKEN_3", "CF_API_TOKEN_3"],
+    },
+    {
+      slot: 4,
+      accKeys: ["CLOUDFLARE_ACCOUNT_ID_4", "CLOUDFLARE_ACCOUNT_ID4", "CF_ACCOUNT_ID_4"],
+      tokKeys: ["CLOUDFLARE_API_TOKEN_4", "CLOUDFLARE_API_TOKEN4", "CLOUDFLARE_TOKEN_4", "CF_API_TOKEN_4"],
+    },
+    {
+      slot: 5,
+      accKeys: ["CLOUDFLARE_ACCOUNT_ID_5", "CLOUDFLARE_ACCOUNT_ID5", "CF_ACCOUNT_ID_5"],
+      tokKeys: ["CLOUDFLARE_API_TOKEN_5", "CLOUDFLARE_API_TOKEN5", "CLOUDFLARE_TOKEN_5", "CF_API_TOKEN_5"],
+    },
+  ];
+
+  // Match every Cloudflare usage event to Slot #1..#5 (both new `cloudflare_flux_1..3` AND legacy `cloudflare_flux` rows!)
+  const resolveCfSlotFromRow = (row: any): number => {
+    const p = String(row?.provider || "").toLowerCase();
+    const mProv = p.match(/^cloudflare_flux_([1-5])$/);
+    if (mProv) return Number(mProv[1]);
+    if (p === "cloudflare_flux") {
+      const det = String(row?.details || "");
+      const mDet = det.match(/(?:cf_|CF\s*#?)([1-5])/i);
+      return mDet ? Number(mDet[1]) : 1;
+    }
+    return 0;
+  };
+
+  const slot1Acc = readVaultOrEdge(cfSlotSpecs[0].accKeys);
+  const ghSecretSet: Set<string> = ghProbe?.secretNames instanceof Set ? ghProbe.secretNames : new Set();
+
+  const cloudflarePool = cfSlotSpecs
+    .map((sp) => {
+      let accFound = readVaultOrEdge(sp.accKeys);
+      const tokFound = readVaultOrEdge(sp.tokKeys);
+      let sharedAccount = false;
+      if (!accFound.val && tokFound.val && slot1Acc.val) {
+        accFound = { val: slot1Acc.val, key: `${slot1Acc.key} (shared)`, source: slot1Acc.source };
+        sharedAccount = true;
+      }
+      const inGithubTok = sp.tokKeys.some((k) => ghSecretSet.has(k));
+      const inGithubAcc = sp.accKeys.some((k) => ghSecretSet.has(k)) || ghSecretSet.has("CLOUDFLARE_ACCOUNT_ID");
+
+      let imagesGenerated = 0;
+      let fallbacksCount = 0;
+      let lastUsedAt = "";
+      let lastSuccessDetail = "";
+      let lastFallbackDetail = "";
+
+      for (const row of usage) {
+        if (resolveCfSlotFromRow(row) !== sp.slot) continue;
+        const amt = Number(row.amount || 0);
+        if (row.metric === "generated_images") {
+          imagesGenerated += amt;
+          lastUsedAt = row.created_at;
+          lastSuccessDetail = String(row.details || "");
+        } else if (row.metric === "fallbacks" || row.metric === "failover") {
+          fallbacksCount += amt;
+          lastUsedAt = row.created_at;
+          lastFallbackDetail = String(row.details || "");
+        }
+      }
+
+      const configuredForWorker = Boolean(accFound.val && tokFound.val);
+      const halfConfigured = Boolean(!configuredForWorker && (accFound.val || tokFound.val));
+      const githubOnly = Boolean(!configuredForWorker && (inGithubTok && inGithubAcc));
+
+      let status: "active" | "fallback" | "standby" | "github_only" | "incomplete" | "missing" = "missing";
+      if (configuredForWorker) {
+        if (fallbacksCount > 0 && imagesGenerated === 0) status = "fallback";
+        else if (imagesGenerated > 0 && fallbacksCount > 0) status = "fallback";
+        else if (imagesGenerated > 0) status = "active";
+        else status = "standby";
+      } else if (githubOnly) {
+        status = "github_only";
+      } else if (halfConfigured) {
+        status = "incomplete";
+      }
+
+      return {
+        slot: sp.slot,
+        provider_id: `cloudflare_flux_${sp.slot}`,
+        status,
+        configured: configuredForWorker,
+        github_only: githubOnly,
+        shared_account: sharedAccount,
+        token_key: tokFound.key || sp.tokKeys[0],
+        account_key: accFound.key || sp.accKeys[0],
+        account_hint: maskTail(accFound.val),
+        token_hint: maskTail(tokFound.val),
+        images_generated: imagesGenerated,
+        fallbacks: fallbacksCount,
+        last_used_at: lastUsedAt,
+        last_success_detail: lastSuccessDetail,
+        last_fallback_detail: lastFallbackDetail,
+      };
+    })
+    .filter((item) => item.slot <= 3 || item.configured || item.github_only || item.images_generated > 0 || item.fallbacks > 0);
+
+  // Enrich failover rows into crystal-clear structured fields (Stage, Tried/Failed Source, Switched To, Reason, Try Chain)
+  const enrichFailoverRow = (fo: any) => {
+    const prov = String(fo?.provider || "");
+    const det = String(fo?.details || "").trim();
+    const cfSlotMatch = prov.match(/^cloudflare_flux_([1-5])$/) || det.match(/(?:cf_|CF\s*#?)([1-5])/i);
+    const cfSlotNum = cfSlotMatch ? Number(cfSlotMatch[1]) : 0;
+
+    const elSlotMatch = prov.match(/^elevenlabs_([1-5])$/) || det.match(/(?:EL\s*#?|ElevenLabs\s*#)([1-5])/i);
+    const elSlotNum = elSlotMatch ? Number(elSlotMatch[1]) : 0;
+
+    let stage = "Pipeline Fallback";
+    if (prov === "llm_failover" || /^(?:groq|gemini|openrouter|openai|anthropic)_[1-5]$/.test(prov)) {
+      stage = "AI Writer (LLM)";
+    } else if (
+      prov.startsWith("cloudflare_flux") ||
+      prov.startsWith("fal_flux") ||
+      prov.startsWith("hf_flux") ||
+      prov.startsWith("hf_zerogpu_flux") ||
+      prov.startsWith("pollinations_flux") ||
+      ["openrouter", "gemini", "openai", "image_router"].includes(prov)
+    ) {
+      stage = cfSlotNum ? `Cloudflare #${cfSlotNum} (Image)` : "Scene Image Gen";
+    } else if (prov === "system_tts" || prov.startsWith("elevenlabs")) {
+      stage = elSlotNum ? `ElevenLabs #${elSlotNum} (Voice)` : "Voice / TTS";
+    } else if (prov.startsWith("tavily") || prov === "slicer_rss") {
+      stage = "News Search";
+    } else if (prov.includes("video") || prov.includes("veo")) {
+      stage = "Cinema Video";
+    }
+
+    const parts = det.split("|").map((s) => s.trim()).filter(Boolean);
+    const routeSegment = parts[0] || det;
+    let fromSource = prov;
+    let toTarget = "Next configured backup";
+
+    const arrowMatch = routeSegment.match(/^(.+?)\s*(?:->|→)\s*(.+)$/);
+    if (arrowMatch) {
+      fromSource = arrowMatch[1].trim();
+      toTarget = arrowMatch[2].trim();
+    } else if (cfSlotNum) {
+      fromSource = `Cloudflare Token #${cfSlotNum}`;
+      toTarget = det.includes("next CF") ? `Cloudflare Token #${cfSlotNum + 1}` : "Backup Image Provider";
+    }
+
+    let reason = "";
+    let chain = "";
+    for (const seg of parts.slice(1)) {
+      if (/^reason:/i.test(seg)) reason = seg.replace(/^reason:\s*/i, "").trim();
+      else if (/^(?:chain|tried):/i.test(seg)) chain = seg.replace(/^(?:chain|tried):\s*/i, "").trim();
+      else if (!reason) reason = seg;
+    }
+    if (!reason && !arrowMatch) reason = det;
+
+    return {
+      ...fo,
+      cf_slot: cfSlotNum,
+      stage,
+      from_source: fromSource,
+      to_target: toTarget,
+      reason: reason || "Quota / network fallback",
+      chain,
+    };
+  };
+
+  const enrichedFailovers = (failoverRows || []).map(enrichFailoverRow);
 
   const customProvIds = Array.isArray(savedSettings?.custom_ai_providers)
     ? savedSettings.custom_ai_providers.map((c: any) => String(c?.id || "")).filter(Boolean)
     : [];
   const baseProviders = [
+    "cloudflare_flux_1",
+    "cloudflare_flux_2",
+    "cloudflare_flux_3",
+    "cloudflare_flux",
+    "hf_zerogpu_flux",
+    "hf_flux",
+    "fal_flux",
+    "pollinations_flux",
+    "image_router",
+    "tavily_images",
+    "pixabay",
+    "unsplash",
     "groq",
     "gemini",
     "openrouter",
@@ -3086,8 +3348,7 @@ async function analytics(body: any) {
     "anthropic",
     "llm_failover",
     "tavily",
-    "hf_flux",
-    "flux_free",
+    "slicer_rss",
     "elevenlabs",
     "system_tts",
     "youtube",
@@ -3095,13 +3356,15 @@ async function analytics(body: any) {
     ...customProvIds,
   ];
   const baseMetrics = [
+    "generated_images",
+    "fetched_images",
+    "fallbacks",
+    "failover",
     "input_tokens",
     "output_tokens",
-    "failover",
-    "fallbacks",
     "searches",
-    "generated_images",
     "characters",
+    "clips",
     "uploads",
     "duplicates_prevented",
   ];
@@ -3122,12 +3385,101 @@ async function analytics(body: any) {
     ].filter(Boolean)),
   ].sort();
 
+  // Universal Multi-API-Key Pool Summary for ElevenLabs & any other provider where `_2.._5` keys are added!
+  const multiProviderSpecs = [
+    { id: "elevenlabs", title: "ElevenLabs Voice TTS", baseKey: "ELEVENLABS_API_KEY", metric: "characters", unitLabel: "Chars" },
+    { id: "hf_zerogpu_flux", title: "HuggingFace Token", baseKey: "HF_TOKEN", metric: "generated_images", unitLabel: "Images", altPrefixes: ["hf_flux", "hf_zerogpu_flux"] },
+    { id: "groq", title: "Groq AI Writer", baseKey: "GROQ_API_KEY", metric: "output_tokens", unitLabel: "Out Tokens" },
+    { id: "gemini", title: "Google Gemini AI", baseKey: "GEMINI_API_KEY", metric: "output_tokens", unitLabel: "Out Tokens" },
+    { id: "openrouter", title: "OpenRouter AI", baseKey: "OPENROUTER_API_KEY", metric: "output_tokens", unitLabel: "Out Tokens" },
+    { id: "tavily", title: "Tavily Search", baseKey: "TAVILY_API_KEY", metric: "searches", unitLabel: "Searches" },
+    { id: "fal_flux", title: "Fal.ai Flux / Video", baseKey: "FAL_KEY", metric: "generated_images", unitLabel: "Images", altPrefixes: ["fal_flux", "fal_video"] },
+    { id: "openai", title: "OpenAI", baseKey: "OPENAI_API_KEY", metric: "output_tokens", unitLabel: "Out Tokens" },
+    { id: "anthropic", title: "Claude / Anthropic", baseKey: "ANTHROPIC_API_KEY", metric: "output_tokens", unitLabel: "Out Tokens" },
+  ];
+
+  const multiKeyPools = multiProviderSpecs
+    .map((spec) => {
+      const slots = [1, 2, 3, 4, 5].map((slotNum) => {
+        const keyCands = slotNum === 1 ? [spec.baseKey, `${spec.baseKey}_1`, `${spec.baseKey}1`] : [`${spec.baseKey}_${slotNum}`, `${spec.baseKey}${slotNum}`];
+        const found = readVaultOrEdge(keyCands);
+        const inGh = keyCands.some((k) => ghSecretSet.has(k));
+        const prefixes = spec.altPrefixes || [spec.id];
+
+        let primaryTotal = 0;
+        let fallbacksTotal = 0;
+        let lastAt = "";
+        let lastOkDetail = "";
+        let lastFbDetail = "";
+
+        for (const row of usage) {
+          const rp = String(row.provider || "").toLowerCase();
+          const rd = String(row.details || "");
+          const matchesNumbered = prefixes.some((px) => rp === `${px}_${slotNum}`);
+          const matchesSingleSlot1 = slotNum === 1 && prefixes.includes(rp) && !/#[2-5]/.test(rd);
+          const matchesDetailTag = prefixes.includes(rp) && new RegExp(`#${slotNum}\b`).test(rd);
+          if (!matchesNumbered && !matchesSingleSlot1 && !matchesDetailTag) continue;
+
+          const amt = Number(row.amount || 0);
+          if (row.metric === "fallbacks" || row.metric === "failover") {
+            fallbacksTotal += amt;
+            lastAt = row.created_at;
+            lastFbDetail = rd;
+          } else if (row.metric === spec.metric || (spec.metric === "generated_images" && row.metric === "clips")) {
+            primaryTotal += amt;
+            lastAt = row.created_at;
+            lastOkDetail = rd;
+          }
+        }
+
+        const configured = Boolean(found.val);
+        const ghOnly = Boolean(!configured && inGh);
+        let status: "active" | "fallback" | "standby" | "github_only" | "missing" = "missing";
+        if (configured) {
+          if (fallbacksTotal > 0) status = "fallback";
+          else if (primaryTotal > 0) status = "active";
+          else status = "standby";
+        } else if (ghOnly) {
+          status = "github_only";
+        }
+
+        return {
+          slot: slotNum,
+          key_name: found.key || (slotNum === 1 ? spec.baseKey : `${spec.baseKey}_${slotNum}`),
+          key_hint: maskTail(found.val),
+          configured,
+          github_only: ghOnly,
+          status,
+          usage_total: primaryTotal,
+          fallbacks: fallbacksTotal,
+          last_used_at: lastAt,
+          last_success_detail: lastOkDetail,
+          last_fallback_detail: lastFbDetail,
+        };
+      });
+
+      const activeSlots = slots.filter((s) => s.configured || s.github_only || s.usage_total > 0 || s.fallbacks > 0);
+      const hasMulti = activeSlots.filter((s) => s.slot >= 2).length > 0;
+      return {
+        id: spec.id,
+        title: spec.title,
+        base_key: spec.baseKey,
+        unit_label: spec.unitLabel,
+        has_multi: hasMulti,
+        configured_count: slots.filter((s) => s.configured).length,
+        slots: activeSlots,
+      };
+    })
+    .filter((g) => g.has_multi || (g.id === "elevenlabs" && g.slots.length > 0));
+
   return {
     granularity: spanHours <= 6 ? "second" : fineGrain ? "minute" : "day",
     timezone: activeTz,
+    cloudflare_pool: cloudflarePool,
+    multi_key_pools: multiKeyPools,
     usage_daily: usageDaily,
     events_log: usage.slice(-200).reverse(),
-    failovers: failoverRows || [],
+    failovers: enrichedFailovers,
     job_daily: jobDaily,
     failure_daily: failureDaily,
     summary: [...summaries]
@@ -5130,8 +5482,20 @@ Deno.serve(async (req) => {
       const rawId = String(body.voice_id || "").trim();
       const mode = String(body.mode || "free").toLowerCase();
       const language = String(body.language || "Hindi");
-      const apiKey = await getVaultOrEnv("ELEVENLABS_API_KEY");
-      if (!apiKey) {
+      const storedForEl = await getStoredApiKeys();
+      const elKeyPool: string[] = [];
+      for (const kn of [
+        "ELEVENLABS_API_KEY",
+        "ELEVENLABS_API_KEY_1",
+        "ELEVENLABS_API_KEY_2",
+        "ELEVENLABS_API_KEY_3",
+        "ELEVENLABS_API_KEY_4",
+        "ELEVENLABS_API_KEY_5",
+      ]) {
+        const kv = String(storedForEl[kn] || env(kn) || "").trim();
+        if (kv && !elKeyPool.includes(kv)) elKeyPool.push(kv);
+      }
+      if (!elKeyPool.length) {
         return json({ ok: false, fallback: "browser", error: "ELEVENLABS_API_KEY is not configured in Secrets." }, 400);
       }
 
@@ -5153,46 +5517,57 @@ Deno.serve(async (req) => {
         return json({ ok: false, error: "Select an ElevenLabs voice first." }, 400);
       }
 
-      // 1) Zero-credit official ElevenLabs preview_url (default)
+      // 1) Zero-credit official ElevenLabs preview_url across `ELEVENLABS_API_KEY` -> `_2`..`_5`
       if (mode !== "tts") {
-        const metaRes = await fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(elVoiceId)}`, {
-          headers: { "xi-api-key": apiKey, Accept: "application/json" },
-        });
-        if (metaRes.ok) {
-          const meta = await metaRes.json().catch(() => ({}));
-          if (meta?.preview_url) {
-            return json({
-              ok: true,
-              mode: "preview_url",
-              voice_name: meta.name || voiceName,
-              audio_url: String(meta.preview_url),
-              credits_used: 0,
-            });
+        for (const kTry of elKeyPool) {
+          const metaRes = await fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(elVoiceId)}`, {
+            headers: { "xi-api-key": kTry, Accept: "application/json" },
+          });
+          if (metaRes.ok) {
+            const meta = await metaRes.json().catch(() => ({}));
+            if (meta?.preview_url) {
+              return json({
+                ok: true,
+                mode: "preview_url",
+                voice_name: meta.name || voiceName,
+                audio_url: String(meta.preview_url),
+                credits_used: 0,
+              });
+            }
           }
         }
       }
 
-      // 2) Live multilingual TTS sample (used when mode==="tts" or custom voice has no preview_url)
+      // 2) Live multilingual TTS sample across `ELEVENLABS_API_KEY` -> `_2`..`_5`
       const isHi = language.toLowerCase() === "hindi";
       const sampleText = isHi
         ? "नमस्ते, यह आपकी ElevenLabs वॉइस का लाइव प्रीव्यू है।"
         : "Hello, this is a live ElevenLabs voice preview for your video.";
-      const ttsRes = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(elVoiceId)}`, {
-        method: "POST",
-        headers: {
-          "xi-api-key": apiKey,
-          "Content-Type": "application/json",
-          Accept: "audio/mpeg",
-        },
-        body: JSON.stringify({
-          text: sampleText,
-          model_id: "eleven_multilingual_v2",
-          voice_settings: { stability: 0.45, similarity_boost: 0.78 },
-        }),
-      });
-      if (!ttsRes.ok) {
-        const errTxt = await ttsRes.text().catch(() => "");
-        return json({ ok: false, error: `ElevenLabs preview failed (${ttsRes.status}): ${errTxt.slice(0, 140)}` }, 400);
+      let ttsRes: Response | null = null;
+      let lastPreviewErr = "";
+      for (const kTry of elKeyPool) {
+        const rTry = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(elVoiceId)}`, {
+          method: "POST",
+          headers: {
+            "xi-api-key": kTry,
+            "Content-Type": "application/json",
+            Accept: "audio/mpeg",
+          },
+          body: JSON.stringify({
+            text: sampleText,
+            model_id: "eleven_multilingual_v2",
+            voice_settings: { stability: 0.45, similarity_boost: 0.78 },
+          }),
+        });
+        if (rTry.ok) {
+          ttsRes = rTry;
+          break;
+        }
+        const errTxt = await rTry.text().catch(() => "");
+        lastPreviewErr = `HTTP ${rTry.status}: ${errTxt.slice(0, 120)}`;
+      }
+      if (!ttsRes || !ttsRes.ok) {
+        return json({ ok: false, error: `ElevenLabs preview failed (${lastPreviewErr})` }, 400);
       }
       const audioBytes = new Uint8Array(await ttsRes.arrayBuffer());
       let bin = "";
@@ -5416,12 +5791,22 @@ Deno.serve(async (req) => {
         OPENROUTER_API_KEY: { title: "OpenRouter AI", category: "ai_provider" },
         OPENAI_API_KEY: { title: "OpenAI", category: "ai_provider" },
         ANTHROPIC_API_KEY: { title: "Claude / Anthropic", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID: { title: "Cloudflare #1 Account ID (10,000 free daily FLUX neurons)", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN: { title: "Cloudflare #1 Workers AI API Token", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID_2: { title: "Cloudflare #2 Account ID (+10,000 free daily neurons · Optional if shared)", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN_2: { title: "Cloudflare #2 Workers AI API Token (Auto-failover when #1 hits quota)", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID_3: { title: "Cloudflare #3 Account ID (+10,000 free daily neurons · Optional if shared)", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN_3: { title: "Cloudflare #3 Workers AI API Token (Auto-failover when #2 hits quota)", category: "ai_provider" },
+        POLLINATIONS_API_KEY: { title: "Pollinations Authenticated FLUX Key (Optional backup)", category: "ai_provider" },
+        UNSPLASH_ACCESS_KEY: { title: "Unsplash HD Editorial Photo Access Key (Optional backup)", category: "ai_provider" },
         FAL_KEY: { title: "Fal.ai True AI Video Key (LTX $0.02 / Wan 2.6 / Kling 2.1)", category: "ai_provider" },
         PEXELS_API_KEY: { title: "Pexels Free HD 9:16 Video & Photo Key (20,000 free moving clips/mo)", category: "ai_provider" },
         PIXABAY_API_KEY: { title: "Pixabay Free HD Video & Photo Key (100% free moving clips)", category: "ai_provider" },
         HF_TOKEN: { title: "HuggingFace Flux Image Token (Rotate if expired / 401/403)", category: "ai_provider" },
         TAVILY_API_KEY: { title: "Tavily News Search", category: "essential_api" },
-        ELEVENLABS_API_KEY: { title: "ElevenLabs Voice TTS", category: "essential_api" },
+        ELEVENLABS_API_KEY: { title: "ElevenLabs #1 Voice TTS API Key (Primary)", category: "essential_api" },
+        ELEVENLABS_API_KEY_2: { title: "ElevenLabs #2 Voice TTS API Key (Auto-failover when #1 credits finish · Optional)", category: "essential_api" },
+        ELEVENLABS_API_KEY_3: { title: "ElevenLabs #3 Voice TTS API Key (Auto-failover when #2 credits finish · Optional)", category: "essential_api" },
         CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
         YOUTUBE_TOKEN_JSON: { title: "YouTube OAuth Token JSON", category: "essential_api" },
         YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets JSON", category: "essential_api" },
@@ -5465,7 +5850,7 @@ Deno.serve(async (req) => {
 
       const classifyKey = (k: string): string => {
         if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
-        if (/GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN|VIDEO/i.test(k)) return "ai_provider";
+        if (/CLOUDFLARE|CF_API|CF_ACCOUNT|POLLINATIONS|UNSPLASH|GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN|VIDEO/i.test(k)) return "ai_provider";
         if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|INSTAGRAM|TELEGRAM|WHATSAPP|BRAND_WATERMARK/i.test(k)) return "essential_api";
         if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
         return "github";
@@ -5476,6 +5861,18 @@ Deno.serve(async (req) => {
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
         "GEMINI_API_KEY",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID_2",
+        "CLOUDFLARE_API_TOKEN_2",
+        "CLOUDFLARE_ACCOUNT_ID_3",
+        "CLOUDFLARE_API_TOKEN_3",
+        "CLOUDFLARE_ACCOUNT_ID_4",
+        "CLOUDFLARE_API_TOKEN_4",
+        "CLOUDFLARE_ACCOUNT_ID_5",
+        "CLOUDFLARE_API_TOKEN_5",
+        "POLLINATIONS_API_KEY",
+        "UNSPLASH_ACCESS_KEY",
         "FAL_KEY",
         "PEXELS_API_KEY",
         "PIXABAY_API_KEY",
@@ -5516,7 +5913,8 @@ Deno.serve(async (req) => {
           const inGithub = gh.secretNames.has(keyName);
           const ok = inStudio || inSupabaseEdge || inGithub;
           const category = classifyKey(keyName);
-          const optional = OPTIONAL_KEYS.has(keyName);
+          const baseKeyForOpt = keyName.replace(/_?[2-5]$/, "");
+          const optional = OPTIONAL_KEYS.has(keyName) || OPTIONAL_KEYS.has(baseKeyForOpt) || /_[2-5]$/.test(keyName);
 
           const places = [
             inStudio ? "Studio Vault" : "",
@@ -5524,10 +5922,16 @@ Deno.serve(async (req) => {
             inGithub ? "GitHub" : "",
           ].filter(Boolean);
 
+          const numberedMatch = !FRIENDLY_META[keyName] ? keyName.match(/^(.+?)_?([2-5])$/) : null;
+          const baseMeta = numberedMatch ? FRIENDLY_META[numberedMatch[1]] : null;
+          const resolvedTitle =
+            FRIENDLY_META[keyName]?.title ||
+            (baseMeta ? `${baseMeta.title} #${numberedMatch![2]} (Auto-failover when #${Number(numberedMatch![2]) - 1} hits quota)` : keyName.replaceAll("_", " "));
+
           return {
             keyName,
-            title: FRIENDLY_META[keyName]?.title || keyName.replaceAll("_", " "),
-            category,
+            title: resolvedTitle,
+            category: baseMeta?.category || category,
             ok,
             optional,
             inStudio,
