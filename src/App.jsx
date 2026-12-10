@@ -2687,9 +2687,38 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   const trackedLocalRuns = readTrackedRuns();
   const activeRunItems = [];
 
+  const isGenericWorkflowTitle = (t) =>
+    /^(?:upload[-_ ]approved(?:[-_ ]video)?|upload[-_ ]video|generate[-_ ]video|daily[-_ ]news[-_ ]video|publishing[-_ ]video|active[-_ ]video[-_ ]generation|video[-_ ]job)$/i.test(
+      String(t || "").trim()
+    );
+
   if (Array.isArray(data.active_runs) && data.active_runs.length > 0) {
     for (const srvItem of data.active_runs) {
-      activeRunItems.push({ ...srvItem });
+      const dupIdx = activeRunItems.findIndex(
+        (existing) =>
+          String(existing.id) === String(srvItem.id) ||
+          (existing.kind === srvItem.kind &&
+            existing.kind !== "approval" &&
+            (existing.title === srvItem.title ||
+              isGenericWorkflowTitle(existing.title) ||
+              isGenericWorkflowTitle(srvItem.title) ||
+              String(existing.id || "").startsWith("gh-") ||
+              String(srvItem.id || "").startsWith("gh-")))
+      );
+      if (dupIdx >= 0) {
+        const prev = activeRunItems[dupIdx];
+        const preferNew = isGenericWorkflowTitle(prev.title) && !isGenericWorkflowTitle(srvItem.title);
+        activeRunItems[dupIdx] = preferNew
+          ? { ...prev, ...srvItem, progress: Math.max(Number(prev.progress || 0), Number(srvItem.progress || 0)) }
+          : {
+              ...srvItem,
+              ...prev,
+              title: !isGenericWorkflowTitle(prev.title) ? prev.title : srvItem.title,
+              progress: Math.max(Number(prev.progress || 0), Number(srvItem.progress || 0)),
+            };
+      } else {
+        activeRunItems.push({ ...srvItem });
+      }
     }
   } else if (isRunningNow) {
     const isUploadState = ["approved", "uploading"].includes(data.status) || /upload|publish/i.test(String(data.stage || ""));
@@ -2751,16 +2780,30 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
       const isAwait = j.status === "awaiting_approval";
       const jKind = isUp ? "upload" : isAwait ? "approval" : "generate";
       const existingIdx = activeRunItems.findIndex(
-        (item) => String(item.id) === String(j.id) || (!isAwait && item.kind === jKind && item.title === j.title)
+        (item) =>
+          String(item.id) === String(j.id) ||
+          (!isAwait &&
+            item.kind === jKind &&
+            (item.title === j.title ||
+              isGenericWorkflowTitle(item.title) ||
+              String(item.id || "").startsWith("gh-") ||
+              String(item.id || "").startsWith("live-")))
       );
       if (existingIdx >= 0) {
-        // Enrich server item with any extra History fields (created_by_username, llm_model, video_path)
+        const prevItem = activeRunItems[existingIdx];
+        const realTitle = !isGenericWorkflowTitle(prevItem.title) ? prevItem.title : (j.title || prevItem.title);
+        // Replace generic workflow placeholder (`Upload approved video`) with the real DB video title & metadata!
         activeRunItems[existingIdx] = {
           ...j,
-          ...activeRunItems[existingIdx],
-          username: activeRunItems[existingIdx].username || j.created_by_username || null,
-          llm_model: activeRunItems[existingIdx].llm_model || j.llm_model || "",
-          video_path: j.video_path || activeRunItems[existingIdx].video_path || "",
+          ...prevItem,
+          id: j.id || prevItem.id,
+          title: realTitle,
+          stage: isUp ? `Uploading: ${realTitle}` : (isGenericWorkflowTitle(prevItem.title) ? (j.title || prevItem.stage) : prevItem.stage),
+          progress: isUp ? Math.max(92, Number(prevItem.progress || 0)) : Number(prevItem.progress || 45),
+          started_at: j.created_at || prevItem.started_at,
+          username: prevItem.username || j.created_by_username || null,
+          llm_model: prevItem.llm_model || j.llm_model || "",
+          video_path: j.video_path || prevItem.video_path || "",
         };
       } else {
         activeRunItems.push({
@@ -2813,10 +2856,20 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
   const activeView = activeRunItems[safeRunIdx] || null;
   const showingAltRun = Boolean(activeView) && (safeRunIdx > 0 || (!isRunningNow && activeView.status === "awaiting_approval"));
   const viewingApprovalTab = activeView?.status === "awaiting_approval";
+  const viewingUploadTab = Boolean(activeView) && (activeView.kind === "upload" || ["approved", "uploading"].includes(activeView.status));
+  const activeViewProgress = activeView ? Math.max(0, Math.min(100, Number(activeView.progress ?? progress ?? 0))) : progress;
   const viewStepIndex = viewingApprovalTab
     ? 3
-    : showingAltRun && ["approved", "uploading"].includes(activeView?.status)
+    : viewingUploadTab
     ? 4
+    : activeView && activeView.kind === "generate"
+    ? activeViewProgress >= 94
+      ? 3
+      : activeViewProgress >= 55
+      ? 2
+      : activeViewProgress >= 12
+      ? 1
+      : 0
     : active;
   const compactTopicText = (raw, maxLen = 84) => {
     const clean = String(raw || "")
@@ -2956,11 +3009,11 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
           {isRunningNow && !viewingApprovalTab && (
             <div className="live-progress">
               <div>
-                <span>{showingAltRun ? `${activeView.label} progress` : "Overall progress"}</span>
-                <strong>{showingAltRun ? activeView.progress : progress}%</strong>
+                <span>{activeView ? `${activeView.label} progress` : "Overall progress"}</span>
+                <strong>{activeViewProgress}%</strong>
               </div>
-              <progress max="100" value={showingAltRun ? activeView.progress : progress} />
-              <small>Last update: {formatDate(data.updated_at || data.started_at)}</small>
+              <progress max="100" value={activeViewProgress} />
+              <small>Last update: {formatDate(activeView?.updated_at || data.updated_at || data.started_at)}</small>
             </div>
           )}
           {isFailedState && (
@@ -2975,7 +3028,9 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px", marginBottom: "6px", fontSize: "0.82rem" }}>
   <span style={{ fontWeight: 600 }}>
     {isRunningNow
-      ? `Active generation: ${data.stage || "Preparing new video..."}`
+      ? viewingUploadTab
+        ? `Active upload: ${activeView?.stage || data.stage || "Uploading approved video…"}`
+        : `Active generation: ${activeView?.stage || data.stage || "Preparing new video…"}`
       : data.pending > 0 || data.status === "awaiting_approval"
       ? `Awaiting approval: ${activeView?.title || data.current_job?.title || data.latest_job?.title || "Latest video"}`
       : latestUploaded
