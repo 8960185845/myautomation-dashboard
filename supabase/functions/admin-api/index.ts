@@ -1,3 +1,4 @@
+// Arshad Media Studio · admin-api/index.ts (Verified Build)
 import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
 
