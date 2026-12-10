@@ -1,4 +1,3 @@
-// Arshad Media Studio · admin-api/index.ts (Verified Build)
 import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
 
@@ -2901,6 +2900,7 @@ async function analytics(body: any) {
 
   if (range === "1h") sinceMs = nowMs - 3600_000;
   else if (range === "2h") sinceMs = nowMs - 2 * 3600_000;
+  else if (range === "6h") sinceMs = nowMs - 6 * 3600_000;
   else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
   else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
   else if (range === "2d") sinceMs = nowMs - 2 * 86400_000;
@@ -4283,6 +4283,7 @@ async function securityAudit(body: any = {}) {
 
   if (range === "1h") sinceMs = nowMs - 3600_000;
   else if (range === "2h") sinceMs = nowMs - 2 * 3600_000;
+  else if (range === "6h") sinceMs = nowMs - 6 * 3600_000;
   else if (range === "12h") sinceMs = nowMs - 12 * 3600_000;
   else if (range === "24h" || range === "1d") sinceMs = nowMs - 24 * 3600_000;
   else if (range === "2d") sinceMs = nowMs - 2 * 86400_000;
