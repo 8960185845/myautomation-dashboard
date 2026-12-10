@@ -1656,17 +1656,27 @@ async function generateIdea(body: any) {
     ? 45
     : Math.max(20, Math.min(600, Number(rawReqDur || 45)));
 
+  const stripIdeaWrappers = (raw: unknown) =>
+    String(raw || "")
+      .replace(/\[[^\]]*\]/g, " ")
+      .replace(/USER REQUIRED TOPIC[^:]*:/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const cleanManualTopic = stripIdeaWrappers(body.manual_topic).slice(0, 160);
+  const cleanStoryBg = stripIdeaWrappers(storyBackground).slice(0, 600);
   const language = String(body.audio_language || s.audio_language || "English");
   const forcedHeadline = String(body.selected_headline || "").trim();
-  // If user typed a fresh Custom Background / Creative Theme, prioritize it over any stale previous manual_topic/guidance
-  const manualSeed = forcedHeadline || (storyBackground ? storyBackground.slice(0, 160) : String(body.manual_topic || "").trim());
+  // Always prioritize the user's explicit `manual_topic` first, then clean `story_background` — NEVER slice a wrapper prefix!
+  const manualSeed = forcedHeadline || cleanManualTopic || cleanStoryBg.slice(0, 160);
+  const searchQuerySeed = (forcedHeadline || cleanManualTopic || cleanStoryBg).replace(/\bbig\s+boss\b/gi, "Bigg Boss").slice(0, 120).trim();
   const currentGuidance = storyBackground && !forcedHeadline ? "" : String(body.current_guidance || "").trim();
   const targetKind = String(body.target || "generate");
 
   const isPureCreativeBrief =
     aiFilmMode ||
     /\b(rhyme|nursery|lullaby|bedtime|moral|story|stories|toddler|child|children|kids|fairy tale|fable|magical|enchanting|lantern|forest creature|cartoon|pixar|3d animation|animated|storybook|poem|prayer|dua|surah|joke|riddle|motivational|product film|commercial)\b/i.test(
-      `${storyBackground} ${manualSeed}`
+      `${cleanStoryBg} ${manualSeed}`
     );
 
   let headlines = isPureCreativeBrief
@@ -1674,12 +1684,12 @@ async function generateIdea(body: any) {
     : await fetchLiveHeadlines(
         cities,
         country || "IN",
-        forcedHeadline ? "" : storyBackground ? storyBackground.slice(0, 90) : manualSeed
+        forcedHeadline ? "" : searchQuerySeed
       );
 
   // Also query Tavily live web search for specific entertainment / reality-TV / news queries (e.g. "Bigg Boss 20 Gullu")
   // when Google News RSS returns <2 matches, so AI Idea NEVER invents fake contestants or outdated season names!
-  if (!isPureCreativeBrief && headlines.length < 2 && (storyBackground || manualSeed)) {
+  if (!isPureCreativeBrief && headlines.length < 2 && searchQuerySeed) {
     const tavKey = String(
       storedKeys.TAVILY_API_KEY ||
         storedKeys.TAVILY_API_KEY_2 ||
@@ -1689,13 +1699,7 @@ async function generateIdea(body: any) {
     ).trim();
     if (tavKey) {
       try {
-        const cleanQ = `${manualSeed} ${storyBackground}`
-          .replace(/\[[^\]]*\]/g, " ")
-          .replace(/USER REQUIRED TOPIC[^:]*:/gi, " ")
-          .replace(/big\s+boss/gi, "Bigg Boss")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 140);
+        const cleanQ = searchQuerySeed.slice(0, 140);
         const tRes = await fetch("https://api.tavily.com/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
