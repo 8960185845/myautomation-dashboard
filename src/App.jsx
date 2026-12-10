@@ -2832,6 +2832,25 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
     }
   }
 
+  // Drop any stale `Generating` ghost (e.g. 88% GitHub VM teardown) if a finished/awaiting_approval video created during that run ALREADY exists in History (`jobs`)!
+  for (let idx = activeRunItems.length - 1; idx >= 0; idx--) {
+    const it = activeRunItems[idx];
+    if (it.kind !== "generate") continue;
+    const itStartMs = it.started_at ? new Date(it.started_at).getTime() : 0;
+    const normItTitle = String(it.title || "").trim().toLowerCase();
+    const finishedMatch = (Array.isArray(jobs) ? jobs : []).some((j) => {
+      if (!["awaiting_approval", "approved", "uploading", "uploaded", "failed", "upload_failed"].includes(j.status)) return false;
+      if (/^(?:yt-|ig-|manual-)/.test(String(j.id || ""))) return false;
+      const jMs = new Date(j.created_at || 0).getTime();
+      if (itStartMs > 0 && jMs >= itStartMs - 15_000) return true;
+      const normJTitle = String(j.title || "").trim().toLowerCase();
+      return Boolean(normItTitle && normJTitle && normItTitle === normJTitle);
+    });
+    if (finishedMatch) {
+      activeRunItems.splice(idx, 1);
+    }
+  }
+
   // Include local tracked run if another run is currently occupying `data.status` (e.g. Uploading while Generating just dispatched < 3 min ago)
   if (isRunningNow) {
     for (const tr of trackedLocalRuns) {
