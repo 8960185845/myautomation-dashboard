@@ -1268,34 +1268,61 @@ async function setUploadStatusWithoutHidingActiveGen(nextUploadStatus: string, s
   ]);
 }
 
+let _ghLiveRunsCache: { ts: number; runs: any[] } = { ts: 0, runs: [] };
+
 async function fetchLiveGithubActiveRuns(): Promise<any[]> {
+  if (Date.now() - _ghLiveRunsCache.ts < 4500) return _ghLiveRunsCache.runs;
   if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) return [];
   const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}/actions/runs`;
   const found: any[] = [];
-  for (const st of ["in_progress", "queued"]) {
-    try {
-      const res = await fetch(`${base}?status=${st}&per_page=8`, { headers: ghHeaders() });
-      if (!res.ok) continue;
-      const data = await res.json().catch(() => ({}));
-      for (const r of data?.workflow_runs || []) {
-        const name = String(r?.name || "");
-        const disp = String(r?.display_title || name);
-        if (/deploy|pages/i.test(name)) continue;
-        const isUpload = /upload/i.test(name) || /upload-approved/i.test(String(r?.path || ""));
-        found.push({
-          gh_run_id: String(r.id),
-          kind: isUpload ? "upload" : "generate",
-          label: isUpload ? "Uploading" : "Generating",
-          title: disp.replace(/^(?:manual|schedule|workflow_dispatch):generate-video\s*·\s*/i, "").trim() || name,
-          status: st === "queued" ? "queued" : isUpload ? "uploading" : "running",
-          stage: st === "queued" ? "Queued on GitHub Actions runner" : `${isUpload ? "Uploading" : "Generating"} on GitHub Actions (#${r.run_number || ""})`,
-          progress: st === "queued" ? 8 : isUpload ? 90 : 52,
-          started_at: r.run_started_at || r.created_at || new Date().toISOString(),
-          updated_at: r.updated_at || r.created_at || new Date().toISOString(),
-        });
-      }
-    } catch {}
-  }
+  const seenIds = new Set<string>();
+  await Promise.all(
+    ["in_progress", "queued"].map(async (st) => {
+      try {
+        const res = await fetch(`${base}?status=${st}&per_page=10`, { headers: ghHeaders() });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        for (const r of data?.workflow_runs || []) {
+          const rid = String(r?.id || "");
+          if (!rid || seenIds.has(rid)) continue;
+          const name = String(r?.name || "");
+          const pathStr = String(r?.path || "");
+          const disp = String(r?.display_title || name);
+          if (/deploy|pages/i.test(name) || /pages/i.test(pathStr)) continue;
+          seenIds.add(rid);
+          const isUpload = /upload/i.test(name) || /upload-approved/i.test(pathStr);
+          const cleanTitle =
+            disp
+              .replace(/^(?:manual|schedule|workflow_dispatch|adhoc):[a-z0-9_-]+\s*·\s*/i, "")
+              .replace(/^generate-video\s*·\s*/i, "")
+              .trim() || name;
+          const startedIso = r.run_started_at || r.created_at || new Date().toISOString();
+          const elapsedSec = Math.max(0, (Date.now() - new Date(startedIso).getTime()) / 1000);
+          const estProg =
+            st === "queued"
+              ? 8
+              : isUpload
+              ? 90
+              : Math.min(88, Math.max(15, Math.round(14 + (elapsedSec / 210) * 74)));
+          found.push({
+            gh_run_id: rid,
+            kind: isUpload ? "upload" : "generate",
+            label: isUpload ? "Uploading" : "Generating",
+            title: cleanTitle,
+            status: st === "queued" ? "queued" : isUpload ? "uploading" : "running",
+            stage:
+              st === "queued"
+                ? `Queued on GitHub Actions: ${cleanTitle}`
+                : `${isUpload ? "Uploading" : "Generating"}: ${cleanTitle} (GitHub run #${r.run_number || ""})`,
+            progress: estProg,
+            started_at: startedIso,
+            updated_at: r.updated_at || startedIso,
+          });
+        }
+      } catch {}
+    })
+  );
+  _ghLiveRunsCache = { ts: Date.now(), runs: found };
   return found;
 }
 
@@ -2782,52 +2809,84 @@ async function overview(session?: any) {
     activeRunsList.push(activeRunPayload);
   }
 
-  // Self-healing live GitHub Actions check:
-  // If `upload-approved.yml` finished first and reset `state.generation_status` to `"idle"` while `generate-video.yml`
-  // is STILL running on GitHub Actions (or if both workflows are running simultaneously), surface every live GitHub run!
-  const activeMetaStartedMs = activeMeta?.started_at ? new Date(activeMeta.started_at).getTime() : 0;
-  const recentDispatchMayStillRun =
-    status === "idle" && activeMetaStartedMs > 0 && Date.now() - activeMetaStartedMs < 18 * 60_000;
-  const shouldProbeGhLive =
-    session?.user?.role !== "operator" &&
-    (recentDispatchMayStillRun || isUploadingLive || isGeneratingLive);
+  let effectiveProgress = progress;
+  let effectiveStartedAt = startedAt;
+  let effectiveUpdatedAt = updatedAt;
+  let effectiveActiveRun = activeRunPayload;
 
-  if (shouldProbeGhLive) {
+  // Always check live GitHub Actions runs (4.5s edge-cached) so:
+  // 1) If `upload-approved.yml` (#48) finished first and wrote `generation_status = "idle"` or `"uploaded"` (or cleared `generation_active_meta`)
+  //    while `generate-video.yml` (#113) is STILL running, Overview immediately self-heals and shows the live generation + progress bar!
+  // 2) Even a workflow triggered directly from GitHub Actions (`workflow_dispatch`) shows up live on Overview!
+  const operatorOwnsMeta =
+    session?.user?.role === "operator" &&
+    activeMeta &&
+    (String(activeMeta.user_id || "") === String(session.user.id) ||
+      String(activeMeta.username || "") === String(session.user.username));
+
+  if (session?.user?.role !== "operator" || operatorOwnsMeta) {
     const ghLiveRuns = await fetchLiveGithubActiveRuns();
     for (const gr of ghLiveRuns) {
+      if (session?.user?.role === "operator" && gr.kind !== "generate") continue;
       const alreadyCovered = activeRunsList.some((r) => r.kind === gr.kind);
       if (!alreadyCovered) {
-        const mergedRun =
-          gr.kind === "generate" && activeMeta
-            ? {
-                id: `gh-${gr.gh_run_id}`,
-                kind: "generate",
-                label: "Generating",
-                title: activeMeta.title || activeMeta.topic || gr.title,
-                topic: activeMeta.source_type || "Video generation",
-                status: gr.status,
-                stage: gr.stage,
-                progress: progress > 0 && progress < 100 ? progress : gr.progress,
-                started_at: activeMeta.started_at || gr.started_at,
-                updated_at: gr.updated_at,
-                narration_language: activeMeta.narration_language || "",
-                subtitle_language: activeMeta.subtitle_language || "",
-                privacy_status: activeMeta.privacy_status || "",
-                llm_provider: activeMeta.llm_provider || "",
-                llm_model: activeMeta.llm_model || "",
-                voice_label: activeMeta.voice_label || "",
-                visual_mode: activeMeta.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : "",
-                upload_target: activeMeta.upload_target || "",
-                username: activeMeta.username || null,
-              }
-            : {
-                id: `gh-${gr.gh_run_id}`,
-                ...gr,
-              };
+        const metaMatchesRun =
+          gr.kind === "generate" &&
+          activeMeta &&
+          (!activeMeta.started_at ||
+            Math.abs(new Date(activeMeta.started_at).getTime() - new Date(gr.started_at).getTime()) < 20 * 60_000);
+        const mergedRun = metaMatchesRun
+          ? {
+              id: `gh-${gr.gh_run_id}`,
+              kind: "generate",
+              label: "Generating",
+              title: gr.title && !/^generate[-_ ]video$/i.test(gr.title) ? gr.title : (activeMeta.title || activeMeta.topic || gr.title),
+              topic: activeMeta.source_type || "Video generation",
+              status: gr.status,
+              stage: gr.stage,
+              progress: progress > 4 && progress < 100 ? progress : gr.progress,
+              started_at: gr.started_at || activeMeta.started_at,
+              updated_at: gr.updated_at,
+              narration_language: activeMeta.narration_language || "",
+              subtitle_language: activeMeta.subtitle_language || "",
+              privacy_status: activeMeta.privacy_status || "",
+              llm_provider: activeMeta.llm_provider || "",
+              llm_model: activeMeta.llm_model || "",
+              voice_label: activeMeta.voice_label || "",
+              visual_mode: activeMeta.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : "",
+              upload_target: activeMeta.upload_target || "",
+              username: activeMeta.username || null,
+            }
+          : {
+              id: `gh-${gr.gh_run_id}`,
+              ...gr,
+            };
         activeRunsList.unshift(mergedRun);
-        if (status === "idle" && gr.kind === "generate") {
+        if (!["queued", "running"].includes(status) && gr.kind === "generate") {
           status = gr.status;
           stage = mergedRun.stage;
+          effectiveProgress = mergedRun.progress;
+          effectiveStartedAt = mergedRun.started_at;
+          effectiveUpdatedAt = mergedRun.updated_at;
+          effectiveActiveRun = mergedRun;
+          // Persist self-healed running state back to DB so the dashboard stays locked onto #113 without flicker
+          db.from("state")
+            .upsert([
+              { key: "generation_status", value: gr.status },
+              { key: "generation_stage", value: mergedRun.stage },
+              { key: "generation_progress", value: String(mergedRun.progress) },
+              { key: "generation_started_at", value: mergedRun.started_at },
+              { key: "generation_updated_at", value: new Date().toISOString() },
+            ])
+            .then(() => {})
+            .catch(() => {});
+        } else if (status === "idle" && gr.kind === "upload") {
+          status = gr.status;
+          stage = mergedRun.stage;
+          effectiveProgress = mergedRun.progress;
+          effectiveStartedAt = mergedRun.started_at;
+          effectiveUpdatedAt = mergedRun.updated_at;
+          effectiveActiveRun = mergedRun;
         }
       }
     }
@@ -2862,14 +2921,14 @@ async function overview(session?: any) {
   return {
     status,
     stage,
-    progress: status === "idle" ? 0 : progress,
-    started_at: status === "idle" ? (latest?.created_at || "") : startedAt,
-    updated_at: status === "idle" ? (latest?.created_at || "") : updatedAt,
+    progress: status === "idle" ? 0 : effectiveProgress,
+    started_at: status === "idle" ? (latest?.created_at || "") : effectiveStartedAt,
+    updated_at: status === "idle" ? (latest?.created_at || "") : effectiveUpdatedAt,
     trigger: state.generation_trigger || "",
     last_scheduled_run_at: state.last_scheduled_run_at || "",
     last_scheduled_status: state.last_scheduled_status || "",
     error: state.generation_error || (status === "failed" ? failure?.error || "" : ""),
-    active_run: activeRunPayload,
+    active_run: effectiveActiveRun,
     active_runs: activeRunsList,
     current_job: isGeneratingLive ? newlyCreatedRunJob : (active || latest),
     latest_job: latest,
@@ -3575,12 +3634,7 @@ async function handleTelegramWebhook(req: Request): Promise<Response> {
     await db.from("jobs").update({ status: "approved", error: null }).eq("id", jobId);
     try {
       await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: jobId, platform });
-      await db.from("state").upsert([
-        { key: "generation_status", value: "approved" },
-        { key: "generation_stage", value: `Approved on Telegram; publishing to ${targetLabel}` },
-        { key: "generation_updated_at", value: new Date().toISOString() },
-        { key: "current_job_id", value: jobId },
-      ]);
+      await setUploadStatusWithoutHidingActiveGen("approved", `Approved on Telegram; publishing to ${targetLabel}`, jobId);
       await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: `Approved! Publishing to ${targetLabel}…` });
       await tgCall("sendMessage", { chat_id: adminChat, text: `🚀 Approved! Starting publish to ${targetLabel} for:\n${job.title}` });
     } catch (err) {
@@ -4557,12 +4611,7 @@ async function completeManualUpload(body: any, actorUser?: any) {
       job_id: id,
       platform: dispatchPlatform,
     });
-    await db.from("state").upsert([
-      { key: "generation_status", value: "uploading" },
-      { key: "generation_stage", value: `Direct upload dispatched (${targets}) for "${title}"` },
-      { key: "generation_updated_at", value: now.toISOString() },
-      { key: "current_job_id", value: id },
-    ]);
+    await setUploadStatusWithoutHidingActiveGen("uploading", `Direct upload dispatched (${targets}) for "${title}"`, id);
     return { ok: true, job_id: id, message: `Uploaded to Cloudinary and started direct publish to ${targets}!` };
   }
 
