@@ -3316,9 +3316,7 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
 
 ${pacingMandate}`
         : isSpecificUserQuery
-        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${userSubject}
-
-${pacingMandate}`
+        ? rawBg || userSubject
         : "";
 
       const effectiveManualTopic = forced
@@ -7888,9 +7886,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
 
 ${pacingMandate}`
         : isSpecificSchedQuery
-        ? `USER REQUIRED TOPIC (write 100% about this exact topic ONLY — do NOT pick unrelated RSS headlines): ${schedSubject}
-
-${pacingMandate}`
+        ? bg || schedSubject
         : "";
 
       const effectiveManualTopic = forced
