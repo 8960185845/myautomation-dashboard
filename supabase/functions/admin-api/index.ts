@@ -3416,7 +3416,7 @@ async function analytics(body: any) {
           const rp = String(row.provider || "").toLowerCase();
           const rd = String(row.details || "");
           const matchesNumbered = prefixes.some((px) => rp === `${px}_${slotNum}`);
-          const matchesSingleSlot1 = slotNum === 1 && prefixes.includes(rp) && !/#[2-5]/.test(rd);
+          const matchesSingleSlot1 = slotNum === 1 && prefixes.includes(rp) && !/#[2-5]\b/.test(rd);
           const matchesDetailTag = prefixes.includes(rp) && new RegExp(`#${slotNum}\b`).test(rd);
           if (!matchesNumbered && !matchesSingleSlot1 && !matchesDetailTag) continue;
 
@@ -4066,10 +4066,20 @@ async function resend(jobId: string) {
       return [];
     }
   })();
-  const sourceText = sources
-    .slice(0, 8)
-    .map((s: any) => `• ${s.title} — ${s.url}`)
+  const realSources = (Array.isArray(sources) ? sources : []).filter(
+    (s: any) => s?.url && /^https?:\/\//i.test(String(s.url)) && !/studio\.local/i.test(String(s.url))
+  );
+  const sourceText = realSources
+    .slice(0, 6)
+    .map((s: any) => `• ${s.title || s.publisher || "Source"} — ${s.url}`)
     .join("\n");
+  const cleanJobDesc = String(job.description || "")
+    .split("\n")
+    .filter((ln) => !/studio\.local/i.test(ln))
+    .join("\n")
+    .replace(/\n{2,}Sources:\s*$/i, "")
+    .trim();
+  const sourcesSection = sourceText && !/Sources(?: & References)?:/i.test(cleanJobDesc) ? `\n\nSOURCES\n${sourceText}` : "";
   const keyboard: any[] = [];
   if (job.video_path?.startsWith("http")) keyboard.push([{ text: "Open video preview", url: job.video_path }]);
   keyboard.push([
@@ -4090,7 +4100,7 @@ async function resend(jobId: string) {
       }
       await telegram("sendMessage", {
         chat_id: rt.tgChat,
-        text: `${job.title}\n\nTargets: ${job.upload_target || "YouTube"} (${job.privacy_status})\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
+        text: `${job.title}\n\nTargets: ${job.upload_target || "YouTube"} (${job.privacy_status})\n\n${cleanJobDesc}${sourcesSection}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
         reply_markup: { inline_keyboard: keyboard },
       });
       delivered = true;
@@ -4109,7 +4119,7 @@ async function resend(jobId: string) {
   if (!delivered && rt.defaultTg) {
     await telegram("sendMessage", {
       chat_id: rt.defaultTg,
-      text: `${job.title}\n\nPrivacy after approval: ${job.privacy_status}\n\n${job.description}\n\nSOURCES\n${sourceText}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
+      text: `${job.title}\n\nPrivacy after approval: ${job.privacy_status}\n\n${cleanJobDesc}${sourcesSection}\n\nApproval expires: ${nextExpires}`.slice(0, 3900),
       reply_markup: { inline_keyboard: keyboard },
     });
   }
