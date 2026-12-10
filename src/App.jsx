@@ -434,11 +434,11 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
 const BASE_CINEMATIC_MODELS = [
   {
     value: "free-flux-cinema",
-    label: "Auto Free Motion Cinema · Pexels/Pixabay HD Video + HF LTX-Video + Flux Fallback (100% Free)",
+    label: "Topic-Locked Subject Photos + 9:16 AI Cinema Dolly-Zoom (100% Matched to Topic & Audio · Free)",
   },
   {
     value: "free-stock-video",
-    label: "100% Real Moving Footage · Zero-Key Wikimedia Video + Pixabay HD Clips (No Key Needed · Optional PIXABAY_API_KEY)",
+    label: "Verified HD Stock Motion Clips · Pexels / Pixabay 720p+ Vision-Checked (Optional PIXABAY_API_KEY)",
   },
   {
     value: "free-ltx-zerogpu",
