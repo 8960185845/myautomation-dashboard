@@ -434,19 +434,31 @@ function DurationPicker({ label = "Duration", value, onChange, disabled = false 
 const BASE_CINEMATIC_MODELS = [
   {
     value: "free-flux-cinema",
-    label: "Free Flux Photoreal 9:16 + Cinema Motion & SFX (100% Free · Recommended)",
+    label: "Auto Free Motion Cinema · Pexels/Pixabay HD Video + HF LTX-Video + Flux Fallback (100% Free)",
+  },
+  {
+    value: "free-stock-video",
+    label: "100% Real Moving Footage · Zero-Key Wikimedia Video + Pixabay HD Clips (No Key Needed · Optional PIXABAY_API_KEY)",
+  },
+  {
+    value: "free-ltx-zerogpu",
+    label: "Free True AI Video · Lightricks LTX-Video on HF ZeroGPU (Uses Free HF_TOKEN)",
+  },
+  {
+    value: "fal-ltx-fast",
+    label: "LTX-Video True AI Motion · fal-ai/ltx-video (Requires FAL_KEY · Ultra-cheap ~$0.02/clip)",
   },
   {
     value: "fal-wan-video",
-    label: "Wan 2.1 True AI Video · fal-ai/wan-t2v (Requires FAL_KEY · Low cost)",
+    label: "Alibaba Wan 2.6 True AI Cinema · fal-ai/wan (Requires FAL_KEY · Real dancing/acting motion)",
   },
   {
     value: "fal-kling-pro",
-    label: "Kling v2 Master Cinema · fal-ai/kling-video (Requires FAL_KEY · Ultra-real Reels)",
+    label: "Kling v2.1 Master Cinema · fal-ai/kling-video (Requires FAL_KEY · Best Hollywood motion)",
   },
   {
     value: "gemini-veo",
-    label: "Google Veo 2 · veo-2.0-generate-001 (Requires Paid GEMINI_API_KEY)",
+    label: "Google Veo 3 · veo-3.0-generate-001 (Requires Paid GEMINI_API_KEY)",
   },
 ];
 
