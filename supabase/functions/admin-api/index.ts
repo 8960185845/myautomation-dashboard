@@ -1711,8 +1711,8 @@ ${storyBackground || manualSeed || "Create a breathtaking, photorealistic vertic
 """
 ${creatorVoiceNote}
 Write ` + "`guidance`" + ` as a detailed, complete shot-by-shot ${duration}s 9:16 brief (650-1200 chars, COMPLETE sentences, never cut off) specifying:
-- Exact visual subject, setting, lens/lighting, and smooth camera motion across ${beatCount} shots
-- Natural spoken narrator hook + beat-by-beat emotional progression
+- Exact visual subjects/characters (keep consistent appearance across shots), setting, lens/lighting, and smooth camera motion across ${beatCount} shots
+- Dynamic voice casting based on story needs: if 2+ characters interact, specify which character speaks in each shot (each character gets their own distinct voice automatically); if single-narrator, write a gripping narrator arc
 - Strict photorealism with zero text overlays or watermarks.
 Return ONLY valid JSON:
 {
@@ -3896,6 +3896,8 @@ async function saveSchedule(body: any, session: any) {
     audio_language: nextAudioLanguage,
     subtitle_language: nextSubtitleLanguage,
     voice_id: nextVoiceId,
+    voice_speed: Number.isFinite(Number(body.voice_speed)) ? Math.max(0.75, Math.min(1.35, Number(body.voice_speed))) : Number(existingSettings.voice_speed ?? 1.05),
+    voice_pitch: Number.isFinite(Number(body.voice_pitch)) ? Math.max(-6, Math.min(6, Math.round(Number(body.voice_pitch)))) : Number(existingSettings.voice_pitch ?? 1),
     duration: nextDuration,
     privacy: nextPrivacy,
     llm_provider: nextProvider,
@@ -3917,6 +3919,8 @@ async function saveSchedule(body: any, session: any) {
     audio_language: nextAudioLanguage,
     subtitle_language: nextSubtitleLanguage,
     voice_id: nextVoiceId,
+    voice_speed: Number.isFinite(Number(body.voice_speed)) ? Math.max(0.75, Math.min(1.35, Number(body.voice_speed))) : Number(existingSettings.voice_speed ?? 1.05),
+    voice_pitch: Number.isFinite(Number(body.voice_pitch)) ? Math.max(-6, Math.min(6, Math.round(Number(body.voice_pitch)))) : Number(existingSettings.voice_pitch ?? 1),
     duration: nextDuration,
     privacy: nextPrivacy,
     llm_provider: nextProvider,
@@ -4027,6 +4031,8 @@ async function handleCronTick() {
       audio_language: sched.audio_language || s.audio_language || "English",
       subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
       voice_id: sched.voice_id ?? s.voice_id ?? "",
+      voice_speed: sched.voice_speed ?? s.voice_speed ?? 1.05,
+      voice_pitch: sched.voice_pitch ?? s.voice_pitch ?? 1,
       duration: sched.duration || s.duration || 45,
       privacy: sched.privacy || s.privacy || "private",
       llm_provider: sched.llm_provider || s.llm_provider || "groq",
@@ -4825,6 +4831,8 @@ Deno.serve(async (req) => {
             audio_language: sched.audio_language || s.audio_language || "English",
             subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
             voice_id: sched.voice_id ?? s.voice_id ?? "",
+            voice_speed: sched.voice_speed ?? s.voice_speed ?? 1.05,
+            voice_pitch: sched.voice_pitch ?? s.voice_pitch ?? 1,
             duration: sched.duration || s.duration || 45,
             privacy: sched.privacy || s.privacy || "private",
             llm_provider: sched.llm_provider || s.llm_provider || "groq",
@@ -5204,14 +5212,18 @@ Deno.serve(async (req) => {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
       return json({
         voices: [
-          { id: "en-in", name: "English India · Neerja (Expressive)", language: "English", provider: "Free Natural voice" },
-          { id: "en-in-m", name: "English India · Prabhat (Warm)", language: "English", provider: "Free Natural voice" },
-          { id: "en-gb", name: "English UK · Ryan", language: "English", provider: "Free Natural voice" },
-          { id: "en-us", name: "English US · Andrew", language: "English", provider: "Free Natural voice" },
-          { id: "hi", name: "Hindi India · Swara (Expressive)", language: "Hindi", provider: "Free Indian Neural" },
-          { id: "hi-in", name: "Hindi India · Madhur (Warm)", language: "Hindi", provider: "Free Indian Neural" },
-          { id: "hi-aarti", name: "Hindi India · Aarti (Conversational)", language: "Hindi", provider: "Free Indian Neural" },
-          { id: "hi-arjun", name: "Hindi India · Arjun (Clear Narrator)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "multi-auto", name: "🎭 Multi-Character Auto Cast (Distinct Voice Per Character + Narrator)", language: "Multilingual", provider: "Free Cinema Ensemble" },
+          { id: "en-in", name: "English India · Neerja (Expressive Female)", language: "English", provider: "Free Indian Neural" },
+          { id: "en-in-m", name: "English India · Prabhat (Warm Cinema Male)", language: "English", provider: "Free Indian Neural" },
+          { id: "en-cinema-m", name: "English Cinema · Christopher (Deep Movie Trailer Male)", language: "English", provider: "Free Cinema Neural" },
+          { id: "en-cinema-f", name: "English Cinema · Aria (Dramatic Storyteller Female)", language: "English", provider: "Free Cinema Neural" },
+          { id: "en-gb", name: "English UK · Ryan (Documentary Male)", language: "English", provider: "Free Natural voice" },
+          { id: "en-us", name: "English US · Andrew (Warm Narrator Male)", language: "English", provider: "Free Natural voice" },
+          { id: "hi", name: "Hindi India · Swara (Expressive Female)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-in", name: "Hindi India · Madhur (Deep Cinema / News Male)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-aarti", name: "Hindi India · Aarti (Warm Storyteller Female)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-arjun", name: "Hindi India · Arjun (Crisp Explainer Male)", language: "Hindi", provider: "Free Indian Neural" },
+          { id: "hi-rehaan", name: "Hindi Cinema · Rehaan (Deep Dramatic Male)", language: "Hindi", provider: "Free Cinema Neural" },
           ...data.map((v: any) => ({ ...v, provider: "ElevenLabs" })),
         ],
       });
