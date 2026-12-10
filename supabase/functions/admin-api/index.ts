@@ -2,18 +2,35 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
 
 const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallback;
-const origin = env("ALLOWED_ORIGIN", "https://8960185845.github.io");
-const cors = {
-  "Access-Control-Allow-Origin": origin,
+const configuredOrigins = env("ALLOWED_ORIGIN", "https://8960185845.github.io")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+const primaryOrigin = configuredOrigins[0] || "https://8960185845.github.io";
+let activeReqOrigin = primaryOrigin;
+
+function isAllowedRequestOrigin(reqOrigin: string | null): boolean {
+  if (!reqOrigin) return false;
+  const clean = reqOrigin.trim().replace(/\/+$/, "");
+  if (configuredOrigins.includes(clean)) return true;
+  // Allow user's Cloudflare Pages preview/production domains (`*.pages.dev`) if added or matching project slug
+  if (/^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(clean) && configuredOrigins.some((o) => o.endsWith(".pages.dev") || o.includes("8960185845.github.io"))) {
+    return true;
+  }
+  return false;
+}
+
+const getCorsHeaders = () => ({
+  "Access-Control-Allow-Origin": activeReqOrigin,
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cron-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   Vary: "Origin",
-};
+});
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...cors,
+      ...getCorsHeaders(),
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
@@ -22,11 +39,12 @@ const json = (body: unknown, status = 200) =>
     },
   });
 
-const ALLOWED_DURATIONS = [20, 30, 45, 60];
+const ALLOWED_DURATIONS = [20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600];
 const normalizeDuration = (val: unknown, fallback: number | "auto" = 45): number | "auto" => {
   const s = String(val ?? "").trim().toLowerCase();
   if (s === "auto" || s === "random" || s === "dynamic" || s === "0") return "auto";
-  const n = Number(val);
+  const n = Math.round(Number(val));
+  if (Number.isFinite(n) && n >= 20 && n <= 3600) return n;
   return ALLOWED_DURATIONS.includes(n) ? n : fallback;
 };
 const normalizeSubtitles = (val: unknown, fallback = "Hindi"): string => {
@@ -1223,6 +1241,64 @@ async function deleteInstagramMedia(body: any, session?: any) {
   };
 }
 
+async function setUploadStatusWithoutHidingActiveGen(nextUploadStatus: string, stageMsg: string, jobId: string) {
+  const { data: stRows = [] } = await db
+    .from("state")
+    .select("key,value")
+    .in("key", ["generation_status", "generation_updated_at"]);
+  const stMap = Object.fromEntries((stRows || []).map((r: any) => [r.key, r.value]));
+  const curStatus = String(stMap.generation_status || "idle");
+  const curUpdatedMs = stMap.generation_updated_at ? new Date(stMap.generation_updated_at).getTime() : 0;
+  const isFreshGenRunning =
+    ["queued", "running"].includes(curStatus) &&
+    curUpdatedMs > 0 &&
+    Date.now() - curUpdatedMs < 12 * 60_000;
+
+  if (isFreshGenRunning) {
+    // Keep `generation_status` / `generation_stage` focused on the actively generating video;
+    // the upload job's own DB row (`status: approved / uploading`) already renders as a parallel Uploading tab!
+    await db.from("state").upsert([{ key: "current_job_id", value: jobId }]);
+    return;
+  }
+  await db.from("state").upsert([
+    { key: "generation_status", value: nextUploadStatus },
+    { key: "generation_stage", value: stageMsg },
+    { key: "generation_updated_at", value: new Date().toISOString() },
+    { key: "current_job_id", value: jobId },
+  ]);
+}
+
+async function fetchLiveGithubActiveRuns(): Promise<any[]> {
+  if (!env("GITHUB_TOKEN") || !env("GITHUB_OWNER") || !env("GITHUB_REPOSITORY")) return [];
+  const base = `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}/actions/runs`;
+  const found: any[] = [];
+  for (const st of ["in_progress", "queued"]) {
+    try {
+      const res = await fetch(`${base}?status=${st}&per_page=8`, { headers: ghHeaders() });
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => ({}));
+      for (const r of data?.workflow_runs || []) {
+        const name = String(r?.name || "");
+        const disp = String(r?.display_title || name);
+        if (/deploy|pages/i.test(name)) continue;
+        const isUpload = /upload/i.test(name) || /upload-approved/i.test(String(r?.path || ""));
+        found.push({
+          gh_run_id: String(r.id),
+          kind: isUpload ? "upload" : "generate",
+          label: isUpload ? "Uploading" : "Generating",
+          title: disp.replace(/^(?:manual|schedule|workflow_dispatch):generate-video\s*·\s*/i, "").trim() || name,
+          status: st === "queued" ? "queued" : isUpload ? "uploading" : "running",
+          stage: st === "queued" ? "Queued on GitHub Actions runner" : `${isUpload ? "Uploading" : "Generating"} on GitHub Actions (#${r.run_number || ""})`,
+          progress: st === "queued" ? 8 : isUpload ? 90 : 52,
+          started_at: r.run_started_at || r.created_at || new Date().toISOString(),
+          updated_at: r.updated_at || r.created_at || new Date().toISOString(),
+        });
+      }
+    } catch {}
+  }
+  return found;
+}
+
 async function publishInstagramJob(jobId: string) {
   const { data: job } = await db
     .from("jobs")
@@ -1258,12 +1334,7 @@ async function publishInstagramJob(jobId: string) {
       .eq("id", jobId);
     throw err;
   }
-  await db.from("state").upsert([
-    { key: "generation_status", value: "uploading" },
-    { key: "generation_stage", value: `Instagram Reel publish dispatched for "${job.title}"` },
-    { key: "generation_updated_at", value: new Date().toISOString() },
-    { key: "current_job_id", value: jobId },
-  ]);
+  await setUploadStatusWithoutHidingActiveGen("uploading", `Instagram Reel publish dispatched for "${job.title}"`, jobId);
   return { ok: true, message: `Instagram Reel publish started for "${job.title}".` };
 }
 
@@ -1546,14 +1617,17 @@ async function generateIdea(body: any) {
   const cities = storyBackground ? [] : rawCities;
   const country = String(body.country || s.country || "IN").toUpperCase();
   const rawBriefText = `${body.manual_topic || ""} ${body.story_background || ""}`;
-  const briefSecMatch = rawBriefText.match(/\b(\d{1,3})\s*(?:s|sec|secs|second|seconds)\b/i);
+  const briefMinMatch = rawBriefText.match(/\b(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b/i);
+  const briefSecMatch = rawBriefText.match(/\b(\d{2,4})\s*(?:s|sec|secs|second|seconds)\b/i);
   const rawReqDur = body.duration ?? s.duration ?? 45;
   const isAutoDur = String(rawReqDur).toLowerCase() === "auto" || String(rawReqDur) === "0";
-  const duration = briefSecMatch
-    ? Math.max(15, Math.min(90, Number(briefSecMatch[1])))
+  const duration = briefMinMatch
+    ? Math.max(20, Math.min(600, Math.round(Number(briefMinMatch[1]) * 60)))
+    : briefSecMatch
+    ? Math.max(20, Math.min(600, Number(briefSecMatch[1])))
     : isAutoDur
     ? 45
-    : Number(rawReqDur || 45);
+    : Math.max(20, Math.min(600, Number(rawReqDur || 45)));
 
   const language = String(body.audio_language || s.audio_language || "English");
   const forcedHeadline = String(body.selected_headline || "").trim();
@@ -1582,7 +1656,7 @@ async function generateIdea(body: any) {
     ? `${cities.join(", ")} (${country})`
     : `Nationwide (${country})`;
 
-  const beatCount = duration <= 22 ? 4 : duration <= 35 ? 5 : duration <= 50 ? 6 : 8;
+  const beatCount = duration <= 22 ? 4 : duration <= 35 ? 5 : duration <= 50 ? 6 : duration <= 70 ? 8 : Math.min(36, Math.max(10, Math.round(duration / 8)));
   const wordTarget = `${Math.round(duration * 1.6)}-${Math.round(duration * 2.1)} words`;
   const headlinesBlock = headlines.length
     ? `\nLive verified headlines matching this topic (USE these real facts — NEVER invent fake movies, numbers, or streaming playlists):\n${headlines
@@ -2655,10 +2729,13 @@ async function overview(session?: any) {
       ? scopedJobs.find((j: any) => new Date(j.created_at || 0).getTime() >= startedMs - 5000 && !["uploaded", "failed", "rejected", "expired"].includes(j.status)) || null
       : null;
 
+  const fullOwnerMap = await getJobOwnershipMap().catch(() => ({} as Record<string, JobOwnerMeta>));
+
   const activeRunPayload = isGeneratingLive
     ? {
         id: newlyCreatedRunJob?.id || `live-gen-${startedAt || "now"}`,
         kind: "generate",
+        label: "Generating",
         title: newlyCreatedRunJob?.title || activeMeta?.title || activeMeta?.topic || stage,
         topic: newlyCreatedRunJob?.topic || activeMeta?.source_type || state.generation_trigger || "Video generation",
         status,
@@ -2674,12 +2751,14 @@ async function overview(session?: any) {
         voice_label: newlyCreatedRunJob?.voice_label || activeMeta?.voice_label || "",
         visual_mode: activeMeta?.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : (newlyCreatedRunJob?.visual_mode || ""),
         upload_target: activeMeta?.upload_target || "",
-        username: activeMeta?.username || null,
+        username: activeMeta?.username || (newlyCreatedRunJob?.id ? fullOwnerMap[String(newlyCreatedRunJob.id)]?.username : null) || null,
+        user_role: activeMeta?.user_role || null,
       }
     : isUploadingLive && uploadingOrApprovedJob
     ? {
         id: uploadingOrApprovedJob.id,
         kind: "upload",
+        label: "Uploading",
         title: uploadingOrApprovedJob.title,
         topic: uploadingOrApprovedJob.topic || "Publishing",
         status,
@@ -2692,8 +2771,93 @@ async function overview(session?: any) {
         privacy_status: uploadingOrApprovedJob.privacy_status || "",
         voice_label: uploadingOrApprovedJob.voice_label || "",
         visual_mode: uploadingOrApprovedJob.visual_mode || "",
+        username: fullOwnerMap[String(uploadingOrApprovedJob.id)]?.username || null,
       }
     : null;
+
+  // Build unified server-side `active_runs` list so 5s Overview polling shows identical tabs for Superadmin (all runs),
+  // Viewer (all runs read-only), and Operator (strictly their own runs + awaiting_approval drafts)!
+  const activeRunsList: any[] = [];
+  if (activeRunPayload) {
+    activeRunsList.push(activeRunPayload);
+  }
+
+  // Self-healing live GitHub Actions check:
+  // If `upload-approved.yml` finished first and reset `state.generation_status` to `"idle"` while `generate-video.yml`
+  // is STILL running on GitHub Actions (or if both workflows are running simultaneously), surface every live GitHub run!
+  const activeMetaStartedMs = activeMeta?.started_at ? new Date(activeMeta.started_at).getTime() : 0;
+  const recentDispatchMayStillRun =
+    status === "idle" && activeMetaStartedMs > 0 && Date.now() - activeMetaStartedMs < 18 * 60_000;
+  const shouldProbeGhLive =
+    session?.user?.role !== "operator" &&
+    (recentDispatchMayStillRun || isUploadingLive || isGeneratingLive);
+
+  if (shouldProbeGhLive) {
+    const ghLiveRuns = await fetchLiveGithubActiveRuns();
+    for (const gr of ghLiveRuns) {
+      const alreadyCovered = activeRunsList.some((r) => r.kind === gr.kind);
+      if (!alreadyCovered) {
+        const mergedRun =
+          gr.kind === "generate" && activeMeta
+            ? {
+                id: `gh-${gr.gh_run_id}`,
+                kind: "generate",
+                label: "Generating",
+                title: activeMeta.title || activeMeta.topic || gr.title,
+                topic: activeMeta.source_type || "Video generation",
+                status: gr.status,
+                stage: gr.stage,
+                progress: progress > 0 && progress < 100 ? progress : gr.progress,
+                started_at: activeMeta.started_at || gr.started_at,
+                updated_at: gr.updated_at,
+                narration_language: activeMeta.narration_language || "",
+                subtitle_language: activeMeta.subtitle_language || "",
+                privacy_status: activeMeta.privacy_status || "",
+                llm_provider: activeMeta.llm_provider || "",
+                llm_model: activeMeta.llm_model || "",
+                voice_label: activeMeta.voice_label || "",
+                visual_mode: activeMeta.ai_film_mode ? `100% AI Film (${activeMeta.cinematic_model || "cinema"})` : "",
+                upload_target: activeMeta.upload_target || "",
+                username: activeMeta.username || null,
+              }
+            : {
+                id: `gh-${gr.gh_run_id}`,
+                ...gr,
+              };
+        activeRunsList.unshift(mergedRun);
+        if (status === "idle" && gr.kind === "generate") {
+          status = gr.status;
+          stage = mergedRun.stage;
+        }
+      }
+    }
+  }
+
+  for (const j of scopedJobs) {
+    if (["queued", "running", "uploading", "approved", "awaiting_approval"].includes(j.status)) {
+      if (activeRunsList.some((r) => String(r.id) === String(j.id))) continue;
+      const isUp = ["uploading", "approved"].includes(j.status);
+      const isAwait = j.status === "awaiting_approval";
+      activeRunsList.push({
+        id: j.id,
+        kind: isUp ? "upload" : isAwait ? "approval" : "generate",
+        label: isUp ? "Uploading" : isAwait ? "Awaiting approval" : "Generating",
+        title: j.title || j.topic || "Video job",
+        topic: j.topic || "Video job",
+        status: j.status,
+        stage: isUp ? `Uploading: ${j.title || "video"}` : isAwait ? `Ready for review & approval` : (j.title || j.status),
+        progress: isUp ? 92 : isAwait ? 100 : 45,
+        started_at: j.created_at,
+        updated_at: j.created_at,
+        narration_language: j.narration_language || "",
+        subtitle_language: j.subtitle_language || "",
+        privacy_status: j.privacy_status || "",
+        voice_label: j.voice_label || "",
+        visual_mode: j.visual_mode || "",
+        username: fullOwnerMap[String(j.id)]?.username || null,
+      });
+    }
+  }
 
   return {
     status,
@@ -2706,6 +2870,7 @@ async function overview(session?: any) {
     last_scheduled_status: state.last_scheduled_status || "",
     error: state.generation_error || (status === "failed" ? failure?.error || "" : ""),
     active_run: activeRunPayload,
+    active_runs: activeRunsList,
     current_job: isGeneratingLive ? newlyCreatedRunJob : (active || latest),
     latest_job: latest,
     schedule: s.schedule || { enabled: false, time: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timezone: "Asia/Kolkata" },
@@ -3130,12 +3295,7 @@ async function approveAndUploadJob(jobId: string) {
     await db.from("jobs").update({ status: "upload_failed", error: msg }).eq("id", job.id);
     throw err;
   }
-  await db.from("state").upsert([
-    { key: "generation_status", value: "approved" },
-    { key: "generation_stage", value: `Approved in Studio; upload dispatched for "${job.title}"` },
-    { key: "generation_updated_at", value: now },
-    { key: "current_job_id", value: job.id },
-  ]);
+  await setUploadStatusWithoutHidingActiveGen("approved", `Approved in Studio; upload dispatched for "${job.title}"`, job.id);
   const targets = [
     job.publish_to_youtube !== false ? "YouTube" : "",
     job.publish_to_instagram ? "Instagram Reels" : "",
@@ -3231,12 +3391,7 @@ async function retryUpload(jobId: string) {
   await githubDispatch(env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml"), { job_id: job.id });
   const now = new Date().toISOString();
   await db.from("jobs").update({ status: "approved", error: null }).eq("id", job.id);
-  await db.from("state").upsert([
-    { key: "generation_status", value: "approved" },
-    { key: "generation_stage", value: `YouTube upload dispatched for "${job.title}"` },
-    { key: "generation_updated_at", value: now },
-    { key: "current_job_id", value: job.id },
-  ]);
+  await setUploadStatusWithoutHidingActiveGen("approved", `YouTube upload dispatched for "${job.title}"`, job.id);
   return { ok: true, message: `YouTube upload workflow started for "${job.title}".` };
 }
 
@@ -4282,7 +4437,7 @@ async function manualYoutubeUploadInit(body: any, req: Request) {
       "Content-Type": "application/json; charset=UTF-8",
       "X-Upload-Content-Type": "video/mp4",
       ...(fileSize > 0 ? { "X-Upload-Content-Length": String(fileSize) } : {}),
-      Origin: req.headers.get("origin") || origin,
+      Origin: req.headers.get("origin") || activeReqOrigin,
     },
     body: JSON.stringify({
       snippet: { title, description, categoryId: "25", tags: ["shorts", "arshadmediastudio"] },
@@ -4414,7 +4569,11 @@ async function completeManualUpload(body: any, actorUser?: any) {
 }
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const incomingOrigin = req.headers.get("origin");
+  activeReqOrigin = isAllowedRequestOrigin(incomingOrigin)
+    ? incomingOrigin!.trim().replace(/\/+$/, "")
+    : primaryOrigin;
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: getCorsHeaders() });
   const reqUrl = new URL(req.url);
 
   if (reqUrl.searchParams.get("webhook") === "whatsapp") {
@@ -4445,7 +4604,7 @@ Deno.serve(async (req) => {
       return json(await handleCronTick());
     }
 
-    if (req.headers.get("origin") !== origin) return json({ error: "Not allowed." }, 403);
+    if (!isAllowedRequestOrigin(req.headers.get("origin"))) return json({ error: "Origin not allowed. Add your domain to ALLOWED_ORIGIN." }, 403);
 
     body.__device_hash = await hmac(`${String(body.device?.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET"));
     if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
