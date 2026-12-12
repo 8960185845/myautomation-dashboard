@@ -1122,28 +1122,57 @@ const openRegenerateModal = (jobObj) => {
   window.dispatchEvent(new CustomEvent("studio:open-regenerate", { detail: jobObj }));
 };
 
-function RegenerateJobModal({ session, notify, onDone }) {
+function RegenerateJobModal({ session, settings, jobs = [], notify, onDone }) {
   const [targetJob, setTargetJob] = useState(null);
   const [mode, setMode] = useState("same_topic");
+  const [aiFilmMode, setAiFilmMode] = useState(false);
   const [topicDraft, setTopicDraft] = useState("");
+  const [guidanceDraft, setGuidanceDraft] = useState("");
   const [extraNote, setExtraNote] = useState("");
   const [audioLang, setAudioLang] = useState("Hindi");
   const [subLang, setSubLang] = useState("Hindi");
+  const [duration, setDuration] = useState(45);
+  const [llmProvider, setLlmProvider] = useState("groq");
+  const [llmModel, setLlmModel] = useState("openai/gpt-oss-120b");
   const [singleImg, setSingleImg] = useState(false);
   const [replaceOld, setReplaceOld] = useState(true);
+  const [ideaBusy, setIdeaBusy] = useState(false);
+  const [ideaPreview, setIdeaPreview] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const jobsRef = useRef(jobs);
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    jobsRef.current = jobs;
+    settingsRef.current = settings;
+  }, [jobs, settings]);
 
   useEffect(() => {
     const handler = (ev) => {
-      const j = ev?.detail;
-      if (!j?.id) return;
-      const cleanTopic = (j.topic && j.topic !== "Automatic topic" ? j.topic : j.title) || "";
-      setTargetJob(j);
-      setMode("same_topic");
+      const rawJ = ev?.detail;
+      if (!rawJ?.id) return;
+      const fullJ = (jobsRef.current || []).find((x) => String(x.id) === String(rawJ.id)) || rawJ;
+      const s = settingsRef.current || {};
+      const cleanTopic = (fullJ.topic && fullJ.topic !== "Automatic topic" ? fullJ.topic : fullJ.title) || "";
+      const isFilm = fullJ.visual_mode === "100% AI Film" || Boolean(fullJ.cinematic_model);
+      const looksCreative = isFilm || isPureCreativeFictionIntent(`${cleanTopic} ${fullJ.title || ""}`);
+      const prov = fullJ.llm_provider || s.llm_provider || "groq";
+      const mod = fullJ.llm_model ? String(fullJ.llm_model).split(" (")[0].trim() : getModelForProvider(prov, s);
+      const words = String(fullJ.script || "").trim().split(/\s+/).filter(Boolean).length;
+      const estDur = words >= 40 ? Math.max(25, Math.min(300, Math.round((words / 135) * 60))) : parseDurationChoice(s.duration ?? 45);
+
+      setTargetJob(fullJ);
+      setMode(looksCreative ? "new_story" : "same_topic");
+      setAiFilmMode(isFilm);
       setTopicDraft(cleanTopic);
+      setGuidanceDraft("");
       setExtraNote("");
-      setAudioLang(["English", "Hindi"].includes(j.narration_language) ? j.narration_language : "Hindi");
-      setSubLang(["English", "Hindi", "None"].includes(j.subtitle_language) ? j.subtitle_language : "Hindi");
+      setIdeaPreview(null);
+      setAudioLang(["English", "Hindi"].includes(fullJ.narration_language) ? fullJ.narration_language : (s.audio_language || "Hindi"));
+      setSubLang(["English", "Hindi", "None"].includes(fullJ.subtitle_language) ? fullJ.subtitle_language : (s.subtitle_language || "Hindi"));
+      setDuration(estDur);
+      setLlmProvider(prov);
+      setLlmModel(mod);
       setSingleImg(false);
       setReplaceOld(true);
     };
@@ -1153,26 +1182,112 @@ function RegenerateJobModal({ session, notify, onDone }) {
 
   if (!targetJob) return null;
 
+  const providerConfig = buildProviderConfig(settings || {});
+  const activeProvCfg = providerConfig[llmProvider] || BASE_PROVIDER_CONFIG.groq;
+  const oldStoryAvoid = `${targetJob.title || ""} — ${String(targetJob.script || "").slice(0, 220)}`.trim();
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setIdeaPreview(null);
+    setGuidanceDraft("");
+    const origTopic = (targetJob.topic && targetJob.topic !== "Automatic topic" ? targetJob.topic : targetJob.title) || "";
+    if (nextMode === "new_trending") {
+      setTopicDraft("");
+    } else if (!topicDraft.trim()) {
+      setTopicDraft(origTopic);
+    }
+  };
+
+  const handleGenerateRegenIdea = async (forcedHeadline = "") => {
+    const forced = typeof forcedHeadline === "string" ? forcedHeadline.trim() : "";
+    setIdeaBusy(true);
+    try {
+      const effDur = parseBriefDurationOverride(`${topicDraft} ${extraNote}`, duration);
+      if (effDur !== duration) setDuration(effDur);
+
+      const seedText =
+        forced ||
+        (mode === "new_trending"
+          ? topicDraft.trim()
+          : [topicDraft.trim(), extraNote.trim()].filter(Boolean).join(" — "));
+      const pacingMandate = buildDurationPacingDirective(effDur, audioLang, aiFilmMode, seedText);
+      const isCreative = aiFilmMode || mode === "new_story" || isPureCreativeFictionIntent(seedText);
+
+      const res = await callApi(
+        "generate_idea",
+        {
+          target: "generate",
+          regenerate_mode: forced ? "same_topic" : mode,
+          avoid_previous_story: oldStoryAvoid,
+          previous_script_context: mode === "same_topic" ? String(targetJob.script || "").slice(0, 500) : "",
+          ai_film_mode: aiFilmMode,
+          selected_headline: forced,
+          story_background: isCreative ? `${seedText}\n\n${pacingMandate}` : (mode === "new_trending" ? "" : seedText),
+          manual_topic: forced || (mode === "new_trending" ? topicDraft.trim() : topicDraft.trim()),
+          current_guidance: pacingMandate,
+          cities: mode === "new_trending" && !topicDraft.trim() ? parseCities(settings) : [],
+          country: settings?.country || "IN",
+          duration: effDur === "auto" ? "auto" : Number(effDur || 45),
+          duration_mode: effDur === "auto" ? "auto" : "fixed",
+          require_live_search: !isCreative,
+          audio_language: audioLang,
+          llm_provider: llmProvider,
+          llm_model: llmModel,
+        },
+        session
+      );
+
+      const nextTopic = forced || res.topic || topicDraft;
+      const nextGuid = String(res.guidance || "").trim();
+      setIdeaPreview({
+        provider: res.provider || llmProvider,
+        model: res.model || llmModel,
+        headlines: aiFilmMode ? [] : res.headlines || [],
+      });
+      if (nextTopic) setTopicDraft(nextTopic);
+      if (nextGuid) setGuidanceDraft(nextGuid);
+      notify(
+        mode === "new_story"
+          ? `✨ Brand-new AI story crafted (${res.provider || llmProvider})! Review below or click Regenerate.`
+          : mode === "new_trending"
+          ? `⚡ Fresh trending story ready (${res.provider || llmProvider})!`
+          : `🎯 Polished AI script ready (${res.provider || llmProvider})!`
+      );
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIdeaBusy(false);
+    }
+  };
+
   const submitRegen = async (e) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const pickTrending = mode === "new_trending";
+      const isAutoDur = duration === "auto" || String(duration) === "0";
       const res = await callApi(
         "regenerate_job",
         {
           job_id: targetJob.id,
-          pick_new_trending: pickTrending,
-          topic: pickTrending ? "" : topicDraft.trim(),
+          regen_mode: mode,
+          pick_new_trending: mode === "new_trending" && !topicDraft.trim(),
+          ai_film_mode: aiFilmMode,
+          topic: topicDraft.trim(),
+          guidance: guidanceDraft.trim(),
           extra_guidance: extraNote.trim(),
           audio_language: audioLang,
           subtitle_language: subLang,
+          duration: isAutoDur ? "auto" : Math.max(20, Number(duration || 45)),
+          llm_provider: llmProvider,
+          llm_model: llmModel,
           single_image: singleImg,
           replace_old_draft: replaceOld,
         },
         session
       );
-      const runTitle = pickTrending ? "Fresh trending video" : topicDraft.trim() || targetJob.title || "Regenerated video";
+      const runTitle =
+        topicDraft.trim() ||
+        (mode === "new_trending" ? "Fresh trending video" : targetJob.title || "Regenerated video");
       recordTrackedRun({
         id: `regen-${Date.now()}`,
         kind: "generate",
@@ -1202,34 +1317,36 @@ function RegenerateJobModal({ session, notify, onDone }) {
         position: "fixed",
         inset: 0,
         zIndex: 10005,
-        background: "rgba(9, 13, 24, 0.68)",
+        background: "rgba(15, 23, 42, 0.62)",
         backdropFilter: "blur(6px)",
         WebkitBackdropFilter: "blur(6px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "20px",
+        padding: "16px",
       }}
-      onClick={() => !submitting && setTargetJob(null)}
+      onClick={() => !submitting && !ideaBusy && setTargetJob(null)}
     >
-      <form
+      <div
         className="modal-card"
         style={{
-          maxWidth: "540px",
+          maxWidth: "660px",
           width: "100%",
-          padding: "24px",
+          maxHeight: "90vh",
+          overflowY: "auto",
+          padding: "22px 24px",
           borderRadius: "16px",
-          boxShadow: "0 24px 60px rgba(15, 23, 42, 0.36)",
-          border: "1px solid var(--line, #e2e8f0)",
-          display: "grid",
-          gap: "12px",
+          background: "var(--surface, #ffffff)",
+          border: "1px solid var(--line, #dbe3f0)",
+          boxShadow: "0 24px 64px rgba(15, 23, 42, 0.34)",
         }}
         onClick={(e) => e.stopPropagation()}
-        onSubmit={submitRegen}
       >
-        <div className="modal-head" style={{ marginBottom: "2px" }}>
+        <div className="modal-head" style={{ marginBottom: "12px" }}>
           <div>
-            <span className="section-label" style={{ display: "block", marginBottom: "4px" }}>REGENERATE DRAFT</span>
+            <span className="section-label" style={{ display: "block", marginBottom: "3px" }}>
+              AI DRAFT REGENERATION STUDIO
+            </span>
             <h3 style={{ margin: 0 }}>🔄 Regenerate Video</h3>
           </div>
           <button
@@ -1237,90 +1354,308 @@ function RegenerateJobModal({ session, notify, onDone }) {
             className="toast-close"
             disabled={submitting}
             onClick={() => setTargetJob(null)}
-            style={{ fontSize: "1.35rem", lineHeight: 1 }}
+            aria-label="Close modal"
           >
             ×
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className={mode === "same_topic" ? "primary compact-btn" : "secondary compact-btn"}
-            onClick={() => setMode("same_topic")}
-          >
-            🎯 Fresh take on this topic
-          </button>
-          <button
-            type="button"
-            className={mode === "new_trending" ? "primary compact-btn" : "secondary compact-btn"}
-            onClick={() => setMode("new_trending")}
-          >
-            ⚡ Pick a brand-new trending topic
-          </button>
+        <div
+          style={{
+            padding: "10px 13px",
+            borderRadius: "11px",
+            border: "1px solid var(--line, #e2e8f0)",
+            background: "var(--surface-subtle, rgba(148,163,184,0.08))",
+            marginBottom: "14px",
+            fontSize: "0.82rem",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <strong style={{ fontSize: "0.88rem" }}>{targetJob.title || "Current pending draft"}</strong>
+            <span
+              style={{
+                padding: "2px 9px",
+                borderRadius: "999px",
+                fontSize: "0.73rem",
+                fontWeight: 700,
+                background: aiFilmMode ? "rgba(124,58,237,0.14)" : "rgba(37,99,235,0.12)",
+                color: aiFilmMode ? "#6d28d9" : "#1d4ed8",
+              }}
+            >
+              {aiFilmMode ? "🎬 100% AI Film" : "📱 9:16 Short"}
+            </span>
+          </div>
+          {targetJob.script && (
+            <details style={{ marginTop: "6px" }}>
+              <summary style={{ cursor: "pointer", fontSize: "0.77rem", color: "var(--muted, #64748b)", fontWeight: 600 }}>
+                ▸ View current draft script ({String(targetJob.script).trim().split(/\s+/).length} words)
+              </summary>
+              <p
+                className="muted"
+                style={{
+                  margin: "6px 0 0",
+                  padding: "8px 10px",
+                  borderRadius: "8px",
+                  background: "var(--surface, #ffffff)",
+                  border: "1px solid var(--line, #e2e8f0)",
+                  whiteSpace: "pre-line",
+                  maxHeight: "110px",
+                  overflowY: "auto",
+                  fontSize: "0.78rem",
+                  lineHeight: 1.45,
+                }}
+              >
+                {targetJob.script}
+              </p>
+            </details>
+          )}
         </div>
 
-        {mode === "same_topic" && (
-          <label style={{ display: "grid", gap: "5px", fontSize: "0.85rem", fontWeight: 600 }}>
-            Topic / story subject
+        <form onSubmit={submitRegen}>
+          <div className="segmented" style={{ marginBottom: "8px" }}>
+            <button
+              type="button"
+              className={mode === "same_topic" ? "active" : ""}
+              onClick={() => switchMode("same_topic")}
+            >
+              🎯 Polish This Story
+            </button>
+            <button
+              type="button"
+              className={mode === "new_story" ? "active" : ""}
+              onClick={() => switchMode("new_story")}
+            >
+              ✨ New AI Story (Same Theme)
+            </button>
+            <button
+              type="button"
+              className={mode === "new_trending" ? "active" : ""}
+              onClick={() => switchMode("new_trending")}
+            >
+              ⚡ New Trending News
+            </button>
+          </div>
+
+          <small
+            className="muted"
+            style={{
+              display: "block",
+              marginBottom: "12px",
+              padding: "7px 11px",
+              borderRadius: "8px",
+              background: "rgba(37, 99, 235, 0.06)",
+              border: "1px solid rgba(37, 99, 235, 0.18)",
+              lineHeight: 1.4,
+            }}
+          >
+            {mode === "same_topic"
+              ? "🎯 Keeps the same topic & core facts, rewrites a sharper script hook/pacing, and generates brand-new 9:16 visuals."
+              : mode === "new_story"
+              ? "✨ Invents a 100% brand-new protagonist, new plot, new title, and new 9:16 visuals on your theme (never repeats the current draft's story!)."
+              : "⚡ Skips this draft's topic completely and picks a brand-new live trending news story."}
+          </small>
+
+          <label>
+            {mode === "new_story"
+              ? "Story theme / genre seed (AI invents a brand-new story & character from this)"
+              : mode === "new_trending"
+              ? "Optional topic filter (leave blank for automatic top trending news, or click ✨ Generate AI Idea)"
+              : "Story topic / headline"}
             <input
-              required
+              required={mode !== "new_trending"}
               maxLength="160"
               value={topicDraft}
               onChange={(e) => setTopicDraft(e.target.value)}
-              placeholder="Enter or tweak topic…"
+              placeholder={
+                mode === "new_story"
+                  ? "Example: 1990s Indian village motivational struggle story…"
+                  : mode === "new_trending"
+                  ? "Leave blank to auto-pick a fresh trending story…"
+                  : "Enter or tweak story topic…"
+              }
             />
           </label>
-        )}
 
-        <label style={{ display: "grid", gap: "5px", fontSize: "0.85rem", fontWeight: 600 }}>
-          Optional improvement direction (leave blank for instant fresh script &amp; 9:16 visuals)
-          <textarea
-            rows={2}
-            maxLength="600"
-            value={extraNote}
-            onChange={(e) => setExtraNote(e.target.value)}
-            placeholder="Example: Make the opening 3-second hook stronger, use close-up lantern visuals…"
-          />
-        </label>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-          <label style={{ display: "grid", gap: "5px", fontSize: "0.84rem", fontWeight: 600 }}>
-            Audio language
-            <select value={audioLang} onChange={(e) => setAudioLang(e.target.value)}>
-              <option value="Hindi">Hindi</option>
-              <option value="English">English</option>
-            </select>
+          <label style={{ marginTop: "10px" }}>
+            Optional direction / tweak note
+            <input
+              maxLength="500"
+              value={extraNote}
+              onChange={(e) => setExtraNote(e.target.value)}
+              placeholder={
+                mode === "new_story"
+                  ? "Optional: e.g. Make it about a railway tea-seller's son studying at night…"
+                  : "Optional: e.g. Stronger 3-second curiosity hook, close-up visuals, faster pacing…"
+              }
+            />
           </label>
-          <label style={{ display: "grid", gap: "5px", fontSize: "0.84rem", fontWeight: 600 }}>
-            Subtitles
-            <select value={subLang} onChange={(e) => setSubLang(e.target.value)}>
-              <option value="Hindi">Hindi</option>
-              <option value="English">English</option>
-              <option value="None">None (clean)</option>
-            </select>
-          </label>
-        </div>
 
-        <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
-          <input type="checkbox" checked={singleImg} onChange={(e) => setSingleImg(e.target.checked)} />
-          <span>Single hero image across full video (unchecked = multi-scene 1:1 visuals)</span>
-        </label>
+          <div className="idea-field-block" style={{ marginTop: "12px" }}>
+            <div className="idea-header-row">
+              <span style={{ fontWeight: 600, fontSize: "0.88rem" }}>
+                {aiFilmMode ? "AI Cinematic Shot Blueprint" : "AI Script & Visual Blueprint"}{" "}
+                <span className="optional">(click ✨ to preview &amp; edit before regenerating)</span>
+              </span>
+              <button
+                type="button"
+                className="ai-idea-btn"
+                disabled={ideaBusy || submitting}
+                onClick={() => handleGenerateRegenIdea("")}
+              >
+                {ideaBusy
+                  ? "✨ Writing with AI…"
+                  : aiFilmMode
+                  ? "🎬 Generate AI Film Prompt"
+                  : mode === "new_story"
+                  ? "✨ Invent New AI Story"
+                  : "✨ Generate AI Idea"}
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              maxLength="2000"
+              value={guidanceDraft}
+              onChange={(e) => setGuidanceDraft(e.target.value)}
+              placeholder={
+                mode === "new_story"
+                  ? "Click '✨ Invent New AI Story' above to preview & edit a brand-new protagonist and plot right here—or leave blank and click Regenerate Now to let the worker AI invent it automatically…"
+                  : "Click '✨ Generate AI Idea' above to preview & edit the AI script blueprint right here—or leave blank for automatic AI regeneration…"
+              }
+            />
+            {ideaPreview && (
+              <div className="ai-idea-box" style={{ marginTop: "6px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <small style={{ fontWeight: 600 }}>
+                    ✨ Crafted by <strong>{ideaPreview.provider}</strong>
+                    {ideaPreview.model ? <> · <code>{ideaPreview.model}</code></> : null}
+                  </small>
+                  <button
+                    type="button"
+                    className="text-action"
+                    style={{ padding: 0, fontSize: "0.78rem" }}
+                    onClick={() => setIdeaPreview(null)}
+                  >
+                    Hide
+                  </button>
+                </div>
+                {Array.isArray(ideaPreview.headlines) && ideaPreview.headlines.length > 0 && (
+                  <div className="headline-pills">
+                    <small className="muted">Or switch to another live trending headline:</small>
+                    {ideaPreview.headlines.slice(0, 4).map((hl) => (
+                      <button
+                        type="button"
+                        key={hl}
+                        className="headline-pill"
+                        disabled={ideaBusy}
+                        onClick={() => handleGenerateRegenIdea(hl)}
+                      >
+                        📰 {hl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
-        <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
-          <input type="checkbox" checked={replaceOld} onChange={(e) => setReplaceOld(e.target.checked)} />
-          <span>Replace &amp; clean up old pending draft from Studio &amp; Cloudinary</span>
-        </label>
+          <div className="two-col" style={{ marginTop: "12px" }}>
+            <label>
+              Audio language
+              <select value={audioLang} onChange={(e) => setAudioLang(e.target.value)}>
+                <option value="Hindi">Hindi</option>
+                <option value="English">English</option>
+              </select>
+            </label>
+            <label>
+              Subtitles / captions
+              <select value={subLang} onChange={(e) => setSubLang(e.target.value)}>
+                <option value="Hindi">Hindi</option>
+                <option value="English">English</option>
+                <option value="None">None (No captions)</option>
+              </select>
+            </label>
+            <label>
+              AI Writer
+              <select
+                value={llmProvider}
+                onChange={(e) => {
+                  const nextP = e.target.value;
+                  setLlmProvider(nextP);
+                  setLlmModel(getModelForProvider(nextP, settings || {}));
+                }}
+              >
+                {Object.entries(providerConfig).map(([k, cfg]) => (
+                  <option value={k} key={k}>{cfg.label}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {activeProvCfg.label} model
+              <input
+                list="regen-provider-models"
+                value={llmModel}
+                onChange={(e) => setLlmModel(e.target.value)}
+              />
+              <datalist id="regen-provider-models">
+                {(activeProvCfg.models || []).map((m) => (
+                  <option value={m.value} key={m.value}>{m.label}</option>
+                ))}
+              </datalist>
+            </label>
+            <DurationPicker
+              label="Target duration"
+              value={duration}
+              onChange={(val) => setDuration(val)}
+            />
+            <label style={{ justifyContent: "end" }}>
+              Render mode
+              <select
+                value={aiFilmMode ? "film" : "short"}
+                onChange={(e) => setAiFilmMode(e.target.value === "film")}
+              >
+                <option value="short">📱 Standard 9:16 Short</option>
+                <option value="film">🎬 100% AI Cinematic Film</option>
+              </select>
+            </label>
+          </div>
 
-        <div className="button-row form-actions-row" style={{ marginTop: "4px", justifyContent: "flex-end", gap: "8px" }}>
-          <button type="button" className="secondary" disabled={submitting} onClick={() => setTargetJob(null)}>
-            Cancel
-          </button>
-          <button type="submit" className="primary" disabled={submitting}>
-            {submitting ? "Starting regeneration…" : "🔄 Regenerate Now"}
-          </button>
-        </div>
-      </form>
+          <div
+            style={{
+              marginTop: "12px",
+              padding: "10px 12px",
+              borderRadius: "10px",
+              border: "1px solid var(--line, #e2e8f0)",
+              background: "var(--surface-subtle, rgba(148,163,184,0.05))",
+              display: "grid",
+              gap: "6px",
+            }}
+          >
+            <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
+              <input type="checkbox" checked={singleImg} onChange={(e) => setSingleImg(e.target.checked)} />
+              <span>🖼️ Single hero image across full video (unchecked = multi-scene 1:1 visuals)</span>
+            </label>
+            <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
+              <input type="checkbox" checked={replaceOld} onChange={(e) => setReplaceOld(e.target.checked)} />
+              <span>🧹 Delete old pending draft + clean its video &amp; thumbnail from Cloudinary</span>
+            </label>
+          </div>
+
+          <div className="button-row form-actions-row" style={{ marginTop: "16px", justifyContent: "flex-end" }}>
+            <button type="button" className="secondary" disabled={submitting} onClick={() => setTargetJob(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={submitting || ideaBusy}>
+              {submitting
+                ? "Queuing regeneration…"
+                : mode === "new_story"
+                ? `✨ Generate New ${formatDurationTag(duration)} Story`
+                : mode === "new_trending"
+                ? `⚡ Generate Fresh Trending Video`
+                : `🔄 Regenerate ${formatDurationTag(duration)} Video`}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -1583,7 +1918,7 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
+  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary"].includes(action)
     ? 45000
     : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
@@ -5306,6 +5641,28 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             <span className="pill" style={{ background: "rgba(37,99,235,0.1)", color: "#1d4ed8", fontWeight: 600 }}>
               🔒 Personal workspace (@{user.username})
             </span>
+          )}
+          {user?.role === "superadmin" && (
+            <button
+              type="button"
+              className="secondary compact-btn"
+              disabled={working === "cleanup_cloudinary"}
+              title="Delete all stale/orphaned videos, thumbnails & empty folders from Cloudinary"
+              onClick={async () => {
+                setWorking("cleanup_cloudinary");
+                try {
+                  const res = await callApi("cleanup_cloudinary", {}, session);
+                  notify(res.message || "Cleaned stale videos & thumbnails from Cloudinary!");
+                  await reload();
+                } catch (e) {
+                  notify(e.message, "error");
+                } finally {
+                  setWorking("");
+                }
+              }}
+            >
+              {working === "cleanup_cloudinary" ? "Cleaning…" : "🧹 Clean Cloudinary"}
+            </button>
           )}
           {tab === "youtube" && user?.role === "superadmin" && (
             <>
@@ -12168,7 +12525,7 @@ function StudioAppInner() {
         </div>
       )}
 
-      <RegenerateJobModal session={session} notify={notify} onDone={() => load({}, false, true)} />
+      <RegenerateJobModal session={session} settings={store.settings} jobs={store.jobs} notify={notify} onDone={() => load({}, false, true)} />
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div
