@@ -1337,6 +1337,9 @@ async function deleteInstagramMedia(body: any, session?: any) {
 
   const isPureIgSync = String(job.id).startsWith("ig-") || job.topic === "Synced from Instagram";
   if (removeFromStudio || isPureIgSync) {
+    if (!isPureIgSync) {
+      await deleteCloudinaryJobAssets(job).catch(() => false);
+    }
     await db.from("jobs").delete().eq("id", jobId);
     return {
       ok: true,
@@ -1616,35 +1619,35 @@ async function sha1Hex(input: string): Promise<string> {
 }
 
 function extractCloudinaryPublicId(url: string): string | null {
-  if (!url || !url.includes("cloudinary.com")) return null;
-  const m = url.match(/\/(?:video|image)\/upload\/(?:v\d+\/)?(.+?)\.[a-zA-Z0-9]+(?:\?.*)?$/);
-  return m?.[1] || null;
+  const clean = String(url || "").split("?")[0].trim();
+  if (!clean || !clean.includes("cloudinary.com")) return null;
+  const m = clean.match(/\/(?:video|image|raw)\/upload\/(?:v\d+\/)?(.+)$/) || clean.match(/\/upload\/(?:v\d+\/)?(.+)$/);
+  if (!m?.[1]) return null;
+  let part = m[1];
+  if (part.includes("/arshad-media/") && !part.startsWith("arshad-media/")) {
+    part = "arshad-media/" + part.split("/arshad-media/")[1];
+  }
+  part = part.replace(/^v\d+\//, "").replace(/\.[a-zA-Z0-9]{2,5}$/, "");
+  return part || null;
 }
 
-async function deleteCloudinaryAsset(videoUrl?: string | null): Promise<boolean> {
-  const publicId = extractCloudinaryPublicId(String(videoUrl || ""));
-  if (!publicId) return false;
-
-  const c = cloudinaryConfig();
-  const stored = await getStoredApiKeys();
-  const cloudName = c.cloud_name || stored.CLOUDINARY_CLOUD_NAME || "";
-  const apiKey = c.api_key || stored.CLOUDINARY_API_KEY || "";
-  const apiSecret = c.api_secret || stored.CLOUDINARY_API_SECRET || "";
-  if (!cloudName || !apiKey || !apiSecret) return false;
-
+async function destroyCloudinaryPublicId(
+  publicId: string,
+  resourceType: "video" | "image",
+  creds: { cloud_name: string; api_key: string; api_secret: string }
+): Promise<boolean> {
+  if (!publicId || !creds.cloud_name || !creds.api_key || !creds.api_secret) return false;
   const timestamp = Math.floor(Date.now() / 1000);
-  const signature = await sha1Hex(`invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`);
-
+  const signature = await sha1Hex(`invalidate=true&public_id=${publicId}&timestamp=${timestamp}${creds.api_secret}`);
   const form = new URLSearchParams({
     public_id: publicId,
     timestamp: String(timestamp),
-    api_key: apiKey,
+    api_key: creds.api_key,
     invalidate: "true",
     signature,
   });
-
   try {
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/video/destroy`, {
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${creds.cloud_name}/${resourceType}/destroy`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: form.toString(),
@@ -1656,10 +1659,235 @@ async function deleteCloudinaryAsset(videoUrl?: string | null): Promise<boolean>
   }
 }
 
+async function deleteCloudinaryJobAssets(job: {
+  id?: string | null;
+  video_path?: string | null;
+  thumbnail_path?: string | null;
+}): Promise<boolean> {
+  const creds = await resolveCloudinaryCreds();
+  if (!creds.cloud_name || !creds.api_key || !creds.api_secret) return false;
+
+  const jid = String(job?.id || "").trim();
+  const isStudioJob = Boolean(jid) && !jid.startsWith("yt-") && !jid.startsWith("ig-") && !jid.startsWith("manual-");
+  const vidIds = new Set<string>();
+  const imgIds = new Set<string>();
+
+  if (isStudioJob) {
+    vidIds.add(`arshad-media/${jid}/video`);
+    imgIds.add(`arshad-media/${jid}/thumbnail`);
+  }
+  const vPid = extractCloudinaryPublicId(String(job?.video_path || ""));
+  if (vPid) vidIds.add(vPid);
+  const tPid = extractCloudinaryPublicId(String(job?.thumbnail_path || ""));
+  if (tPid) imgIds.add(tPid);
+
+  if (!vidIds.size && !imgIds.size) return false;
+
+  const tasks: Array<Promise<boolean>> = [];
+  for (const pid of vidIds) tasks.push(destroyCloudinaryPublicId(pid, "video", creds));
+  for (const pid of imgIds) tasks.push(destroyCloudinaryPublicId(pid, "image", creds));
+  const results = await Promise.all(tasks);
+
+  if (isStudioJob) {
+    const basicAuth = btoa(`${creds.api_key}:${creds.api_secret}`);
+    await fetch(`https://api.cloudinary.com/v1_1/${creds.cloud_name}/folders/arshad-media/${encodeURIComponent(jid)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Basic ${basicAuth}` },
+    }).catch(() => {});
+  }
+  return results.some(Boolean);
+}
+
+async function deleteCloudinaryAsset(assetUrl?: string | null): Promise<boolean> {
+  const pid = extractCloudinaryPublicId(String(assetUrl || ""));
+  if (!pid) return false;
+  const creds = await resolveCloudinaryCreds();
+  if (!creds.cloud_name || !creds.api_key || !creds.api_secret) return false;
+  const isImg = /\/image\/upload\/|thumbnail/i.test(String(assetUrl || ""));
+  return destroyCloudinaryPublicId(pid, isImg ? "image" : "video", creds);
+}
+
+async function purgeStaleCloudinaryAssets(force = false) {
+  const creds = await resolveCloudinaryCreds();
+  if (!creds.cloud_name || !creds.api_key || !creds.api_secret) {
+    return { ok: false, message: "Cloudinary credentials are not configured yet." };
+  }
+
+  const nowMs = Date.now();
+  if (!force) {
+    const { data: sweepRow } = await db.from("state").select("value").eq("key", "cloudinary_stale_sweep_v2").maybeSingle();
+    if (sweepRow?.value) {
+      try {
+        const parsed = JSON.parse(sweepRow.value);
+        const lastMs = parsed?.at ? new Date(parsed.at).getTime() : 0;
+        if (lastMs > 0 && nowMs - lastMs < 12 * 3600_000) {
+          return { ok: true, skipped: true, message: "Cloudinary sweep already ran recently." };
+        }
+      } catch {}
+    }
+  }
+
+  await db.from("state").upsert({
+    key: "cloudinary_stale_sweep_v2",
+    value: JSON.stringify({ at: new Date(nowMs).toISOString(), status: "running" }),
+  });
+
+  const [{ data: allJobs = [] }, { data: genStRow }] = await Promise.all([
+    db
+      .from("jobs")
+      .select("id,status,video_path,thumbnail_path,youtube_url,instagram_url,instagram_media_id,publish_to_youtube,publish_to_instagram,created_at"),
+    db.from("state").select("value").eq("key", "generation_status").maybeSingle(),
+  ]);
+
+  const isGenActive = ["queued", "running"].includes(String(genStRow?.value || "").toLowerCase());
+  const protectedJobIds = new Set<string>();
+  const protectedPublicIds = new Set<string>();
+  const terminalJobIds = new Set<string>();
+  let healedDbThumbnails = 0;
+
+  for (const j of allJobs || []) {
+    const jid = String(j.id || "").trim();
+    const st = String(j.status || "").toLowerCase();
+    const wantYt = j.publish_to_youtube !== false;
+    const wantIg = Boolean(j.publish_to_instagram);
+    const ytDone = Boolean(j.youtube_url && j.youtube_url !== "#");
+    const igDone = Boolean(j.instagram_media_id);
+    const allDone = (!wantYt || ytDone) && (!wantIg || igDone);
+
+    const needsStaging =
+      ["awaiting_approval", "approved", "uploading", "queued", "running", "upload_failed"].includes(st) ||
+      (st === "uploaded" && !allDone);
+
+    if (needsStaging) {
+      if (jid) protectedJobIds.add(jid);
+      const vp = extractCloudinaryPublicId(String(j.video_path || ""));
+      const tp = extractCloudinaryPublicId(String(j.thumbnail_path || ""));
+      if (vp) protectedPublicIds.add(vp);
+      if (tp) protectedPublicIds.add(tp);
+    } else {
+      if (jid) terminalJobIds.add(jid);
+      if (st === "uploaded" && allDone) {
+        const oldTp = String(j.thumbnail_path || "");
+        const oldVp = String(j.video_path || "");
+        if (oldTp.includes("cloudinary.com") || oldVp.includes("cloudinary.com")) {
+          const ytId = extractYoutubeVideoId(j.youtube_url || "");
+          const nextTp = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : (oldTp.includes("cloudinary.com") ? "" : oldTp);
+          const nextVp = oldVp.includes("cloudinary.com") ? String(j.youtube_url || j.instagram_url || "") : oldVp;
+          await db.from("jobs").update({ thumbnail_path: nextTp, video_path: nextVp }).eq("id", jid).catch(() => {});
+          healedDbThumbnails++;
+        }
+      }
+    }
+  }
+
+  const basicAuth = btoa(`${creds.api_key}:${creds.api_secret}`);
+  const authHeaders = { Authorization: `Basic ${basicAuth}` };
+  let deletedVideos = 0;
+  let deletedThumbnails = 0;
+  let deletedFolders = 0;
+
+  for (const resType of ["image", "video"] as const) {
+    const stalePids: string[] = [];
+    let nextCursor = "";
+    for (let page = 0; page < 6; page++) {
+      const qs = new URLSearchParams({ prefix: "arshad-media/", max_results: "500" });
+      if (nextCursor) qs.set("next_cursor", nextCursor);
+      const listRes = await fetch(
+        `https://api.cloudinary.com/v1_1/${creds.cloud_name}/resources/${resType}/upload?${qs.toString()}`,
+        { headers: authHeaders }
+      ).catch(() => null);
+      if (!listRes || !listRes.ok) break;
+      const payload = await listRes.json().catch(() => ({}));
+      for (const item of payload?.resources || []) {
+        const pid = String(item?.public_id || "").trim();
+        if (!pid || protectedPublicIds.has(pid)) continue;
+        const parts = pid.split("/");
+        const folderJid = parts.length >= 3 && parts[0] === "arshad-media" ? parts[1] : "";
+        if (folderJid && protectedJobIds.has(folderJid)) continue;
+        if (folderJid && !terminalJobIds.has(folderJid) && folderJid !== "manual") {
+          const createdMs = item?.created_at ? new Date(item.created_at).getTime() : 0;
+          const safetyWindowMs = force && !isGenActive ? 90_000 : 25 * 60_000;
+          if (createdMs > 0 && nowMs - createdMs < safetyWindowMs) continue;
+        }
+        stalePids.push(pid);
+      }
+      nextCursor = String(payload?.next_cursor || "");
+      if (!nextCursor) break;
+    }
+
+    for (let i = 0; i < stalePids.length; i += 80) {
+      const batch = stalePids.slice(i, i + 80);
+      const form = new URLSearchParams();
+      for (const pid of batch) form.append("public_ids[]", pid);
+      form.append("invalidate", "true");
+      const delRes = await fetch(
+        `https://api.cloudinary.com/v1_1/${creds.cloud_name}/resources/${resType}/upload`,
+        {
+          method: "DELETE",
+          headers: { ...authHeaders, "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        }
+      ).catch(() => null);
+      if (delRes && delRes.ok) {
+        if (resType === "video") deletedVideos += batch.length;
+        else deletedThumbnails += batch.length;
+      } else {
+        const results = await Promise.all(batch.map((pid) => destroyCloudinaryPublicId(pid, resType, creds)));
+        const cnt = results.filter(Boolean).length;
+        if (resType === "video") deletedVideos += cnt;
+        else deletedThumbnails += cnt;
+      }
+    }
+  }
+
+  try {
+    const fRes = await fetch(`https://api.cloudinary.com/v1_1/${creds.cloud_name}/folders/arshad-media`, {
+      headers: authHeaders,
+    });
+    if (fRes.ok) {
+      const fJson = await fRes.json().catch(() => ({}));
+      for (const fld of fJson?.folders || []) {
+        const fname = String(fld?.name || "").trim();
+        const fpath = String(fld?.path || "").trim();
+        if (fname && fname !== "manual" && !protectedJobIds.has(fname) && fpath) {
+          const df = await fetch(
+            `https://api.cloudinary.com/v1_1/${creds.cloud_name}/folders/${fpath.split("/").map(encodeURIComponent).join("/")}`,
+            { method: "DELETE", headers: authHeaders }
+          ).catch(() => null);
+          if (df?.ok) deletedFolders++;
+        }
+      }
+    }
+  } catch {}
+
+  await db.from("state").upsert({
+    key: "cloudinary_stale_sweep_v2",
+    value: JSON.stringify({
+      at: new Date().toISOString(),
+      deleted_videos: deletedVideos,
+      deleted_thumbnails: deletedThumbnails,
+      deleted_folders: deletedFolders,
+      healed_db_thumbnails: healedDbThumbnails,
+    }),
+  });
+
+  return {
+    ok: true,
+    deleted_videos: deletedVideos,
+    deleted_thumbnails: deletedThumbnails,
+    deleted_folders: deletedFolders,
+    healed_db_thumbnails: healedDbThumbnails,
+    message:
+      deletedVideos + deletedThumbnails + deletedFolders > 0
+        ? `Cleaned ${deletedVideos} stale video(s), ${deletedThumbnails} stale thumbnail(s) & ${deletedFolders} folder(s) from Cloudinary!`
+        : "Cloudinary is already 100% clean (zero stale videos or thumbnails).",
+  };
+}
+
 async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = false, session?: any) {
   const { data: job } = await db
     .from("jobs")
-    .select("id,title,video_path,youtube_url,status")
+    .select("id,title,video_path,thumbnail_path,youtube_url,status")
     .eq("id", jobId)
     .maybeSingle();
   if (!job) throw new Error("Video record not found.");
@@ -1691,7 +1919,7 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
     }
   }
 
-  const cloudinaryDeleted = await deleteCloudinaryAsset(job.video_path);
+  const cloudinaryDeleted = await deleteCloudinaryJobAssets(job);
 
   const { error } = await db.from("jobs").delete().eq("id", jobId);
   if (error) throw error;
@@ -1710,9 +1938,9 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
     youtube_deleted: youtubeDeleted,
     cloudinary_deleted: cloudinaryDeleted,
     message: youtubeDeleted
-      ? `Deleted "${job.title}" from YouTube, Cloudinary & Supabase.`
+      ? `Deleted "${job.title}" from YouTube, Cloudinary (video + thumbnail) & Supabase.`
       : cloudinaryDeleted
-      ? `Deleted "${job.title}" from Cloudinary & Supabase.`
+      ? `Deleted "${job.title}" from Cloudinary (video + thumbnail) & Supabase.`
       : `Deleted "${job.title}" from Supabase.`,
   };
 }
@@ -1720,9 +1948,12 @@ async function deleteJobAndOptionalYoutube(jobId: string, deleteFromYoutube = fa
 async function clearFailedJobs() {
   const { data: rows = [] } = await db
     .from("jobs")
-    .select("id")
+    .select("id,video_path,thumbnail_path")
     .in("status", ["failed", "upload_failed", "rejected", "expired"]);
   if (rows.length > 0) {
+    for (let i = 0; i < rows.length; i += 8) {
+      await Promise.all(rows.slice(i, i + 8).map((r: any) => deleteCloudinaryJobAssets(r).catch(() => false)));
+    }
     await db
       .from("jobs")
       .delete()
@@ -1735,7 +1966,7 @@ async function clearFailedJobs() {
     { key: "generation_error", value: "" },
     { key: "run_error", value: "" },
   ]);
-  return { ok: true, deleted: rows.length, message: `Cleared ${rows.length} failed job record(s).` };
+  return { ok: true, deleted: rows.length, message: `Cleared ${rows.length} failed job record(s) and their Cloudinary videos & thumbnails.` };
 }
 
 async function fetchLiveHeadlines(cities: string[], country: string, topicHint = ""): Promise<string[]> {
@@ -1880,6 +2111,40 @@ async function generateIdea(body: any) {
     ? `${cities.join(", ")} (${country})`
     : `Nationwide (${country})`;
 
+  const regenMode = String(body.regenerate_mode || "").trim();
+  const avoidPrevStory = String(body.avoid_previous_story || "").trim().slice(0, 450);
+  const prevScriptCtx = String(body.previous_script_context || "").trim().slice(0, 550);
+  if (regenMode === "new_trending" && avoidPrevStory && headlines.length > 1) {
+    const avoidWords = new Set(
+      avoidPrevStory
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .split(/\s+/)
+        .filter((w) => w.length > 3)
+    );
+    const filteredHl = headlines.filter((hl) => {
+      const hw = hl
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .split(/\s+/)
+        .filter((w) => w.length > 3);
+      if (!hw.length || !avoidWords.size) return true;
+      const overlap = hw.filter((w) => avoidWords.has(w)).length / Math.min(hw.length, avoidWords.size);
+      return overlap < 0.55;
+    });
+    if (filteredHl.length > 0) headlines = filteredHl;
+  }
+
+  const regenPromptSuffix =
+    regenMode === "new_story"
+      ? `\n\nMANDATORY BRAND-NEW STORY / EPISODE RULE (CRITICAL): The user is regenerating a draft and wants a 100% DIFFERENT story within this theme/genre. DO NOT repeat, continue, or paraphrase this discarded draft: "${avoidPrevStory}". Invent a completely new protagonist name, new occupation/setting, new conflict, and a brand-new title!`
+      : regenMode === "new_trending" && avoidPrevStory
+      ? `\n\nMANDATORY NEW TRENDING TOPIC RULE: Do NOT cover "${avoidPrevStory}". Pick a completely different live trending story from the headlines above!`
+      : regenMode === "same_topic" && prevScriptCtx
+      ? `\n\nPOLISH & UPGRADE DRAFT CONTEXT: Preserve the core factual subject from the previous draft ("${prevScriptCtx.slice(0, 320)}"), apply the user's improvement direction, and craft a much stronger 3-second hook, tighter pacing, and fresh visual scenes.`
+      : "";
+  const ideaTemp = regenMode === "new_story" ? 0.72 : regenMode ? 0.48 : 0.3;
+
   const beatCount = duration <= 22 ? 4 : duration <= 35 ? 5 : duration <= 50 ? 6 : duration <= 70 ? 8 : Math.min(36, Math.max(10, Math.round(duration / 8)));
   const wordTarget = `${Math.round(duration * 1.6)}-${Math.round(duration * 2.1)} words`;
   const headlinesBlock = headlines.length
@@ -1893,7 +2158,7 @@ async function generateIdea(body: any) {
       ? "Write in sharp, intelligent, natural everyday spoken Indian Hindi (Devanagari script) like India's top modern explainer creator — use natural Hindi terms ('ब्याज दर' NEVER 'सूद दर', 'नया लोन' NEVER 'नई लोन', Peppa = 'पेप्पा' NEVER 'पप्पा'), real verified logic (NEVER invent fake financial math, fake tax cuts, or false savings-rate claims!), and zero childish filler. NEVER include camera/screen cues ('Fast cut', 'Pop up', 'Screen shows', 'तेज कट', 'स्क्रीन पर')."
       : "Write in sharp, intelligent, natural conversational creator English — concrete verified facts, clear real-world cause-and-effect logic (NEVER invent fake math or unverified claims!), smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation').";
 
-  const prompt =
+  let baseIdeaPrompt =
     targetKind === "editorial"
       ? `Write a rich, practical Editorial Rule (450-850 characters) for ${duration}s vertical YouTube Shorts & Instagram Reels in ${language}.
 User style goal: ${editorialSeed || "High-retention creator explainer: 2-second curiosity hook, step-by-step verified facts & concrete numbers, natural spoken human tone with accurate phonetic spelling and zero stage directions"}
@@ -1958,7 +2223,9 @@ Return ONLY valid JSON:
 {
   "topic": "Specific, scroll-stopping topic/headline under 95 chars",
   "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
-}`;
+}` + regenPromptSuffix;
+
+  const prompt = targetKind === "editorial" || baseIdeaPrompt.endsWith(regenPromptSuffix) ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
 
   const getKeyPool = (baseName: string): Array<{ num: number; val: string; key: string }> => {
     if (!baseName) return [];
@@ -2004,7 +2271,7 @@ Return ONLY valid JSON:
             const r = await fetch(cUrl, {
               method: "POST",
               headers: { [authHeader]: `${authPrefix}${kp.val}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ model: cModel, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+              body: JSON.stringify({ model: cModel, temperature: ideaTemp, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
             });
             if (!r.ok) throw new Error(`${p}#${kp.num} HTTP ${r.status}`);
             const d = await r.json();
@@ -2029,7 +2296,7 @@ Return ONLY valid JSON:
             const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
               method: "POST",
               headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ model: effM, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+              body: JSON.stringify({ model: effM, temperature: ideaTemp, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
             });
             if (!r.ok) throw new Error(`Groq#${kp.num} HTTP ${r.status}`);
             const d = await r.json();
@@ -2059,7 +2326,7 @@ Return ONLY valid JSON:
                 headers: { "x-goog-api-key": kp.val, "Content-Type": "application/json" },
                 body: JSON.stringify({
                   contents: [{ parts: [{ text: prompt }] }],
-                  generationConfig: { responseMimeType: "application/json", temperature: 0.3, maxOutputTokens: 2048 },
+                  generationConfig: { responseMimeType: "application/json", temperature: ideaTemp, maxOutputTokens: 2048 },
                 }),
               });
               if (!r.ok) throw new Error(`Gemini#${kp.num} (${model}) HTTP ${r.status}`);
@@ -2089,7 +2356,7 @@ Return ONLY valid JSON:
               const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
                 method: "POST",
                 headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
-                body: JSON.stringify({ model, temperature: 0.3, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
+                body: JSON.stringify({ model, temperature: ideaTemp, max_tokens: 2048, messages: [{ role: "user", content: prompt }] }),
               });
               if (!r.ok) throw new Error(`OpenRouter#${kp.num} (${model}) HTTP ${r.status}`);
               const d = await r.json();
@@ -2116,7 +2383,7 @@ Return ONLY valid JSON:
             const r = await fetch("https://api.openai.com/v1/chat/completions", {
               method: "POST",
               headers: { Authorization: `Bearer ${kp.val}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
+              body: JSON.stringify({ model, temperature: ideaTemp, max_tokens: 1800, messages: [{ role: "user", content: prompt }] }),
             });
             if (!r.ok) throw new Error(`OpenAI#${kp.num} HTTP ${r.status}`);
             const d = await r.json();
@@ -2948,6 +3215,9 @@ async function overview(session?: any) {
     .limit(100);
   const { data: states = [] } = await db.from("state").select("key,value");
   const state = Object.fromEntries(states.map((x: any) => [x.key, x.value]));
+  if (!state.cloudinary_stale_sweep_v2) {
+    purgeStaleCloudinaryAssets(false).catch(() => {});
+  }
   const s = await getSettings();
   let status = state.generation_status || "idle";
   let stage = state.generation_stage || "Ready for a new video";
@@ -4194,7 +4464,13 @@ async function regenerateJob(body: any, session: any) {
   }
 
   const saved = await getSettings();
-  const pickNewTrending = Boolean(body.pick_new_trending);
+  const regenMode: "same_topic" | "new_story" | "new_trending" =
+    body.regen_mode === "new_story"
+      ? "new_story"
+      : body.regen_mode === "new_trending" || Boolean(body.pick_new_trending)
+      ? "new_trending"
+      : "same_topic";
+
   const isFilm =
     body.ai_film_mode !== undefined
       ? Boolean(body.ai_film_mode)
@@ -4211,18 +4487,53 @@ async function regenerateJob(body: any, session: any) {
       );
 
   const rawStoredTopic = job.topic && job.topic !== "Automatic topic" ? String(job.topic) : "";
-  const oldSubjectToAvoid = String(rawStoredTopic || job.title || "").replace(/[\[\]]/g, " ").trim().slice(0, 140);
-  const topicSeed = pickNewTrending
-    ? ""
-    : String(body.topic || rawStoredTopic || job.title || "").trim().slice(0, 160);
-  if (!pickNewTrending && !topicSeed) {
-    throw new Error("Enter a topic/subject or choose 'Pick a brand-new trending story'.");
+  const oldTitleClean = String(job.title || "").replace(/[\[\]]/g, " ").trim();
+  const oldScriptClean = String(job.script || "").replace(/[\[\]]/g, " ").replace(/\s+/g, " ").trim();
+  const oldSubjectToAvoid = String(rawStoredTopic || oldTitleClean).slice(0, 140);
+  const oldStorySummary = `${oldTitleClean}${oldScriptClean ? ` — ${oldScriptClean.slice(0, 180)}` : ""}`.slice(0, 260);
+
+  const userTopicInput = String(body.topic || "").trim().slice(0, 160);
+  const topicSeed =
+    regenMode === "new_trending"
+      ? userTopicInput
+      : (userTopicInput || rawStoredTopic || oldTitleClean).slice(0, 160);
+
+  if (regenMode !== "new_trending" && !topicSeed) {
+    throw new Error("Enter a topic/theme or switch to 'New Trending'.");
   }
 
-  const extraDirection = String(body.extra_guidance || "").trim().slice(0, 800);
-  const nonceTag = `[REGENERATE_NONCE:${Date.now()}]`;
-  const avoidTag = pickNewTrending && oldSubjectToAvoid ? ` [AVOID_TOPIC:${oldSubjectToAvoid}]` : "";
-  const scriptWords = String(job.script || "").trim().split(/\s+/).filter(Boolean).length;
+  const aiBlueprint = String(body.guidance || "").trim().slice(0, 1500);
+  const extraDirection = String(body.extra_guidance || "").trim().slice(0, 600);
+  const runNonce = `${Date.now()}`;
+  const nonceTag = `[REGENERATE_NONCE:${runNonce}]`;
+
+  let finalTopicMode: "auto" | "manual" = "manual";
+  let finalManualTopic = topicSeed;
+  let finalStoryBg = topicSeed;
+  let finalGuidance = nonceTag;
+
+  if (regenMode === "new_trending") {
+    finalTopicMode = userTopicInput ? "manual" : "auto";
+    finalManualTopic = userTopicInput;
+    finalStoryBg = extraDirection;
+    const avoidTag = oldSubjectToAvoid ? ` [AVOID_TOPIC:${oldSubjectToAvoid}]` : "";
+    finalGuidance = `${nonceTag}${avoidTag} ${aiBlueprint || (extraDirection ? `Direction: ${extraDirection}` : "")}`.trim();
+  } else if (regenMode === "new_story") {
+    finalTopicMode = "manual";
+    finalManualTopic = topicSeed;
+    finalStoryBg = extraDirection ? `${topicSeed} — ${extraDirection}` : topicSeed;
+    const epTag = ` [DAILY_FRESH_EPISODE:${runNonce}]`;
+    const avoidPrevTag = oldStorySummary ? ` [AVOID_PREVIOUS_STORY:${oldStorySummary}]` : "";
+    finalGuidance = `${nonceTag}${epTag}${avoidPrevTag} ${aiBlueprint || (extraDirection ? `New story direction: ${extraDirection}` : "")}`.trim();
+  } else {
+    finalTopicMode = "manual";
+    finalManualTopic = topicSeed;
+    finalStoryBg = extraDirection ? `${topicSeed} — ${extraDirection}` : topicSeed;
+    const prevCtxTag = !aiBlueprint && oldScriptClean ? ` [PREVIOUS_DRAFT_CONTEXT:${oldScriptClean.slice(0, 260)}]` : "";
+    finalGuidance = `${nonceTag}${prevCtxTag} ${aiBlueprint || (extraDirection ? `Improvement direction: ${extraDirection}` : "")}`.trim();
+  }
+
+  const scriptWords = oldScriptClean.split(/\s+/).filter(Boolean).length;
   const inferredDuration =
     scriptWords >= 40 ? Math.max(25, Math.min(300, Math.round((scriptWords / 135) * 60))) : Number(saved.duration || 45);
 
@@ -4230,15 +4541,11 @@ async function regenerateJob(body: any, session: any) {
     {
       ai_film_mode: isFilm,
       single_image: Boolean(body.single_image),
-      cinematic_model: job.cinematic_model || saved.cinematic_model || "free-flux-cinema",
-      topic_mode: pickNewTrending ? "auto" : "manual",
-      manual_topic: pickNewTrending ? "" : topicSeed,
-      story_background: pickNewTrending
-        ? extraDirection
-        : extraDirection
-        ? `${topicSeed} — ${extraDirection}`
-        : topicSeed,
-      guidance: `${nonceTag}${avoidTag}${extraDirection ? ` Regeneration direction: ${extraDirection}` : ""}`.trim(),
+      cinematic_model: body.cinematic_model || job.cinematic_model || saved.cinematic_model || "free-flux-cinema",
+      topic_mode: finalTopicMode,
+      manual_topic: finalManualTopic,
+      story_background: finalStoryBg,
+      guidance: finalGuidance,
       audio_language: targetAudioLang,
       subtitle_language: body.subtitle_language || job.subtitle_language || saved.subtitle_language || "Hindi",
       privacy: job.privacy_status || saved.privacy || "private",
@@ -4260,17 +4567,20 @@ async function regenerateJob(body: any, session: any) {
 
   const replaceOld = body.replace_old_draft !== false;
   if (replaceOld && !job.youtube_url && !job.instagram_media_id) {
-    await deleteCloudinaryAsset(job.video_path).catch(() => false);
+    await deleteCloudinaryJobAssets(job).catch(() => false);
     await db.from("jobs").delete().eq("id", jobId);
   }
 
   return {
     ...dispatchRes,
     ok: true,
-    regenerated_topic: pickNewTrending ? "Fresh trending story" : topicSeed,
-    message: pickNewTrending
-      ? `Started generating a brand-new trending video${replaceOld ? " and removed the old pending draft" : ""}.`
-      : `Regenerating "${topicSeed}" with fresh script & 9:16 visuals${replaceOld ? " (old pending draft replaced)" : ""}.`,
+    regenerated_topic: finalManualTopic || "Fresh trending story",
+    message:
+      regenMode === "new_trending"
+        ? `Started generating a brand-new trending video${replaceOld ? " (old video & thumbnail cleaned from Cloudinary)" : ""}.`
+        : regenMode === "new_story"
+        ? `Inventing a 100% brand-new AI story on "${topicSeed}"${replaceOld ? " (old video & thumbnail cleaned from Cloudinary)" : ""}.`
+        : `Polishing & regenerating "${topicSeed}" with fresh 9:16 visuals${replaceOld ? " (old video & thumbnail cleaned from Cloudinary)" : ""}.`,
   };
 }
 
@@ -4902,6 +5212,7 @@ async function handleCronTick() {
       await purgeSecurityAuditLogs(ret.retention_days, false).catch(() => {});
     }
   }
+  await purgeStaleCloudinaryAssets(false).catch(() => {});
   const s = await getSettings();
   const sched = s.schedule;
   if (!sched?.enabled) return { ok: true, triggered: false, reason: "Schedule disabled" };
@@ -5360,17 +5671,51 @@ async function securityAudit(body: any = {}) {
   return { events: combined, retention };
 }
 
-function cloudinaryConfig() {
-  const raw = env("CLOUDINARY_URL");
-  if (raw) {
-    const parsed = new URL(raw);
-    return { cloud_name: parsed.hostname, api_key: decodeURIComponent(parsed.username), api_secret: decodeURIComponent(parsed.password) };
+function parseCloudinaryUrlString(rawUrl: string) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return null;
+  const m = s.match(/^cloudinary:\/\/([^:]+):([^@]+)@([^/?#]+)/i);
+  if (m) {
+    return {
+      api_key: decodeURIComponent(m[1]),
+      api_secret: decodeURIComponent(m[2]),
+      cloud_name: decodeURIComponent(m[3]),
+    };
   }
+  try {
+    const parsed = new URL(s);
+    if (parsed.hostname && parsed.username && parsed.password) {
+      return {
+        cloud_name: parsed.hostname,
+        api_key: decodeURIComponent(parsed.username),
+        api_secret: decodeURIComponent(parsed.password),
+      };
+    }
+  } catch {}
+  return null;
+}
+
+function cloudinaryConfig() {
+  const parsed = parseCloudinaryUrlString(env("CLOUDINARY_URL"));
+  if (parsed) return parsed;
   return { cloud_name: env("CLOUDINARY_CLOUD_NAME"), api_key: env("CLOUDINARY_API_KEY"), api_secret: env("CLOUDINARY_API_SECRET") };
 }
 
+async function resolveCloudinaryCreds(storedOpt?: Record<string, string>) {
+  const envCfg = cloudinaryConfig();
+  if (envCfg.cloud_name && envCfg.api_key && envCfg.api_secret) return envCfg;
+  const stored = storedOpt || (await getStoredApiKeys());
+  const vaultParsed = parseCloudinaryUrlString(stored.CLOUDINARY_URL || "");
+  if (vaultParsed) return vaultParsed;
+  return {
+    cloud_name: envCfg.cloud_name || stored.CLOUDINARY_CLOUD_NAME || "",
+    api_key: envCfg.api_key || stored.CLOUDINARY_API_KEY || "",
+    api_secret: envCfg.api_secret || stored.CLOUDINARY_API_SECRET || "",
+  };
+}
+
 async function manualUploadSignature() {
-  const c = cloudinaryConfig();
+  const c = await resolveCloudinaryCreds();
   if (!c.cloud_name || !c.api_key || !c.api_secret) throw new Error("Cloudinary upload credentials are not configured.");
   const timestamp = Math.floor(Date.now() / 1000);
   const public_id = `manual-${crypto.randomUUID()}`;
@@ -5605,6 +5950,10 @@ Deno.serve(async (req) => {
     if (action === "clear_failed_jobs") {
       requireSuperadmin(session);
       return json(await clearFailedJobs());
+    }
+    if (action === "cleanup_cloudinary") {
+      requireSuperadmin(session);
+      return json(await purgeStaleCloudinaryAssets(true));
     }
     if (action === "list_users") {
       requireSuperadmin(session);
