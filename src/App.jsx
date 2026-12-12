@@ -1117,6 +1117,214 @@ const readTrackedRuns = () => {
   }
 };
 
+const openRegenerateModal = (jobObj) => {
+  if (!jobObj?.id) return;
+  window.dispatchEvent(new CustomEvent("studio:open-regenerate", { detail: jobObj }));
+};
+
+function RegenerateJobModal({ session, notify, onDone }) {
+  const [targetJob, setTargetJob] = useState(null);
+  const [mode, setMode] = useState("same_topic");
+  const [topicDraft, setTopicDraft] = useState("");
+  const [extraNote, setExtraNote] = useState("");
+  const [audioLang, setAudioLang] = useState("Hindi");
+  const [subLang, setSubLang] = useState("Hindi");
+  const [singleImg, setSingleImg] = useState(false);
+  const [replaceOld, setReplaceOld] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const handler = (ev) => {
+      const j = ev?.detail;
+      if (!j?.id) return;
+      const cleanTopic = (j.topic && j.topic !== "Automatic topic" ? j.topic : j.title) || "";
+      setTargetJob(j);
+      setMode("same_topic");
+      setTopicDraft(cleanTopic);
+      setExtraNote("");
+      setAudioLang(["English", "Hindi"].includes(j.narration_language) ? j.narration_language : "Hindi");
+      setSubLang(["English", "Hindi", "None"].includes(j.subtitle_language) ? j.subtitle_language : "Hindi");
+      setSingleImg(false);
+      setReplaceOld(true);
+    };
+    window.addEventListener("studio:open-regenerate", handler);
+    return () => window.removeEventListener("studio:open-regenerate", handler);
+  }, []);
+
+  if (!targetJob) return null;
+
+  const submitRegen = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const pickTrending = mode === "new_trending";
+      const res = await callApi(
+        "regenerate_job",
+        {
+          job_id: targetJob.id,
+          pick_new_trending: pickTrending,
+          topic: pickTrending ? "" : topicDraft.trim(),
+          extra_guidance: extraNote.trim(),
+          audio_language: audioLang,
+          subtitle_language: subLang,
+          single_image: singleImg,
+          replace_old_draft: replaceOld,
+        },
+        session
+      );
+      const runTitle = pickTrending ? "Fresh trending video" : topicDraft.trim() || targetJob.title || "Regenerated video";
+      recordTrackedRun({
+        id: `regen-${Date.now()}`,
+        kind: "generate",
+        label: "Regenerating",
+        title: runTitle,
+        status: "running",
+        stage: `Regenerating: ${runTitle}`,
+        progress: 10,
+        started_at: new Date().toISOString(),
+      });
+      notify(res.message || "Regeneration queued in GitHub Actions!");
+      setTargetJob(null);
+      onDone?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 10005,
+        background: "rgba(9, 13, 24, 0.68)",
+        backdropFilter: "blur(6px)",
+        WebkitBackdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "20px",
+      }}
+      onClick={() => !submitting && setTargetJob(null)}
+    >
+      <form
+        className="modal-card"
+        style={{
+          maxWidth: "540px",
+          width: "100%",
+          padding: "24px",
+          borderRadius: "16px",
+          boxShadow: "0 24px 60px rgba(15, 23, 42, 0.36)",
+          border: "1px solid var(--line, #e2e8f0)",
+          display: "grid",
+          gap: "12px",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={submitRegen}
+      >
+        <div className="modal-head" style={{ marginBottom: "2px" }}>
+          <div>
+            <span className="section-label" style={{ display: "block", marginBottom: "4px" }}>REGENERATE DRAFT</span>
+            <h3 style={{ margin: 0 }}>🔄 Regenerate Video</h3>
+          </div>
+          <button
+            type="button"
+            className="toast-close"
+            disabled={submitting}
+            onClick={() => setTargetJob(null)}
+            style={{ fontSize: "1.35rem", lineHeight: 1 }}
+          >
+            ×
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={mode === "same_topic" ? "primary compact-btn" : "secondary compact-btn"}
+            onClick={() => setMode("same_topic")}
+          >
+            🎯 Fresh take on this topic
+          </button>
+          <button
+            type="button"
+            className={mode === "new_trending" ? "primary compact-btn" : "secondary compact-btn"}
+            onClick={() => setMode("new_trending")}
+          >
+            ⚡ Pick a brand-new trending topic
+          </button>
+        </div>
+
+        {mode === "same_topic" && (
+          <label style={{ display: "grid", gap: "5px", fontSize: "0.85rem", fontWeight: 600 }}>
+            Topic / story subject
+            <input
+              required
+              maxLength="160"
+              value={topicDraft}
+              onChange={(e) => setTopicDraft(e.target.value)}
+              placeholder="Enter or tweak topic…"
+            />
+          </label>
+        )}
+
+        <label style={{ display: "grid", gap: "5px", fontSize: "0.85rem", fontWeight: 600 }}>
+          Optional improvement direction (leave blank for instant fresh script &amp; 9:16 visuals)
+          <textarea
+            rows={2}
+            maxLength="600"
+            value={extraNote}
+            onChange={(e) => setExtraNote(e.target.value)}
+            placeholder="Example: Make the opening 3-second hook stronger, use close-up lantern visuals…"
+          />
+        </label>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+          <label style={{ display: "grid", gap: "5px", fontSize: "0.84rem", fontWeight: 600 }}>
+            Audio language
+            <select value={audioLang} onChange={(e) => setAudioLang(e.target.value)}>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: "5px", fontSize: "0.84rem", fontWeight: 600 }}>
+            Subtitles
+            <select value={subLang} onChange={(e) => setSubLang(e.target.value)}>
+              <option value="Hindi">Hindi</option>
+              <option value="English">English</option>
+              <option value="None">None (clean)</option>
+            </select>
+          </label>
+        </div>
+
+        <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
+          <input type="checkbox" checked={singleImg} onChange={(e) => setSingleImg(e.target.checked)} />
+          <span>Single hero image across full video (unchecked = multi-scene 1:1 visuals)</span>
+        </label>
+
+        <label className="check" style={{ margin: 0, fontSize: "0.84rem" }}>
+          <input type="checkbox" checked={replaceOld} onChange={(e) => setReplaceOld(e.target.checked)} />
+          <span>Replace &amp; clean up old pending draft from Studio &amp; Cloudinary</span>
+        </label>
+
+        <div className="button-row form-actions-row" style={{ marginTop: "4px", justifyContent: "flex-end", gap: "8px" }}>
+          <button type="button" className="secondary" disabled={submitting} onClick={() => setTargetJob(null)}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={submitting}>
+            {submitting ? "Starting regeneration…" : "🔄 Regenerate Now"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 const recordTrackedRun = (entry) => {
   try {
     const prev = readTrackedRuns().filter((r) => r.id !== entry.id && !(r.kind === entry.kind && r.title === entry.title));
@@ -1377,7 +1585,7 @@ async function callApi(action, payload = {}, session = "") {
   const controller = new AbortController();
   const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
     ? 45000
-    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -3185,21 +3393,26 @@ function Overview({ data, jobs = [], settings, navigate, user, session, notify, 
               <button className="primary" onClick={() => navigate("Generate")}>Create video</button>
             )}
             {viewingApprovalTab && activeView?.id && user?.role !== "viewer" && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={async () => {
-                  try {
-                    const res = await callApi("approve_and_upload", { job_id: activeView.id }, session);
-                    notify(res.message || "Approved! Upload started.");
-                    reload?.();
-                  } catch (err) {
-                    notify(err.message, "error");
-                  }
-                }}
-              >
-                ✓ Approve &amp; Upload
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={async () => {
+                    try {
+                      const res = await callApi("approve_and_upload", { job_id: activeView.id }, session);
+                      notify(res.message || "Approved! Upload started.");
+                      reload?.();
+                    } catch (err) {
+                      notify(err.message, "error");
+                    }
+                  }}
+                >
+                  ✓ Approve &amp; Upload
+                </button>
+                <button type="button" className="secondary" onClick={() => openRegenerateModal(activeView)}>
+                  🔄 Regenerate
+                </button>
+              </>
             )}
             {viewingApprovalTab && activeView?.video_path?.startsWith("http") && (
               <a className="secondary button-link" href={activeView.video_path} target="_blank" rel="noreferrer">
@@ -5021,6 +5234,19 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   ✓ Approve & Upload
                 </button>
               )}
+              {["awaiting_approval", "rejected", "failed"].includes(job.status) &&
+                src !== "youtube_sync" &&
+                src !== "instagram_sync" &&
+                user?.role !== "viewer" && (
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    disabled={Boolean(working)}
+                    onClick={() => openRegenerateModal(job)}
+                  >
+                    🔄 Regenerate
+                  </button>
+                )}
               {["approved", "upload_failed"].includes(job.status) && (
                 <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Upload</button>
               )}
@@ -5359,6 +5585,11 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         >
                       {job.status === "upload_failed" && (
                         <button className="primary compact-btn" disabled={Boolean(working)} onClick={() => act("retry_upload", job)}>Retry upload</button>
+                      )}
+                      {["failed", "rejected", "expired"].includes(job.status) && user?.role !== "viewer" && (
+                        <button type="button" className="secondary compact-btn" disabled={Boolean(working)} onClick={() => openRegenerateModal(job)}>
+                          🔄 Regenerate
+                        </button>
                       )}
                       <button className="danger compact-btn" disabled={Boolean(working)} onClick={() => act("delete_job", job, false)}>Delete</button>
                     </div>
@@ -7977,18 +8208,22 @@ ${pacingMandate}`
         model: res.model || runPrefs.llm_model,
         headlines: isFilm ? [] : res.headlines || [],
       });
-      setRunPrefs((p) => ({
-        ...p,
-        duration: effectiveDuration,
-        topic_mode: schedIsGenericDailyNews && !forced ? "auto" : finalTopic ? "manual" : p.topic_mode,
-        manual_topic: schedIsGenericDailyNews && !forced ? "" : finalTopic || p.manual_topic,
-        guidance:
-          schedIsGenericDailyNews && !forced
-            ? `Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact.
+      setRunPrefs((p) => {
+        const keepRollingDailyAuto =
+          p.topic_mode === "auto" && !forced && (schedIsGenericDailyNews || isFilm || schedIsCreativeFiction || Boolean((p.story_background || "").trim()));
+        return {
+          ...p,
+          duration: effectiveDuration,
+          topic_mode: keepRollingDailyAuto ? "auto" : finalTopic ? "manual" : p.topic_mode,
+          manual_topic: keepRollingDailyAuto ? "" : finalTopic || p.manual_topic,
+          guidance:
+            schedIsGenericDailyNews && !forced
+              ? `Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact.
 
 ${pacingMandate}`
-            : cleanedGuidance || p.guidance,
-      }));
+              : cleanedGuidance || p.guidance,
+        };
+      });
       const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider;
       notify(
         isFilm
@@ -11889,14 +12124,31 @@ function StudioAppInner() {
             </p>
             <div className="button-row form-actions-row" style={{ flexWrap: "wrap", gap: "8px" }}>
               {completedVideoAlert.status === "awaiting_approval" && store.user?.role !== "viewer" && (
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={approvingAlert}
-                  onClick={approveFromPopup}
-                >
-                  {approvingAlert ? "Approving…" : "✓ Approve & Upload"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={approvingAlert}
+                    onClick={approveFromPopup}
+                  >
+                    {approvingAlert ? "Approving…" : "✓ Approve & Upload"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={approvingAlert}
+                    onClick={() => {
+                      const fullJob =
+                        store.overview?.current_job?.id === completedVideoAlert.id
+                          ? store.overview.current_job
+                          : completedVideoAlert;
+                      setCompletedVideoAlert(null);
+                      openRegenerateModal(fullJob);
+                    }}
+                  >
+                    🔄 Regenerate
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -11915,6 +12167,8 @@ function StudioAppInner() {
           </div>
         </div>
       )}
+
+      <RegenerateJobModal session={session} notify={notify} onDone={() => load({}, false, true)} />
 
       <aside className={`sidebar ${menu ? "open" : ""}`}>
         <div
