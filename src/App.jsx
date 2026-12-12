@@ -1377,7 +1377,7 @@ async function callApi(action, payload = {}, session = "") {
   const controller = new AbortController();
   const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status"].includes(action)
     ? 45000
-    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1775,6 +1775,92 @@ function Login({ onLogin }) {
         )}
       </section>
     </main>
+  );
+}
+
+function YoutubeTokenRefreshModal({ open, onClose, session, notify, onSaved }) {
+  const [redirectInput, setRedirectInput] = useState("");
+  const [redirectUri, setRedirectUri] = useState("");
+  const [busyStep, setBusyStep] = useState("");
+
+  if (!open) return null;
+
+  const openGoogleConsent = async () => {
+    setBusyStep("url");
+    try {
+      const res = await callApi("youtube_oauth_url", {}, session);
+      if (res?.redirect_uri) setRedirectUri(res.redirect_uri);
+      if (res?.auth_url) {
+        window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        notify("Google consent opened! Approve access, then copy the http://localhost/?code=... URL from that tab's address bar.");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusyStep("");
+    }
+  };
+
+  const exchangeAndSave = async (e) => {
+    e?.preventDefault?.();
+    if (!redirectInput.trim()) {
+      notify("Paste the redirected http://localhost/?code=... URL (or code) first.", "error");
+      return;
+    }
+    setBusyStep("save");
+    try {
+      const res = await callApi(
+        "youtube_oauth_exchange",
+        { code_or_url: redirectInput.trim(), redirect_uri: redirectUri },
+        session
+      );
+      setRedirectInput("");
+      notify(res.message || "Permanent YouTube OAuth token saved & synced everywhere!");
+      await onSaved?.();
+      onClose?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusyStep("");
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: "560px" }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>🔑 Refresh Permanent YouTube Token (20s)</h3>
+          <button type="button" className="toast-close" onClick={onClose}>×</button>
+        </div>
+        <div style={{ display: "grid", gap: "12px", fontSize: "0.86rem", lineHeight: 1.5 }}>
+          <div style={{ padding: "10px 12px", borderRadius: "10px", background: "rgba(37,99,235,0.06)", border: "1px solid rgba(37,99,235,0.22)" }}>
+            <strong>Step 1:</strong> Click below to open Google YouTube Consent. Sign in with your YouTube channel account (if Google shows an unverified warning, click <strong>Advanced → Go to dsd9talent (unsafe) → Continue</strong>).
+            <div style={{ marginTop: "8px" }}>
+              <button type="button" className="primary compact-btn" disabled={busyStep === "url"} onClick={openGoogleConsent}>
+                {busyStep === "url" ? "Opening Google…" : "1. Open Google YouTube Consent ↗"}
+              </button>
+            </div>
+          </div>
+          <form onSubmit={exchangeAndSave} style={{ padding: "10px 12px", borderRadius: "10px", background: "rgba(15,159,110,0.05)", border: "1px solid rgba(15,159,110,0.24)", display: "grid", gap: "8px" }}>
+            <div>
+              <strong>Step 2:</strong> After clicking Allow, your browser jumps to <code>http://localhost/?code=4/0A...</code> (<em>"This site can't be reached"</em> is <strong>100% normal</strong>!). Copy that entire URL from your browser's top address bar and paste it here:
+            </div>
+            <input
+              required
+              value={redirectInput}
+              onChange={(e) => setRedirectInput(e.target.value)}
+              placeholder="http://localhost/?code=4/0A...&scope=..."
+            />
+            <div className="button-row" style={{ marginTop: "4px" }}>
+              <button type="submit" className="primary compact-btn" disabled={busyStep === "save"}>
+                {busyStep === "save" ? "Exchanging & Syncing…" : "2. Verify & Save Permanent YOUTUBE_TOKEN_JSON"}
+              </button>
+              <button type="button" className="secondary compact-btn" onClick={onClose}>Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -3225,6 +3311,7 @@ function Generate({ data, voices, session, onDone, notify, navigate }) {
 
   const [form, setForm] = useState({
     ai_film_mode: false,
+    single_image: false,
     topic_mode: "auto",
     manual_topic: "",
     story_background: "",
@@ -3464,6 +3551,7 @@ ${pacingNote}`
       const isAutoDur = form.duration === "auto" || String(form.duration) === "0";
       const payload = {
         ...form,
+        single_image: Boolean(form.single_image),
         duration: isAutoDur ? "auto" : Math.max(20, Number(form.duration || 45)),
         duration_mode: isAutoDur ? "auto" : "fixed",
         require_live_search: !isFilm && !bgIsCreativeFiction,
@@ -3522,6 +3610,28 @@ ${pacingNote}`
             </strong>
             <small className="muted" style={{ display: "block", marginTop: "2px" }}>
               Generates lifelike 9:16 cinema visuals & camera motion with your chosen narrator voice, tempo & pitch from the Output panel.
+            </small>
+          </div>
+        </label>
+
+        <label
+          className="check"
+          style={{
+            padding: "10px 14px",
+            borderRadius: "12px",
+            border: form.single_image ? "2px solid #0284c7" : "1px solid rgba(148,163,184,0.35)",
+            background: form.single_image ? "rgba(2, 132, 199, 0.08)" : "rgba(148,163,184,0.04)",
+            marginBottom: "14px",
+            cursor: "pointer",
+          }}
+        >
+          <input type="checkbox" checked={Boolean(form.single_image)} onChange={(e) => set("single_image", e.target.checked)} />
+          <div>
+            <strong style={{ color: form.single_image ? "#0369a1" : "inherit" }}>
+              🖼️ Single Best-Match Image Mode (Hold 1 uncropped HD image across the entire video)
+            </strong>
+            <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+              Leave unchecked for multi-scene visuals (1 fresh image per beat). Check only when you want a single cohesive backdrop for a story or update.
             </small>
           </div>
         </label>
@@ -4291,6 +4401,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   const [igSourceFilter, setIgSourceFilter] = useState("all");
   const [working, setWorking] = useState("");
   const [syncingYt, setSyncingYt] = useState(false);
+  const [showYtTokenModal, setShowYtTokenModal] = useState(false);
   const [syncingIg, setSyncingIg] = useState(false);
   const [infoJob, setInfoJob] = useState(null);
   const [igViewJob, setIgViewJob] = useState(null);
@@ -4540,6 +4651,9 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       await reload();
     } catch (e) {
       notify(e.message, "error");
+      if (/invalid_grant|expired|revoked|YOUTUBE_TOKEN_JSON/i.test(String(e.message || "")) && user?.role === "superadmin") {
+        setShowYtTokenModal(true);
+      }
     } finally {
       setSyncingYt(false);
     }
@@ -4968,9 +5082,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             </span>
           )}
           {tab === "youtube" && user?.role === "superadmin" && (
-            <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
-              {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
-            </button>
+            <>
+              <button type="button" className="primary compact-btn" onClick={() => setShowYtTokenModal(true)}>
+                🔑 Refresh YT Token
+              </button>
+              <button type="button" className="secondary compact-btn" disabled={syncingYt} onClick={syncYoutube}>
+                {syncingYt ? "Syncing YouTube…" : "↻ Sync YouTube Channel"}
+              </button>
+            </>
           )}
           {tab === "instagram" && user?.role === "superadmin" && (
             <>
@@ -5393,6 +5512,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         </span>
         <span>@arshadMediaStudio · History</span>
       </div>
+
+      <YoutubeTokenRefreshModal
+        open={showYtTokenModal}
+        onClose={() => setShowYtTokenModal(false)}
+        session={session}
+        notify={notify}
+        onSaved={syncYoutube}
+      />
 
       {infoJob && (
         <div className="modal-backdrop" onClick={() => setInfoJob(null)}>
@@ -5968,6 +6095,7 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
 
   const [ytData, setYtData] = useState(null);
   const [ytLoading, setYtLoading] = useState(false);
+  const [showYtTokenModal, setShowYtTokenModal] = useState(false);
   const [ytPeriod, setYtPeriod] = useState("all");
   const [ytPrivacy, setYtPrivacy] = useState("all");
   const [ytSource, setYtSource] = useState("all");
@@ -5994,7 +6122,12 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
       const res = await callApi("youtube_analytics", {}, session);
       setYtData(res);
     } catch (e) {
-      if (!silent) notify?.(e.message, "error");
+      if (!silent) {
+        notify?.(e.message, "error");
+        if (/invalid_grant|expired|revoked|YOUTUBE_TOKEN_JSON/i.test(String(e.message || "")) && readCachedUser()?.role === "superadmin") {
+          setShowYtTokenModal(true);
+        }
+      }
     } finally {
       setYtLoading(false);
     }
@@ -6168,6 +6301,13 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
 
   return (
     <>
+      <YoutubeTokenRefreshModal
+        open={showYtTokenModal}
+        onClose={() => setShowYtTokenModal(false)}
+        session={session}
+        notify={notify}
+        onSaved={() => loadYoutubeStats(false)}
+      />
       <div className="panel" style={{ marginBottom: "16px", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <div className="lm-tabs" style={{ marginBottom: 0 }}>
           <button type="button" className={subTab === "system" ? "active" : ""} onClick={() => setSubTab("system")}>
@@ -6181,9 +6321,16 @@ function Analytics({ data, reload, session, notify, refreshing = false, onBusyCh
           </button>
         </div>
         {subTab === "youtube" && (
-          <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={() => loadYoutubeStats(false)}>
-            {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
-          </button>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {readCachedUser()?.role === "superadmin" && (
+              <button type="button" className="primary compact-btn" onClick={() => setShowYtTokenModal(true)}>
+                🔑 Refresh YT Token
+              </button>
+            )}
+            <button type="button" className="secondary compact-btn" disabled={ytLoading} onClick={() => loadYoutubeStats(false)}>
+              {ytLoading ? "Refreshing YouTube…" : "↻ Refresh YouTube Stats"}
+            </button>
+          </div>
         )}
         {subTab === "instagram" && (
           <button type="button" className="secondary compact-btn" disabled={igLoading} onClick={() => loadInstagramStats(false)}>
@@ -7664,6 +7811,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
   const [form, setForm] = useState(settings?.schedule || fallback);
   const [runPrefs, setRunPrefs] = useState({
     ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+    single_image: Boolean(settings?.schedule?.single_image),
     cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
     audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
     subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
@@ -7690,6 +7838,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     setForm(settings?.schedule || fallback);
     setRunPrefs({
       ai_film_mode: Boolean(settings?.schedule?.ai_film_mode),
+      single_image: Boolean(settings?.schedule?.single_image),
       cinematic_model: settings?.schedule?.cinematic_model || settings?.cinematic_model || "free-flux-cinema",
       audio_language: settings?.schedule?.audio_language || settings?.audio_language || "English",
       subtitle_language: settings?.schedule?.subtitle_language || settings?.subtitle_language || "Hindi",
@@ -7862,7 +8011,8 @@ ${pacingMandate}`
       const subjectCombined = rawManual && rawBg ? `${rawManual} — ${rawBg}` : rawManual || rawBg;
       const pacingNote = buildDurationPacingDirective(runPrefs.duration, runPrefs.audio_language, isFilm, subjectCombined);
       const isAutoDur = runPrefs.duration === "auto" || String(runPrefs.duration) === "0";
-      const routedManual = schedIsGenericDailyNews
+      const wantAutoMode = (runPrefs.topic_mode === "auto" && !isFilm) || schedIsGenericDailyNews;
+      const routedManual = wantAutoMode
         ? ""
         : rawManual || (isFilm || schedIsCreativeFiction ? "" : rawBg.slice(0, 160));
       // ALWAYS preserve the user's `story_background` in Schedule so it never disappears after saving!
@@ -7872,10 +8022,11 @@ ${pacingMandate}`
       const payload = {
         ...form,
         ...runPrefs,
+        single_image: Boolean(runPrefs.single_image),
         duration: isAutoDur ? "auto" : Math.max(20, Number(runPrefs.duration || 45)),
         duration_mode: isAutoDur ? "auto" : "fixed",
         require_live_search: !isFilm && !schedIsCreativeFiction,
-        topic_mode: schedIsGenericDailyNews ? "auto" : (routedManual ? "manual" : runPrefs.topic_mode),
+        topic_mode: wantAutoMode ? "auto" : (routedManual ? "manual" : runPrefs.topic_mode),
         manual_topic: routedManual,
         story_background: routedBg,
         guidance:
@@ -7966,6 +8117,32 @@ ${pacingNote}`
               </strong>
               <small className="muted" style={{ display: "block", marginTop: "2px" }}>
                 Generates lifelike 9:16 cinema visuals & soundscape using your chosen AI writer + Cinematic Engine below.
+              </small>
+            </div>
+          </label>
+
+          <label
+            className="check"
+            style={{
+              marginTop: "10px",
+              padding: "10px 14px",
+              borderRadius: "12px",
+              border: runPrefs.single_image ? "2px solid #0284c7" : "1px solid rgba(148,163,184,0.35)",
+              background: runPrefs.single_image ? "rgba(2, 132, 199, 0.08)" : "rgba(148,163,184,0.04)",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(runPrefs.single_image)}
+              onChange={(e) => setRunPrefs((p) => ({ ...p, single_image: e.target.checked }))}
+            />
+            <div>
+              <strong style={{ color: runPrefs.single_image ? "#0369a1" : "inherit" }}>
+                🖼️ Single Best-Match Image Mode (Hold 1 uncropped HD image across scheduled video)
+              </strong>
+              <small className="muted" style={{ display: "block", marginTop: "2px" }}>
+                Leave unchecked for normal multi-scene daily videos.
               </small>
             </div>
           </label>
@@ -8397,6 +8574,51 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   });
 
   const [search, setSearch] = useState("");
+  const [ytOauthRedirectInput, setYtOauthRedirectInput] = useState("");
+  const [ytOauthRedirectUri, setYtOauthRedirectUri] = useState("");
+  const [ytOauthOpen, setYtOauthOpen] = useState(false);
+
+  const startYoutubeOauthFlow = async () => {
+    setBusyAction("yt_oauth_url");
+    try {
+      const res = await callApi("youtube_oauth_url", {}, session);
+      if (res?.redirect_uri) setYtOauthRedirectUri(res.redirect_uri);
+      setYtOauthOpen(true);
+      if (res?.auth_url) {
+        window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        notify("Google consent opened! Approve access, then copy the redirected http://localhost/?code=... URL from that tab's address bar and paste it below.");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const finishYoutubeOauthExchange = async (e) => {
+    e?.preventDefault?.();
+    if (!ytOauthRedirectInput.trim()) {
+      notify("Paste the redirected http://localhost/?code=... URL (or code) first.", "error");
+      return;
+    }
+    setBusyAction("yt_oauth_save");
+    try {
+      const res = await callApi(
+        "youtube_oauth_exchange",
+        { code_or_url: ytOauthRedirectInput.trim(), redirect_uri: ytOauthRedirectUri },
+        session
+      );
+      setYtOauthRedirectInput("");
+      setYtOauthOpen(false);
+      await runLiveCheck(false);
+      notify(res.message || "Permanent YouTube OAuth token saved everywhere!");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const [dismissedEdgeNotice, setDismissedEdgeNotice] = useState(
     () => localStorage.getItem("dismissed_edge_pat_notice") === "1"
   );
@@ -9113,6 +9335,62 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
             </>
           )}
         </div>
+
+        {(catFilter === "essential_api" || catFilter === "all") && user?.role === "superadmin" && (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "12px 15px",
+              borderRadius: "11px",
+              border: "1px solid rgba(220, 38, 38, 0.28)",
+              background: "rgba(220, 38, 38, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+              <div style={{ fontSize: "0.84rem" }}>
+                <strong>▶ Permanent YouTube OAuth Reconnect (Fixes <code>invalid_grant</code> in 20s — No Terminal Needed):</strong>{" "}
+                <span className="muted">Works immediately once Google Audience status is <em>In production</em> (no need to wait for Branding Verification).</span>
+              </div>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="primary compact-btn"
+                  disabled={busyAction === "yt_oauth_url"}
+                  onClick={startYoutubeOauthFlow}
+                >
+                  {busyAction === "yt_oauth_url" ? "Opening Google…" : "1. Open Google YouTube Consent ↗"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  onClick={() => setYtOauthOpen((v) => !v)}
+                >
+                  {ytOauthOpen ? "Hide Step 2" : "2. Paste Redirect URL / Code"}
+                </button>
+              </div>
+            </div>
+            {ytOauthOpen && (
+              <form onSubmit={finishYoutubeOauthExchange} style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  style={{ flex: "1 1 320px", height: "38px" }}
+                  value={ytOauthRedirectInput}
+                  onChange={(e) => setYtOauthRedirectInput(e.target.value)}
+                  placeholder="After clicking Allow in Google, copy the http://localhost/?code=4/0A... URL from the browser bar & paste here…"
+                />
+                <button
+                  type="submit"
+                  className="primary compact-btn"
+                  disabled={busyAction === "yt_oauth_save"}
+                >
+                  {busyAction === "yt_oauth_save" ? "Exchanging & Syncing…" : "Verify & Save Permanent YOUTUBE_TOKEN_JSON"}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         {catFilter === "ai_provider" && user?.role === "superadmin" && (
           <div
@@ -9866,7 +10144,39 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                   />
                 </label>
               ) : (
-                <p className="muted">Secret key: <code>{activeEditor.keyName}</code></p>
+                <>
+                  <p className="muted">Secret key: <code>{activeEditor.keyName}</code></p>
+                  {activeEditor.keyName === "YOUTUBE_TOKEN_JSON" && (
+                    <div style={{ marginBottom: "12px", padding: "11px 13px", borderRadius: "10px", border: "1px solid rgba(220,38,38,0.3)", background: "rgba(220,38,38,0.05)", display: "grid", gap: "8px", fontSize: "0.83rem" }}>
+                      <strong>🔑 1-Click Generate &amp; Auto-Save Permanent YouTube Token (No Terminal Needed):</strong>
+                      <span className="muted">Click Step 1 to authorize in Google, then paste the redirected <code>http://localhost/?code=...</code> URL below (<em>"This site can't be reached"</em> is normal!).</span>
+                      <div>
+                        <button type="button" className="primary compact-btn" disabled={busyAction === "yt_oauth_url"} onClick={startYoutubeOauthFlow}>
+                          {busyAction === "yt_oauth_url" ? "Opening Google…" : "1. Open Google YouTube Consent ↗"}
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        <input
+                          style={{ flex: "1 1 220px" }}
+                          value={ytOauthRedirectInput}
+                          onChange={(e) => setYtOauthRedirectInput(e.target.value)}
+                          placeholder="Paste http://localhost/?code=4/0A... here"
+                        />
+                        <button
+                          type="button"
+                          className="primary compact-btn"
+                          disabled={busyAction === "yt_oauth_save"}
+                          onClick={async (ev) => {
+                            await finishYoutubeOauthExchange(ev);
+                            setActiveEditor(null);
+                          }}
+                        >
+                          {busyAction === "yt_oauth_save" ? "Saving…" : "2. Exchange & Auto-Save"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               <label>
