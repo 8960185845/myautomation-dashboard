@@ -761,10 +761,156 @@ async function getYoutubeAccessToken(): Promise<string> {
   });
   if (!tokenRes.ok) {
     const tErr = await tokenRes.text().catch(() => "");
+    if (/invalid_grant/i.test(tErr)) {
+      throw new Error(
+        "YouTube OAuth token expired/revoked (invalid_grant). Open Studio → Secrets → Core APIs → click '1. Open Google YouTube Consent' to generate & save a permanent non-expiring token in 20 seconds!"
+      );
+    }
     throw new Error(`YouTube OAuth token refresh failed (${tokenRes.status}): ${tErr.slice(0, 120)}`);
   }
   const refreshed = await tokenRes.json();
   return String(refreshed.access_token);
+}
+
+const YT_OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/youtube.upload",
+  "https://www.googleapis.com/auth/youtube",
+  "https://www.googleapis.com/auth/youtube.force-ssl",
+];
+
+async function extractYoutubeClientCredentials(): Promise<{ clientId: string; clientSecret: string; redirectUri: string }> {
+  const stored = await getStoredApiKeys();
+  const rawClientJson = stored.YOUTUBE_CLIENT_SECRETS_JSON || env("YOUTUBE_CLIENT_SECRETS_JSON");
+  const rawTokenJson = stored.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON");
+
+  let clientId = "";
+  let clientSecret = "";
+  let redirectUri = "http://localhost";
+
+  if (rawClientJson) {
+    try {
+      const parsed = JSON.parse(rawClientJson);
+      const inner = parsed.installed || parsed.web || parsed;
+      clientId = String(inner.client_id || "").trim();
+      clientSecret = String(inner.client_secret || "").trim();
+      const uris = Array.isArray(inner.redirect_uris) ? inner.redirect_uris.map(String) : [];
+      if (uris.length > 0) {
+        const localMatch = uris.find((u: string) => u.startsWith("http://localhost") || u.startsWith("http://127.0.0.1"));
+        const nonOob = uris.find((u: string) => !u.includes("urn:ietf:wg:oauth"));
+        redirectUri = localMatch || nonOob || "http://localhost";
+      }
+    } catch {}
+  }
+
+  if ((!clientId || !clientSecret) && rawTokenJson) {
+    try {
+      const tok = JSON.parse(rawTokenJson);
+      clientId = clientId || String(tok.client_id || "").trim();
+      clientSecret = clientSecret || String(tok.client_secret || "").trim();
+    } catch {}
+  }
+
+  if (!clientId || !clientSecret) {
+    throw new Error("Save YOUTUBE_CLIENT_SECRETS_JSON in Secrets → Core APIs first so Studio knows your Google OAuth Client ID & Secret.");
+  }
+  return { clientId, clientSecret, redirectUri };
+}
+
+async function buildYoutubeOauthUrl() {
+  const { clientId, redirectUri } = await extractYoutubeClientCredentials();
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: YT_OAUTH_SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent",
+    include_granted_scopes: "true",
+  });
+  return {
+    ok: true,
+    redirect_uri: redirectUri,
+    auth_url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+  };
+}
+
+async function exchangeYoutubeOauthCode(body: any, session: any, req: Request) {
+  requireSuperadmin(session);
+  const rawInput = String(body.code_or_url || "").trim();
+  if (!rawInput) throw new Error("Paste the redirected http://localhost/?code=... URL (or code) from your browser address bar.");
+
+  const { clientId, clientSecret, redirectUri: defaultRedirect } = await extractYoutubeClientCredentials();
+  const explicitRedirect = String(body.redirect_uri || "").trim();
+  let code = rawInput;
+  let redirectUri = explicitRedirect || defaultRedirect || "http://localhost";
+
+  if (rawInput.includes("code=")) {
+    try {
+      const fullUrl = rawInput.startsWith("http") ? rawInput : `http://localhost/?${rawInput.replace(/^\?/, "")}`;
+      const u = new URL(fullUrl);
+      code = u.searchParams.get("code") || "";
+      if (!explicitRedirect && rawInput.startsWith("http://localhost")) {
+        const candidateUri = `${u.protocol}//${u.host}${u.pathname === "/" && !defaultRedirect.endsWith("/") ? "" : u.pathname}`;
+        redirectUri = (!defaultRedirect.includes("://localhost:") && candidateUri === "http://localhost/") ? defaultRedirect : candidateUri;
+      }
+    } catch {}
+  }
+  code = decodeURIComponent(code).trim();
+  if (!code) throw new Error("Could not find an authorization code in the pasted value.");
+
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    }),
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    const desc = tokenData.error_description || tokenData.error || `HTTP ${tokenRes.status}`;
+    throw new Error(`Google token exchange failed: ${desc}`);
+  }
+  if (!tokenData.refresh_token) {
+    throw new Error("Google did not return a refresh_token. Revoke previous app access at myaccount.google.com/permissions and try Step 1 again.");
+  }
+
+  let channelTitle = "Connected YouTube Channel";
+  const chRes = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+  });
+  if (chRes.ok) {
+    const chJson = await chRes.json().catch(() => ({}));
+    channelTitle = chJson?.items?.[0]?.snippet?.title || channelTitle;
+  }
+
+  const youtubeTokenJson = JSON.stringify({
+    token: tokenData.access_token,
+    refresh_token: tokenData.refresh_token,
+    token_uri: "https://oauth2.googleapis.com/token",
+    client_id: clientId,
+    client_secret: clientSecret,
+    scopes: YT_OAUTH_SCOPES,
+  });
+
+  await saveProviderKeys(
+    {
+      keys: { YOUTUBE_TOKEN_JSON: youtubeTokenJson },
+      sync_github_secrets: true,
+      update_github_secrets: true,
+    },
+    session,
+    req
+  );
+
+  return {
+    ok: true,
+    channel_title: channelTitle,
+    message: `Permanent YouTube OAuth token saved & synced everywhere for "${channelTitle}"!`,
+  };
 }
 
 function extractYoutubeVideoId(url = ""): string {
@@ -1597,7 +1743,7 @@ async function fetchLiveHeadlines(cities: string[], country: string, topicHint =
     let url = "";
     const geo = (country || "IN").toUpperCase();
     if (topicHint.trim()) {
-      const q = encodeURIComponent(`${topicHint.trim()} ${cities.slice(0, 2).join(" ")} when:3d`.trim());
+      const q = encodeURIComponent(`${topicHint.trim()} ${cities.slice(0, 2).join(" ")}`.trim());
       url = `https://news.google.com/rss/search?q=${q}&hl=en-${geo}&gl=${geo}&ceid=${geo}:en`;
     } else if (cities.length > 0) {
       const q = encodeURIComponent(`(${cities.slice(0, 4).join(" OR ")}) when:2d`);
@@ -1690,13 +1836,20 @@ async function generateIdea(body: any) {
   // Also query Tavily live web search for specific entertainment / reality-TV / news queries (e.g. "Bigg Boss 20 Gullu")
   // when Google News RSS returns <2 matches, so AI Idea NEVER invents fake contestants or outdated season names!
   if (!isPureCreativeBrief && headlines.length < 2 && searchQuerySeed) {
-    const tavKey = String(
-      storedKeys.TAVILY_API_KEY ||
-        storedKeys.TAVILY_API_KEY_2 ||
-        env("TAVILY_API_KEY") ||
-        env("TAVILY_API_KEY_2") ||
-        ""
-    ).trim();
+    const tavPool = [
+      storedKeys.TAVILY_API_KEY,
+      storedKeys.TAVILY_API_KEY_1,
+      storedKeys.TAVILY_API_KEY_2,
+      storedKeys.TAVILY_API_KEY_3,
+      storedKeys.TAVILY_API_KEY_4,
+      storedKeys.TAVILY_API_KEY_5,
+      env("TAVILY_API_KEY"),
+      env("TAVILY_API_KEY_2"),
+      env("TAVILY_API_KEY_3"),
+    ]
+      .map((x) => String(x || "").trim())
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+    const tavKey = tavPool[0] || "";
     if (tavKey) {
       try {
         const cleanQ = searchQuerySeed.slice(0, 140);
@@ -1737,8 +1890,8 @@ async function generateIdea(body: any) {
 
   const creatorVoiceNote =
     language === "Hindi"
-      ? "Write in crisp, warm, natural everyday spoken Indian Hindi (Devanagari script) like a top human creator speaking to a friend — exact Hindi spelling for English/brand/character names (e.g., Peppa = 'पेप्पा' NEVER 'पप्पा'), natural grammar, smooth transitions, zero robotic newsreader tone. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation', 'Thumping beat', 'तेज कट')."
-      : "Write in crisp, warm, natural conversational creator English spoken directly to a friend — concrete real facts/numbers, smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation', 'Thumping beat').";
+      ? "Write in sharp, intelligent, natural everyday spoken Indian Hindi (Devanagari script) like India's top modern explainer creator — use natural Hindi terms ('ब्याज दर' NEVER 'सूद दर', 'नया लोन' NEVER 'नई लोन', Peppa = 'पेप्पा' NEVER 'पप्पा'), real verified logic (NEVER invent fake financial math, fake tax cuts, or false savings-rate claims!), and zero childish filler. NEVER include camera/screen cues ('Fast cut', 'Pop up', 'Screen shows', 'तेज कट', 'स्क्रीन पर')."
+      : "Write in sharp, intelligent, natural conversational creator English — concrete verified facts, clear real-world cause-and-effect logic (NEVER invent fake math or unverified claims!), smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation').";
 
   const prompt =
     targetKind === "editorial"
@@ -3682,14 +3835,18 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
   }
 
   inputs = { ...saved, ...inputs };
+  const isScheduledRun = /scheduled/i.test(triggerLabel);
+  const singleImageMode = Boolean(inputs.single_image);
   const storyBackground = String(inputs.story_background || "").trim().slice(0, 1200);
   const rawUserGuidance = String(inputs.guidance || "").trim().slice(0, 1800);
   const rawManualTopicInput = String(inputs.manual_topic || "").trim();
-  const hasExplicitPrompt =
-    rawUserGuidance.length >= 24 ||
-    /\b(write|create|story|moral|poem|fable|kids|child|fairy|lantern|script|make a video)\b/i.test(rawUserGuidance);
   const aiFilmMode = Boolean(inputs.ai_film_mode);
-  const overrideGeo = storyBackground.length > 0 || aiFilmMode || hasExplicitPrompt || rawManualTopicInput.length > 0;
+  const wantAutoTrending = inputs.topic_mode === "auto" && !rawManualTopicInput && !aiFilmMode;
+  const hasExplicitPrompt =
+    !wantAutoTrending &&
+    (rawUserGuidance.length >= 24 ||
+      /\b(write|create|story|moral|poem|fable|kids|child|fairy|lantern|script|make a video)\b/i.test(rawUserGuidance));
+  const overrideGeo = !wantAutoTrending && (storyBackground.length > 0 || aiFilmMode || hasExplicitPrompt || rawManualTopicInput.length > 0);
 
   const allowedLanguage = ["English", "Hindi"].includes(inputs.audio_language) ? inputs.audio_language : "English";
   const subtitles = normalizeSubtitles(inputs.subtitle_language, "Hindi");
@@ -3720,9 +3877,13 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
     : "";
 
   const guidance = [
+    isScheduledRun ? "[SCHEDULED_RUN]" : "",
+    wantAutoTrending ? "[AUTO_TRENDING_TOPIC]" : "",
+    singleImageMode ? "[SINGLE_IMAGE]" : "",
     aiFilmMode ? "[AI_FILM_MODE]" : "",
     overrideGeo ? "" : String(inputs.editorial_rule || "").trim(),
     locationGuidance,
+    wantAutoTrending && storyBackground ? storyBackground : "",
     rawManualTopicInput.length > 160 ? rawManualTopicInput : "",
     rawUserGuidance,
   ]
@@ -3737,7 +3898,7 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
       : "groq";
   const chosenDuration = normalizeDuration(inputs.duration, normalizeDuration(saved.duration, 45));
   const manualTopicClean = rawManualTopicInput.slice(0, 160);
-  const isManualTopic = (inputs.topic_mode === "manual" && Boolean(manualTopicClean)) || overrideGeo;
+  const isManualTopic = !wantAutoTrending && ((inputs.topic_mode === "manual" && Boolean(manualTopicClean)) || overrideGeo);
   const effectiveManualTopic = isManualTopic
     ? manualTopicClean || storyBackground.slice(0, 120) || rawUserGuidance.slice(0, 120) || (aiFilmMode ? "Cinematic 9:16 Short Film" : "")
     : "";
@@ -4403,6 +4564,7 @@ async function saveSchedule(body: any, session: any) {
   const scheduleObj = {
     enabled,
     ai_film_mode: aiFilmMode,
+    single_image: Boolean(body.single_image),
     time,
     days: effectiveDays,
     timezone: "Asia/Kolkata",
@@ -4468,6 +4630,7 @@ async function saveSchedule(body: any, session: any) {
     username: session.user?.username || "superadmin",
     enabled,
     ai_film_mode: aiFilmMode,
+    single_image: Boolean(body.single_image),
     time,
     days: effectiveDays,
     audio_language: nextAudioLanguage,
@@ -4543,6 +4706,7 @@ async function handleCronTick() {
   const res = await dispatch(
     {
       ai_film_mode: aiFilm,
+      single_image: Boolean(sched?.single_image),
       topic_mode: useManualTopic ? "manual" : "auto",
       manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
       audio_language: sched.audio_language || s.audio_language || "English",
@@ -5216,6 +5380,14 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       return json(await syncYoutubeChannel());
     }
+    if (action === "youtube_oauth_url") {
+      requireSuperadmin(session);
+      return json(await buildYoutubeOauthUrl());
+    }
+    if (action === "youtube_oauth_exchange") {
+      requireSuperadmin(session);
+      return json(await exchangeYoutubeOauthCode(body, session, req));
+    }
     if (action === "clear_failed_jobs") {
       requireSuperadmin(session);
       return json(await clearFailedJobs());
@@ -5340,6 +5512,7 @@ Deno.serve(async (req) => {
         await dispatch(
           {
             ai_film_mode: aiFilm,
+            single_image: Boolean(sched?.single_image),
             cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
             story_background: sched.story_background || "",
             guidance: sched.guidance || "",
@@ -5389,10 +5562,11 @@ Deno.serve(async (req) => {
     }
     if (action === "overview") return json(await overview(session));
     if (action === "history") {
-      const [jobsRes, scheduleHistory, dispatchRecRow, settingRow, usageRes] = await Promise.all([
+      const [jobsRes, scheduleHistory, dispatchRecRow, schedIdsRow, settingRow, usageRes] = await Promise.all([
         db.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
         getScheduleHistory(),
         db.from("state").select("value").eq("key", "dispatch_records").maybeSingle(),
+        db.from("state").select("value").eq("key", "scheduled_job_ids").maybeSingle(),
         db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
         db
           .from("usage_events")
@@ -5407,6 +5581,10 @@ Deno.serve(async (req) => {
       let dispatchRecords: Array<{ at: string; source_type: string; topic?: string; user_id?: string; username?: string }> = [];
       try {
         dispatchRecords = JSON.parse(dispatchRecRow?.data?.value || "[]");
+      } catch {}
+      let scheduledJobIds = new Set<string>();
+      try {
+        scheduledJobIds = new Set(JSON.parse(schedIdsRow?.data?.value || "[]").map(String));
       } catch {}
       const ownerMap = await getJobOwnershipMap();
       let ownerMapChanged = false;
@@ -5468,10 +5646,13 @@ Deno.serve(async (req) => {
           return { ...j, trigger_source: "manual" };
         }
         const aiMeta = resolveAiMeta(j);
+        if (scheduledJobIds.has(String(j.id))) {
+          return { ...j, ...aiMeta, trigger_source: "scheduled" };
+        }
         const jt = new Date(j.created_at).getTime();
         const matchedRec = dispatchRecords.find((r) => {
           const rt = new Date(r.at).getTime();
-          return jt >= rt - 60_000 && jt <= rt + 22 * 60_000;
+          return jt >= rt - 60_000 && jt <= rt + 45 * 60_000;
         });
         if (matchedRec?.user_id && !ownerMap[String(j.id)]) {
           ownerMap[String(j.id)] = {
@@ -5495,7 +5676,7 @@ Deno.serve(async (req) => {
         const istMin = getIstMinuteOfDay(j.created_at);
         for (const sm of knownSchedMinutes) {
           const diff = (istMin - sm + 1440) % 1440;
-          if (diff >= 0 && diff <= 15) {
+          if (diff >= 0 && diff <= 45) {
             return { ...j, ...aiMeta, trigger_source: "scheduled" };
           }
         }
