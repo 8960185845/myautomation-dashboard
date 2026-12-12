@@ -4033,6 +4033,247 @@ async function approveAndUploadJob(jobId: string) {
   return { ok: true, message: `Approved! Started upload to ${targets || "selected platforms"} for "${job.title}".` };
 }
 
+function recoverVoiceFromLabel(voiceLabel: string, fallbackVoiceId = "", fallbackProvider = "auto") {
+  const lbl = String(voiceLabel || "").trim();
+  if (/^ElevenLabs\s*·/i.test(lbl)) {
+    const rawId = lbl.replace(/^ElevenLabs\s*·\s*/i, "").replace(/\s*\(EL\s*#\d+\)\s*$/i, "").trim();
+    return { voice_id: rawId || fallbackVoiceId, tts_provider: "elevenlabs" };
+  }
+  if (/Multi-Cast/i.test(lbl)) {
+    return { voice_id: "multi-auto", tts_provider: "local" };
+  }
+  const edgeReverse: Record<string, string> = {
+    "en-in-neerjaneural": "en-in",
+    "en-in-prabhatneural": "en-in-m",
+    "en-us-christopherneural": "en-cinema-m",
+    "en-us-arianeural": "en-cinema-f",
+    "en-gb-ryanneural": "en-gb",
+    "en-us-andrewneural": "en-us",
+    "hi-in-swaraneural": "hi",
+    "hi-in-madhurneural": "hi-in",
+    "hi-in-aartineural": "hi-aarti",
+    "hi-in-arjunneural": "hi-arjun",
+    "hi-in-rehaanneural": "hi-rehaan",
+  };
+  for (const [neuralName, shortKey] of Object.entries(edgeReverse)) {
+    if (lbl.toLowerCase().includes(neuralName)) {
+      return { voice_id: shortKey, tts_provider: "local" };
+    }
+  }
+  if (/^(?:AI Film Voice|Cinema Voice)\s*·/i.test(lbl) && !/Neural|Google-IN/i.test(lbl)) {
+    const rawFilmId = lbl.replace(/^(?:AI Film Voice|Cinema Voice)\s*·\s*/i, "").replace(/\s*\(EL\s*#\d+\)\s*$/i, "").trim();
+    if (/^[A-Za-z0-9]{15,32}$/.test(rawFilmId)) {
+      return { voice_id: rawFilmId, tts_provider: "elevenlabs" };
+    }
+  }
+  return { voice_id: fallbackVoiceId, tts_provider: fallbackProvider };
+}
+
+function isTopicAlreadyCoveredInJobs(candidateTopic: string, recentJobs: any[]): boolean {
+  const norm = (s: string) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const cNorm = norm(candidateTopic);
+  if (!cNorm) return false;
+  const cWords = [...new Set(cNorm.split(/\s+/).filter((w) => w.length > 2))];
+  for (const j of recentJobs || []) {
+    if (["failed", "rejected"].includes(String(j?.status || ""))) continue;
+    const tNorm = norm(j?.topic || "");
+    const titleNorm = norm(j?.title || "");
+    if (cNorm === tNorm || cNorm === titleNorm) return true;
+    const tWords = new Set(tNorm.split(/\s+/).filter((w) => w.length > 2));
+    if (cWords.length >= 2 && tWords.size >= 2) {
+      const hit = cWords.filter((w) => tWords.has(w)).length;
+      if (hit / Math.min(cWords.length, tWords.size) >= 0.72) return true;
+    }
+  }
+  return false;
+}
+
+async function buildFreshScheduledDispatchInputs(s: any) {
+  const sched = s.schedule || {};
+  const aiFilm = Boolean(sched?.ai_film_mode);
+  const rawManual = String(sched?.manual_topic || "").trim();
+  const rawBg = String(sched?.story_background || "").trim();
+  const rawGuidance = String(sched?.guidance || "").trim();
+  const combinedText = `${rawManual} ${rawBg}`.trim();
+
+  const isCreativeOrStory =
+    aiFilm ||
+    /(\b(?:rhyme|nursery|lullaby|bedtime|moral|story|stories|fairy\s*tale|fable|parable|folktale|cartoon|pixar|3d\s+animation|animated|storybook|poem|shayari|prayer|dua|surah|motivational|inspirational|poor\s+girl|poor\s+boy|90s|1990s|product\s+film)\b|(?:कहानी|किस्सा|दास्तान|कथा|प्रेरणादायक|मोटिवेशनल|संघर्ष|हौसला|गरीब\s+लड़की|गरीब\s+लड़का|नब्बे\s+के\s+दशक|90\s+के\s+दशक|लालटेन|कविता|लोरी|दुआ))/i.test(
+      combinedText
+    );
+  const isDailyDigest =
+    /\b(today'?s\s+most\s+important|today'?s\s+top|today'?s\s+news|daily\s+news|breaking\s+news|most\s+important\s+trending|high-retention\s+creator\s+explainer)\b/i.test(
+      combinedText
+    );
+
+  const { data: recentJobs = [] } = await db
+    .from("jobs")
+    .select("id,topic,title,status,created_at")
+    .order("created_at", { ascending: false })
+    .limit(40);
+
+  const manualCovered = rawManual ? isTopicAlreadyCoveredInJobs(rawManual, recentJobs) : false;
+  const bgCovered = rawBg && !isDailyDigest ? isTopicAlreadyCoveredInJobs(rawBg.slice(0, 160), recentJobs) : false;
+  const hasLockedBeatOutline = /(\b\d{1,3}\s*[-–to]+\s*\d{1,3}\s*s(?:ec)?\b|\b(?:beat|shot|scene)\s*[12]\b)/i.test(rawGuidance);
+  const runNonce = `${new Date().toISOString().slice(0, 10)}-${Date.now()}`;
+
+  let useManualTopic = sched?.topic_mode === "manual" && rawManual.length > 0 && !isDailyDigest;
+  let nextStoryBg = rawBg;
+  let nextGuidance = `${rawGuidance} [DAILY_RUN_NONCE:${runNonce}]`.trim();
+
+  if (!isCreativeOrStory && useManualTopic && manualCovered) {
+    useManualTopic = false;
+    if (!isDailyDigest && isTopicAlreadyCoveredInJobs(rawBg, recentJobs)) {
+      nextStoryBg = "";
+    }
+    nextGuidance = `[DAILY_RUN_NONCE:${runNonce}]`;
+    const updatedSched = {
+      ...sched,
+      topic_mode: "auto",
+      manual_topic: "",
+      story_background: nextStoryBg,
+      guidance: "",
+      updated_at: new Date().toISOString(),
+    };
+    await db
+      .from("app_settings")
+      .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() })
+      .catch(() => {});
+  } else if (isCreativeOrStory && (sched?.topic_mode !== "manual" || manualCovered || bgCovered)) {
+    const cleanGuid = hasLockedBeatOutline ? "" : rawGuidance;
+    nextStoryBg = rawBg || rawManual || (aiFilm ? "Original 9:16 Cinematic Short Film" : "Heart-touching Indian motivational story");
+    nextGuidance = `${cleanGuid} [DAILY_RUN_NONCE:${runNonce}] [DAILY_FRESH_EPISODE:${runNonce}]`.trim();
+  }
+
+  return {
+    ai_film_mode: aiFilm,
+    single_image: Boolean(sched?.single_image),
+    cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
+    story_background: nextStoryBg,
+    guidance: nextGuidance,
+    topic_mode: useManualTopic ? "manual" : "auto",
+    manual_topic: useManualTopic ? rawManual : "",
+    audio_language: sched.audio_language || s.audio_language || "English",
+    subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
+    voice_id: sched.voice_id ?? s.voice_id ?? "",
+    voice_speed: sched.voice_speed ?? s.voice_speed ?? 1.05,
+    voice_pitch: sched.voice_pitch ?? s.voice_pitch ?? 1,
+    duration: sched.duration || s.duration || 45,
+    privacy: sched.privacy || s.privacy || "private",
+    llm_provider: sched.llm_provider || s.llm_provider || "groq",
+    llm_model: sched.llm_model || "",
+    visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
+    ai_savings_percent: aiFilm ? 0 : sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
+    allow_another_today: true,
+    publish_to_youtube: sched.publish_to_youtube !== undefined ? Boolean(sched.publish_to_youtube) : s.publish_to_youtube !== false,
+    publish_to_instagram: sched.publish_to_instagram !== undefined ? Boolean(sched.publish_to_instagram) : Boolean(s.publish_to_instagram),
+    instagram_share_to_feed: sched.instagram_share_to_feed !== undefined ? Boolean(sched.instagram_share_to_feed) : s.instagram_share_to_feed !== false,
+    instagram_caption: sched.instagram_caption || "",
+  };
+}
+
+async function regenerateJob(body: any, session: any) {
+  const jobId = String(body.job_id || "").trim();
+  if (!jobId) throw new Error("Missing job_id.");
+
+  const { data: job } = await db.from("jobs").select("*").eq("id", jobId).maybeSingle();
+  if (!job) throw new Error("Video record not found.");
+  if (["uploading", "uploaded"].includes(String(job.status || ""))) {
+    throw new Error("Published or currently uploading videos cannot be replaced via pending regeneration.");
+  }
+
+  if (session && session.user?.role !== "superadmin") {
+    const ownerMap = await getJobOwnershipMap();
+    if (!isJobOwnedByUser(jobId, session.user, ownerMap)) {
+      throw new Error("Permission denied: You can only regenerate videos created under your own account.");
+    }
+  }
+
+  const saved = await getSettings();
+  const pickNewTrending = Boolean(body.pick_new_trending);
+  const isFilm =
+    body.ai_film_mode !== undefined
+      ? Boolean(body.ai_film_mode)
+      : job.visual_mode === "100% AI Film" || Boolean(job.cinematic_model);
+
+  const targetAudioLang = body.audio_language || job.narration_language || saved.audio_language || "English";
+  const langChanged = Boolean(job.narration_language && targetAudioLang !== job.narration_language);
+  const recoveredVoice = langChanged
+    ? { voice_id: "", tts_provider: String(saved.tts_provider || "auto") }
+    : recoverVoiceFromLabel(
+        String(job.voice_label || ""),
+        String(saved.voice_id || ""),
+        String(saved.tts_provider || "auto")
+      );
+
+  const rawStoredTopic = job.topic && job.topic !== "Automatic topic" ? String(job.topic) : "";
+  const oldSubjectToAvoid = String(rawStoredTopic || job.title || "").replace(/[\[\]]/g, " ").trim().slice(0, 140);
+  const topicSeed = pickNewTrending
+    ? ""
+    : String(body.topic || rawStoredTopic || job.title || "").trim().slice(0, 160);
+  if (!pickNewTrending && !topicSeed) {
+    throw new Error("Enter a topic/subject or choose 'Pick a brand-new trending story'.");
+  }
+
+  const extraDirection = String(body.extra_guidance || "").trim().slice(0, 800);
+  const nonceTag = `[REGENERATE_NONCE:${Date.now()}]`;
+  const avoidTag = pickNewTrending && oldSubjectToAvoid ? ` [AVOID_TOPIC:${oldSubjectToAvoid}]` : "";
+  const scriptWords = String(job.script || "").trim().split(/\s+/).filter(Boolean).length;
+  const inferredDuration =
+    scriptWords >= 40 ? Math.max(25, Math.min(300, Math.round((scriptWords / 135) * 60))) : Number(saved.duration || 45);
+
+  const dispatchRes = await dispatch(
+    {
+      ai_film_mode: isFilm,
+      single_image: Boolean(body.single_image),
+      cinematic_model: job.cinematic_model || saved.cinematic_model || "free-flux-cinema",
+      topic_mode: pickNewTrending ? "auto" : "manual",
+      manual_topic: pickNewTrending ? "" : topicSeed,
+      story_background: pickNewTrending
+        ? extraDirection
+        : extraDirection
+        ? `${topicSeed} — ${extraDirection}`
+        : topicSeed,
+      guidance: `${nonceTag}${avoidTag}${extraDirection ? ` Regeneration direction: ${extraDirection}` : ""}`.trim(),
+      audio_language: targetAudioLang,
+      subtitle_language: body.subtitle_language || job.subtitle_language || saved.subtitle_language || "Hindi",
+      privacy: job.privacy_status || saved.privacy || "private",
+      voice_id: body.voice_id !== undefined ? body.voice_id : recoveredVoice.voice_id,
+      tts_provider: body.voice_id ? "auto" : recoveredVoice.tts_provider,
+      visual_mode: job.visual_mode === "Designed cards" ? "cards_only" : "multi_source",
+      duration: body.duration || inferredDuration,
+      llm_provider: body.llm_provider || job.llm_provider || saved.llm_provider || "groq",
+      llm_model: body.llm_model !== undefined ? body.llm_model : job.llm_model || "",
+      allow_another_today: true,
+      publish_to_youtube: job.publish_to_youtube !== false,
+      publish_to_instagram: Boolean(job.publish_to_instagram),
+      instagram_share_to_feed: job.instagram_share_to_feed !== false,
+      instagram_caption: job.instagram_caption || "",
+    },
+    "Regenerated draft",
+    session.user
+  );
+
+  const replaceOld = body.replace_old_draft !== false;
+  if (replaceOld && !job.youtube_url && !job.instagram_media_id) {
+    await deleteCloudinaryAsset(job.video_path).catch(() => false);
+    await db.from("jobs").delete().eq("id", jobId);
+  }
+
+  return {
+    ...dispatchRes,
+    ok: true,
+    regenerated_topic: pickNewTrending ? "Fresh trending story" : topicSeed,
+    message: pickNewTrending
+      ? `Started generating a brand-new trending video${replaceOld ? " and removed the old pending draft" : ""}.`
+      : `Regenerating "${topicSeed}" with fresh script & 9:16 visuals${replaceOld ? " (old pending draft replaced)" : ""}.`,
+  };
+}
+
 async function testInstagramToken() {
   const { accountId, accessToken, graphBase } = await getInstagramCreds();
   const isIgLogin = accessToken.startsWith("IG");
@@ -4539,7 +4780,7 @@ async function saveSchedule(body: any, session: any) {
   const nextVisualMode = ["multi_source", "cards_only"].includes(body.visual_mode)
     ? body.visual_mode
     : existingSettings.visual_mode || "multi_source";
-  const nextTopicMode = body.topic_mode === "manual" || aiFilmMode ? "manual" : "auto";
+  const nextTopicMode = body.topic_mode === "manual" ? "manual" : "auto";
   const nextManualTopic = nextTopicMode === "manual" ? String(body.manual_topic || "").trim().slice(0, 160) : "";
   const nextAudioLanguage = ["English", "Hindi"].includes(body.audio_language) ? body.audio_language : existingSettings.audio_language || "English";
   const nextSubtitleLanguage = normalizeSubtitles(body.subtitle_language ?? existingSettings.subtitle_language, "Hindi");
@@ -4702,35 +4943,8 @@ async function handleCronTick() {
   ]);
 
   const aiFilm = Boolean(sched?.ai_film_mode);
-  const useManualTopic = (sched?.topic_mode === "manual" || aiFilm) && String(sched?.manual_topic || "").trim().length > 0;
-  const res = await dispatch(
-    {
-      ai_film_mode: aiFilm,
-      single_image: Boolean(sched?.single_image),
-      topic_mode: useManualTopic ? "manual" : "auto",
-      manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
-      audio_language: sched.audio_language || s.audio_language || "English",
-      subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
-      voice_id: sched.voice_id ?? s.voice_id ?? "",
-      voice_speed: sched.voice_speed ?? s.voice_speed ?? 1.05,
-      voice_pitch: sched.voice_pitch ?? s.voice_pitch ?? 1,
-      duration: sched.duration || s.duration || 45,
-      privacy: sched.privacy || s.privacy || "private",
-      llm_provider: sched.llm_provider || s.llm_provider || "groq",
-      llm_model: sched.llm_model || "",
-      visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
-      ai_savings_percent: aiFilm ? 0 : sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
-      allow_another_today: true,
-      cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
-      story_background: sched.story_background || "",
-      guidance: sched.guidance || "",
-      publish_to_youtube: sched.publish_to_youtube !== undefined ? Boolean(sched.publish_to_youtube) : s.publish_to_youtube !== false,
-      publish_to_instagram: sched.publish_to_instagram !== undefined ? Boolean(sched.publish_to_instagram) : Boolean(s.publish_to_instagram),
-      instagram_share_to_feed: sched.instagram_share_to_feed !== undefined ? Boolean(sched.instagram_share_to_feed) : s.instagram_share_to_feed !== false,
-      instagram_caption: sched.instagram_caption || "",
-    },
-    "Scheduled daily run"
-  );
+  const freshSchedInputs = await buildFreshScheduledDispatchInputs(s);
+  const res = await dispatch(freshSchedInputs, "Scheduled daily run");
 
   const prevHistory = await getScheduleHistory();
   const runEntry = {
@@ -5505,39 +5719,8 @@ Deno.serve(async (req) => {
     if (action === "run_schedule_now") {
       requireSuperadmin(session);
       const s = await getSettings();
-      const sched = s.schedule || {};
-      const aiFilm = Boolean(sched?.ai_film_mode);
-      const useManualTopic = (sched?.topic_mode === "manual" || aiFilm) && String(sched?.manual_topic || "").trim().length > 0;
-      return json(
-        await dispatch(
-          {
-            ai_film_mode: aiFilm,
-            single_image: Boolean(sched?.single_image),
-            cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
-            story_background: sched.story_background || "",
-            guidance: sched.guidance || "",
-            topic_mode: useManualTopic ? "manual" : "auto",
-            manual_topic: useManualTopic ? String(sched.manual_topic).trim() : "",
-            audio_language: sched.audio_language || s.audio_language || "English",
-            subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
-            voice_id: sched.voice_id ?? s.voice_id ?? "",
-            voice_speed: sched.voice_speed ?? s.voice_speed ?? 1.05,
-            voice_pitch: sched.voice_pitch ?? s.voice_pitch ?? 1,
-            duration: sched.duration || s.duration || 45,
-            privacy: sched.privacy || s.privacy || "private",
-            llm_provider: sched.llm_provider || s.llm_provider || "groq",
-            llm_model: sched.llm_model || "",
-            visual_mode: sched.visual_mode || s.visual_mode || "multi_source",
-            ai_savings_percent: aiFilm ? 0 : sched.ai_savings_percent ?? s.ai_savings_percent ?? 0,
-            allow_another_today: true,
-            publish_to_youtube: sched.publish_to_youtube !== undefined ? Boolean(sched.publish_to_youtube) : s.publish_to_youtube !== false,
-            publish_to_instagram: sched.publish_to_instagram !== undefined ? Boolean(sched.publish_to_instagram) : Boolean(s.publish_to_instagram),
-            instagram_share_to_feed: sched.instagram_share_to_feed !== undefined ? Boolean(sched.instagram_share_to_feed) : s.instagram_share_to_feed !== false,
-            instagram_caption: sched.instagram_caption || "",
-          },
-          "Scheduled daily run"
-        )
-      );
+      const freshSchedInputs = await buildFreshScheduledDispatchInputs(s);
+      return json(await dispatch(freshSchedInputs, "Scheduled daily run", session.user));
     }
 
     if (action === "cancel_queue") {
@@ -6370,10 +6553,11 @@ Deno.serve(async (req) => {
       });
     }
 
-    if (["generate", "resend_approval", "retry_upload", "delete_job"].includes(action) && !canWrite(session.user.role)) {
+    if (["generate", "regenerate_job", "resend_approval", "retry_upload", "delete_job"].includes(action) && !canWrite(session.user.role)) {
       return json({ error: "Viewer accounts are read-only." }, 403);
     }
     if (action === "generate") return json(await dispatch(body.inputs || {}, "Admin dashboard", session.user));
+    if (action === "regenerate_job") return json(await regenerateJob(body, session));
     if (action === "retry_upload") return json(await retryUpload(String(body.job_id || "")));
     if (action === "resend_approval") return json(await resend(String(body.job_id || "")));
     if (action === "delete_job") {
