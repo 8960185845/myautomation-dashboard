@@ -2158,7 +2158,7 @@ async function generateIdea(body: any) {
       ? "Write in sharp, intelligent, natural everyday spoken Indian Hindi (Devanagari script) like India's top modern explainer creator — use natural Hindi terms ('ब्याज दर' NEVER 'सूद दर', 'नया लोन' NEVER 'नई लोन', Peppa = 'पेप्पा' NEVER 'पप्पा'), real verified logic (NEVER invent fake financial math, fake tax cuts, or false savings-rate claims!), and zero childish filler. NEVER include camera/screen cues ('Fast cut', 'Pop up', 'Screen shows', 'तेज कट', 'स्क्रीन पर')."
       : "Write in sharp, intelligent, natural conversational creator English — concrete verified facts, clear real-world cause-and-effect logic (NEVER invent fake math or unverified claims!), smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation').";
 
-  let baseIdeaPrompt =
+  const baseIdeaPrompt =
     targetKind === "editorial"
       ? `Write a rich, practical Editorial Rule (450-850 characters) for ${duration}s vertical YouTube Shorts & Instagram Reels in ${language}.
 User style goal: ${editorialSeed || "High-retention creator explainer: 2-second curiosity hook, step-by-step verified facts & concrete numbers, natural spoken human tone with accurate phonetic spelling and zero stage directions"}
@@ -2223,9 +2223,9 @@ Return ONLY valid JSON:
 {
   "topic": "Specific, scroll-stopping topic/headline under 95 chars",
   "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
-}` + regenPromptSuffix;
+}`;
 
-  const prompt = targetKind === "editorial" || baseIdeaPrompt.endsWith(regenPromptSuffix) ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
+  const prompt = targetKind === "editorial" ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
 
   const getKeyPool = (baseName: string): Array<{ num: number; val: string; key: string }> => {
     if (!baseName) return [];
