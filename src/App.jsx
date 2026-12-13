@@ -2938,10 +2938,11 @@ function YoutubeTokenRefreshModal({ open, onClose, session, notify, onSaved }) {
   );
 }
 
-function RefreshArrowIcon({ spinning }) {
+function RefreshArrowIcon({ spinning, size = 16 }) {
   return (
     <svg
-      className={`refresh-icon ${spinning ? "is-spinning" : ""}`}
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -2949,12 +2950,36 @@ function RefreshArrowIcon({ spinning }) {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      style={{ display: "block", flexShrink: 0 }}
     >
-      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-      <polyline points="21 3 21 9 15 9" />
+      <g>
+        {spinning && (
+          <animateTransform
+            attributeName="transform"
+            attributeType="XML"
+            type="rotate"
+            from="0 12 12"
+            to="360 12 12"
+            dur="0.75s"
+            repeatCount="indefinite"
+          />
+        )}
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <polyline points="21 3 21 9 15 9" />
+      </g>
     </svg>
   );
 }
+
+const stripInternalScheduleText = (raw) =>
+  String(raw || "")
+    .replace(/\[(?:STRICT|AUTO)\s+DURATION[\s\S]*?\]/gi, " ")
+    .replace(/\[(?:DAILY_RUN_NONCE|DAILY_FRESH_EPISODE|REGENERATE_NONCE|AVOID_TOPIC|AVOID_PREVIOUS_STORY|PREVIOUS_DRAFT_CONTEXT):[^\]]*\]/gi, " ")
+    .replace(/\[(?:SCHEDULED_RUN|AUTO_TRENDING_TOPIC|OVERRIDE_LOCATION|SINGLE_IMAGE|AI_FILM_MODE)\]/gi, " ")
+    .replace(/^Cover today's most important verified live news stories with real facts and figures\.?\s*$/gim, " ")
+    .replace(/^Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact\.?\s*$/gim, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
 function PreferencesModal({ open, onClose, prefs, onSave, allowedPages = ["Overview", "History", "Analytics"] }) {
   const safePages = Array.isArray(allowedPages) && allowedPages.length ? allowedPages : ["Overview", "History", "Analytics"];
@@ -9099,7 +9124,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
     topic_mode: settings?.schedule?.topic_mode || "auto",
     manual_topic: settings?.schedule?.manual_topic || "",
     story_background: settings?.schedule?.story_background || "",
-    guidance: settings?.schedule?.guidance || "",
+    guidance: stripInternalScheduleText(settings?.schedule?.guidance || ""),
     publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
     publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
     instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
@@ -9126,7 +9151,7 @@ function Schedule({ settings, voices = [], session, reload, notify, navigate }) 
       topic_mode: settings?.schedule?.topic_mode || "auto",
       manual_topic: settings?.schedule?.manual_topic || "",
       story_background: settings?.schedule?.story_background || "",
-      guidance: settings?.schedule?.guidance || "",
+      guidance: stripInternalScheduleText(settings?.schedule?.guidance || ""),
       publish_to_youtube: settings?.schedule?.publish_to_youtube !== undefined ? settings.schedule.publish_to_youtube !== false : settings?.publish_to_youtube !== false,
       publish_to_instagram: settings?.schedule?.publish_to_instagram !== undefined ? Boolean(settings.schedule.publish_to_instagram) : Boolean(settings?.publish_to_instagram),
       instagram_share_to_feed: settings?.schedule?.instagram_share_to_feed !== undefined ? settings.schedule.instagram_share_to_feed !== false : settings?.instagram_share_to_feed !== false,
@@ -9257,12 +9282,7 @@ ${pacingMandate}`
           duration: effectiveDuration,
           topic_mode: keepRollingDailyAuto ? "auto" : finalTopic ? "manual" : p.topic_mode,
           manual_topic: keepRollingDailyAuto ? "" : finalTopic || p.manual_topic,
-          guidance:
-            schedIsGenericDailyNews && !forced
-              ? `Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact.
-
-${pacingMandate}`
-              : cleanedGuidance || p.guidance,
+          guidance: stripInternalScheduleText(cleanedGuidance) || p.guidance,
         };
       });
       const modelTag = res.model ? `${res.provider} · ${res.model}` : res.provider;
@@ -9284,16 +9304,12 @@ ${pacingMandate}`
     try {
       const rawManual = (runPrefs.manual_topic || "").trim();
       const rawBg = (runPrefs.story_background || "").trim();
-      const subjectCombined = rawManual && rawBg ? `${rawManual} — ${rawBg}` : rawManual || rawBg;
-      const pacingNote = buildDurationPacingDirective(runPrefs.duration, runPrefs.audio_language, isFilm, subjectCombined);
       const isAutoDur = runPrefs.duration === "auto" || String(runPrefs.duration) === "0";
       const wantAutoMode = (runPrefs.topic_mode === "auto" && !isFilm) || schedIsGenericDailyNews;
       const routedManual = wantAutoMode
         ? ""
         : rawManual || (isFilm || schedIsCreativeFiction ? "" : rawBg.slice(0, 160));
-      // ALWAYS preserve the user's `story_background` in Schedule so it never disappears after saving!
-      const routedBg = rawBg;
-      const curGuid = (runPrefs.guidance || "").trim();
+      const cleanScript = stripInternalScheduleText(runPrefs.guidance);
 
       const payload = {
         ...form,
@@ -9304,20 +9320,12 @@ ${pacingMandate}`
         require_live_search: !isFilm && !schedIsCreativeFiction,
         topic_mode: wantAutoMode ? "auto" : (routedManual ? "manual" : runPrefs.topic_mode),
         manual_topic: routedManual,
-        story_background: routedBg,
-        guidance:
-          schedIsGenericDailyNews && !curGuid.includes("DURATION &")
-            ? `Cover today's most important verified live news stories with real facts and figures.
-
-${pacingNote}`
-            : curGuid && !curGuid.includes("DURATION &")
-            ? `${curGuid}
-
-${pacingNote}`
-            : curGuid || pacingNote,
+        story_background: rawBg,
+        guidance: cleanScript,
         ai_savings_percent: isFilm ? 0 : runPrefs.ai_savings_percent,
       };
       const res = await callApi("save_schedule", payload, session);
+      setRunPrefs((p) => ({ ...p, guidance: cleanScript }));
       notify(res.message, "success");
       reload();
     } catch (error) {
@@ -9605,7 +9613,7 @@ ${pacingNote}`
                   {isFilm ? "Scheduled Cinematic Director Prompt" : "Scheduled script / presentation angle"}
                 </span>
                 <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                  {(runPrefs.guidance.trim() || runPrefs.manual_topic.trim()) && runPrefs.story_background.trim() && (
+                  {(runPrefs.guidance.trim() || runPrefs.manual_topic.trim()) && (
                     <button
                       type="button"
                       className="secondary compact-btn"
@@ -9615,7 +9623,7 @@ ${pacingNote}`
                         setRunPrefs((p) => ({ ...p, topic_mode: "auto", manual_topic: "", guidance: "" }));
                       }}
                     >
-                      Reset to fresh daily AI story
+                      ✕ Clear script (Auto-AI daily)
                     </button>
                   )}
                   <button
@@ -9642,16 +9650,32 @@ ${pacingNote}`
                 </div>
               </div>
               <textarea
-                rows={6}
+                rows={4}
                 maxLength="6000"
+                style={{ width: "100%", boxSizing: "border-box", resize: "vertical" }}
                 value={runPrefs.guidance}
                 onChange={(e) => setRunPrefs((p) => ({ ...p, guidance: e.target.value }))}
                 placeholder={
                   isFilm
-                    ? "Camera lens, slow pullback/macro motion, lighting, spoken line…"
-                    : "Leave blank to let AI write a fresh script from your Custom background / Default Editorial Rule each day, or click '✨ Generate AI Idea'…"
+                    ? "Optional one-time film prompt for the next run (leave blank for automatic daily AI generation)…"
+                    : "Leave blank — AI automatically writes a brand-new script each day at run time. (Any one-time script placed here vanishes automatically once the scheduled run executes.)"
                 }
               />
+              <small className="muted" style={{ fontSize: "0.76rem" }}>
+                {runPrefs.guidance.trim()
+                  ? "One-time script queued for the next run — it will automatically clear after execution so the following day generates a fresh AI script."
+                  : "✓ Auto-AI Daily Mode active: A fresh AI script will be generated automatically when the next schedule runs."}
+              </small>
+              {!runPrefs.guidance.trim() && settings?.schedule?.last_auto_script && (
+                <details style={{ marginTop: "4px", padding: "7px 11px", borderRadius: "9px", border: "1px solid var(--line, #e2e8f0)", fontSize: "0.79rem" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                    ▸ Last auto-generated script ({settings.schedule.last_auto_topic || "Previous run"} · {formatDate(settings.schedule.last_auto_at)})
+                  </summary>
+                  <p className="muted" style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", lineHeight: 1.45 }}>
+                    {settings.schedule.last_auto_script}
+                  </p>
+                </details>
+              )}
               {ideaPreview && (
                 <div className="ai-idea-box">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -9803,7 +9827,10 @@ ${pacingNote}`
 }
 
 function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, settings, onSettingsUpdated, refreshTick, onBusyChange }) {
-  const [checking, setChecking] = useState(() => !(Array.isArray(details?.__catalog) && details.__catalog.length > 0));
+  const [checkingScope, setCheckingScope] = useState(() => (!(Array.isArray(details?.__catalog) && details.__catalog.length > 0) ? "all" : ""));
+  const checking = checkingScope === "all";
+  const checkingWa = checkingScope === "all" || checkingScope === "whatsapp";
+  const checkingTg = checkingScope === "all" || checkingScope === "telegram";
   const [syncingBoth, setSyncingBoth] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
   const [deletingKey, setDeletingKey] = useState("");
@@ -9926,24 +9953,26 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   };
 
   const runLiveCheck = useCallback(
-    async (showToast = false) => {
-      setChecking(true);
+    async (showToast = false, scope = "all") => {
+      const cleanScope = ["all", "whatsapp", "telegram"].includes(scope) ? scope : "all";
+      setCheckingScope(cleanScope);
       if (showToast) {
-        setWaResult(null);
-        setTgResult(null);
+        if (cleanScope !== "telegram") setWaResult(null);
+        if (cleanScope !== "whatsapp") setTgResult(null);
       }
       try {
-        const res = await onCheckLive?.();
+        const res = await onCheckLive?.(cleanScope);
         if (res?.details?.__whatsapp_verify_token_hint) {
           setVerifyTokenDraft(res.details.__whatsapp_verify_token_hint);
         }
         if (showToast) {
-          notify("Refreshed live WhatsApp, Telegram, Studio Vault, Supabase Edge & GitHub status.");
+          const label = cleanScope === "whatsapp" ? "WhatsApp status" : cleanScope === "telegram" ? "Telegram status" : "all connections";
+          notify(`Refreshed ${label}.`);
         }
       } catch (e) {
         if (showToast) notify(e.message, "error");
       } finally {
-        setChecking(false);
+        setCheckingScope("");
       }
     },
     [onCheckLive, notify]
@@ -9994,7 +10023,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
         session
       );
       setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "", waba_id: "", otp_template_name: "", otp_template_lang: "" }));
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
       const okMsg = `Saved WhatsApp settings (${Object.keys(keysToSave).join(", ")})! Now click "Test WhatsApp" below.`;
       setWaResult({ ok: true, text: okMsg });
       notify(okMsg);
@@ -10020,7 +10049,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
         },
         session
       );
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
       const msg = "Saved WHATSAPP_WEBHOOK_VERIFY_TOKEN!";
       setWaResult({ ok: true, text: msg });
       notify(msg);
@@ -10041,11 +10070,11 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
       const isWarn = Boolean(res.warning && !res.delivery_confirmed);
       setWaResult({ ok: !isWarn, warn: isWarn, text: res.message || "WhatsApp test sent!" });
       notify(res.message || "WhatsApp test sent!", isWarn ? "error" : "success");
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
     } catch (e) {
       setWaResult({ ok: false, text: e.message });
       notify(e.message, "error");
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
     } finally {
       setBusyAction("");
     }
@@ -10058,7 +10087,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
       const res = await callApi("subscribe_whatsapp_waba", { waba_id: waSetup.waba_id.trim() }, session);
       setWaResult({ ok: true, text: res.message });
       notify(res.message);
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
     } catch (e) {
       setWaResult({ ok: false, text: e.message });
       notify(e.message, "error");
@@ -10074,7 +10103,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
       const res = await callApi("create_whatsapp_otp_template", { waba_id: waSetup.waba_id.trim() }, session);
       setWaResult({ ok: true, text: res.message });
       notify(res.message);
-      await runLiveCheck(false);
+      await runLiveCheck(false, "whatsapp");
     } catch (e) {
       setWaResult({ ok: false, text: e.message });
       notify(e.message, "error");
@@ -10548,10 +10577,10 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   const tgNeedsInitialSetup = !details?.__telegram_bot_ok && !tgTokenSaved;
 
   useEffect(() => {
-    const busyNow = Boolean(checking || syncingBoth);
+    const busyNow = Boolean(checkingScope || syncingBoth);
     onBusyChange?.(busyNow);
     return () => onBusyChange?.(false);
-  }, [checking, syncingBoth, onBusyChange]);
+  }, [checkingScope, syncingBoth, onBusyChange]);
 
   if (checking && catalog.length === 0) {
     return <PageStructureSkeleton page="Secrets" />;
@@ -10560,66 +10589,35 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   return (
     <>
       <section className="panel secret-summary" style={{ width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box", overflowX: "hidden" }}>
-        <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
+        <div className="panel-heading" style={{ flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
           <div>
-            <span className="section-label">TWO-WAY INVENTORY · STUDIO VAULT, SUPABASE EDGE & GITHUB</span>
-            <h2>Credentials, APIs & repository secrets</h2>
+            <span className="section-label">VAULT · SUPABASE EDGE · GITHUB</span>
+            <h2 style={{ margin: "2px 0 0" }}>API Keys &amp; Messaging</h2>
           </div>
           <div className="live-check-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
             {user?.role === "superadmin" && (
               <>
                 <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
-                  {syncingBoth ? "Syncing…" : "⇄ Sync Studio ↔ GitHub & Edge"}
-                </button>
-                <button type="button" className="secondary compact-btn" onClick={() => setShowVideoApiModal(true)}>
-                  + Add Video Generator API
+                  {syncingBoth ? "Syncing…" : "⇄ Sync All"}
                 </button>
                 <button type="button" className="primary compact-btn" onClick={openAddCustomApi}>
-                  + Add Secret / API
+                  + Add Secret
                 </button>
               </>
             )}
-            <button type="button" className="secondary compact-btn" disabled={checking} onClick={() => runLiveCheck(true)}>
-              {checking ? "Refreshing…" : "Verify connections"}
-            </button>
-          </div>
-        </div>
-
-        {!checking && catalog.length > 0 && !edgeSyncConnected && !hasSupabasePat && !dismissedEdgeNotice && user?.role === "superadmin" && (
-          <div
-            style={{
-              margin: "12px 0",
-              padding: "10px 14px",
-              borderRadius: "10px",
-              border: "1px solid rgba(217,119,6,0.4)",
-              background: "rgba(245,158,11,0.08)",
-              fontSize: "0.84rem",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: "12px",
-            }}
-          >
-            <div>
-              <strong>Want secrets added here to also appear on Supabase’s "Edge Function Secrets" page?</strong> Create a Personal Access Token (<code>sbp_...</code>) at{" "}
-              <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer">
-                supabase.com/dashboard/account/tokens
-              </a>{" "}
-              and save it once as <code>SUPABASE_ACCESS_TOKEN</code> below.
-            </div>
             <button
               type="button"
               className="secondary compact-btn"
-              onClick={() => {
-                localStorage.setItem("dismissed_edge_pat_notice", "1");
-                setDismissedEdgeNotice(true);
-              }}
+              style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+              disabled={Boolean(checkingScope)}
+              onClick={() => runLiveCheck(true, "all")}
             >
-              Dismiss
+              <RefreshArrowIcon spinning={checking} size={14} />
+              <span>{checking ? "Checking…" : "Refresh"}</span>
             </button>
           </div>
-        )}
+        </div>
 
         <div className="lm-tabs" style={{ margin: "12px 0 10px" }}>
           {[
@@ -10640,14 +10638,14 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                 className={catFilter === "messaging" ? "active" : ""}
                 onClick={() => setCatFilter("messaging")}
               >
-                💬 WhatsApp &amp; Telegram Setup
+                💬 WhatsApp &amp; Telegram
               </button>
               <button
                 type="button"
                 className={catFilter === "governance" ? "active" : ""}
                 onClick={() => setCatFilter("governance")}
               >
-                ⚙️ Timezone &amp; Audit Policy
+                ⚙️ Policy &amp; Timezone
               </button>
             </>
           )}
@@ -10675,41 +10673,28 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
               <div style={{ fontSize: "0.84rem" }}>
-                <strong>▶ Permanent YouTube OAuth Reconnect (Fixes <code>invalid_grant</code> in 20s — No Terminal Needed):</strong>{" "}
-                <span className="muted">Works immediately once Google Audience status is <em>In production</em> (no need to wait for Branding Verification).</span>
+                <strong>▶ Reconnect YouTube Token:</strong>{" "}
+                <span className="muted">Generates a permanent OAuth refresh token in 20 seconds.</span>
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="primary compact-btn"
-                  disabled={busyAction === "yt_oauth_url"}
-                  onClick={startYoutubeOauthFlow}
-                >
-                  {busyAction === "yt_oauth_url" ? "Opening Google…" : "1. Open Google YouTube Consent ↗"}
+                <button type="button" className="primary compact-btn" disabled={busyAction === "yt_oauth_url"} onClick={startYoutubeOauthFlow}>
+                  {busyAction === "yt_oauth_url" ? "Opening…" : "1. Open Google Consent ↗"}
                 </button>
-                <button
-                  type="button"
-                  className="secondary compact-btn"
-                  onClick={() => setYtOauthOpen((v) => !v)}
-                >
-                  {ytOauthOpen ? "Hide Step 2" : "2. Paste Redirect URL / Code"}
+                <button type="button" className="secondary compact-btn" onClick={() => setYtOauthOpen((v) => !v)}>
+                  {ytOauthOpen ? "Hide Step 2" : "2. Paste Redirect URL"}
                 </button>
               </div>
             </div>
             {ytOauthOpen && (
               <form onSubmit={finishYoutubeOauthExchange} style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                 <input
-                  style={{ flex: "1 1 320px", height: "38px" }}
+                  style={{ flex: "1 1 280px", height: "38px" }}
                   value={ytOauthRedirectInput}
                   onChange={(e) => setYtOauthRedirectInput(e.target.value)}
-                  placeholder="After clicking Allow in Google, copy the http://localhost/?code=4/0A... URL from the browser bar & paste here…"
+                  placeholder="Paste http://localhost/?code=4/0A... URL here…"
                 />
-                <button
-                  type="submit"
-                  className="primary compact-btn"
-                  disabled={busyAction === "yt_oauth_save"}
-                >
-                  {busyAction === "yt_oauth_save" ? "Exchanging & Syncing…" : "Verify & Save Permanent YOUTUBE_TOKEN_JSON"}
+                <button type="submit" className="primary compact-btn" disabled={busyAction === "yt_oauth_save"}>
+                  {busyAction === "yt_oauth_save" ? "Saving…" : "Save Token"}
                 </button>
               </form>
             )}
@@ -10720,10 +10705,10 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
           <div
             style={{
               marginBottom: "14px",
-              padding: "12px 14px",
+              padding: "10px 14px",
               borderRadius: "10px",
-              border: "1px solid rgba(37,99,235,0.28)",
-              background: "rgba(37,99,235,0.05)",
+              border: "1px solid rgba(37,99,235,0.24)",
+              background: "rgba(37,99,235,0.04)",
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
@@ -10731,174 +10716,129 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
               gap: "10px",
             }}
           >
-            <div style={{ fontSize: "0.85rem" }}>
-              <strong>Add any AI or Video Generator API (generic URL + key):</strong> Once added, its display name appears in the video generator dropdowns and optionally under <code>custom:&lt;name&gt;</code>.
-            </div>
-            <button type="button" className="primary compact-btn" onClick={() => setShowVideoApiModal(true)}>
-              + Add Video Generator API
+            <span style={{ fontSize: "0.84rem" }}>
+              <strong>Custom AI / Video API:</strong> Add any external video or LLM endpoint to your dropdowns.
+            </span>
+            <button type="button" className="secondary compact-btn" onClick={() => setShowVideoApiModal(true)}>
+              + Add Video API
             </button>
           </div>
         )}
 
         {catFilter === "messaging" ? (
-          <div style={{ display: "grid", gap: "16px", marginTop: "12px" }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "10px",
-                padding: "10px 14px",
-                borderRadius: "12px",
-                border: "1px solid var(--line, #dbe3f0)",
-                background: "var(--surface-subtle, #f8fafc)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.83rem" }}>
-                <strong>Live Messaging Status (WhatsApp &amp; Telegram)</strong>
-                <span className="muted">
-                  {checking ? "Checking Meta & Telegram APIs…" : checkedAt ? `Last checked ${formatDate(checkedAt)}` : "Ready"}
-                </span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                <label className="check" style={{ margin: 0, minHeight: "30px", fontSize: "0.81rem" }}>
-                  <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
-                  <span>Auto-sync saved keys to GitHub &amp; Edge</span>
-                </label>
-                <button
-                  type="button"
-                  className="secondary compact-btn"
-                  disabled={checking}
-                  onClick={() => runLiveCheck(true)}
-                >
-                  {checking ? "↻ Refreshing Both…" : "↻ Refresh Both (WA + TG)"}
-                </button>
-              </div>
-            </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))",
+              gap: "16px",
+              marginTop: "12px",
+              alignItems: "start",
+            }}
+          >
+            {/* ================= LEFT CARD: WHATSAPP ================= */}
+            <div style={cardBoxStyle}>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+                  <h3 style={{ margin: 0, fontSize: "1.02rem" }}>WhatsApp OTP &amp; Alerts</h3>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "5px 10px", fontSize: "0.76rem" }}
+                    disabled={checkingWa}
+                    onClick={() => runLiveCheck(true, "whatsapp")}
+                    title="Refresh WhatsApp connection only"
+                  >
+                    <RefreshArrowIcon spinning={checkingWa} size={13} />
+                    <span>{checkingWa ? "Checking" : "Refresh"}</span>
+                  </button>
+                </div>
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))",
-                gap: "18px",
-                alignItems: "start",
-              }}
-            >
-              {/* ================= LEFT CARD: WHATSAPP SETUP ================= */}
-              <div style={cardBoxStyle}>
-                <div>
-                  <span className="section-label">WHATSAPP CLOUD API (FREE META TEST NUMBER)</span>
-                  <h3 style={{ margin: "4px 0 10px" }}>1. WhatsApp OTP Setup</h3>
-
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                    {checking ? (
-                      <span style={badgePill("neutral")}>↻ Checking WhatsApp API…</span>
-                    ) : (
-                      <>
-                        <span style={badgePill(details?.__whatsapp_live_ok ? "ok" : waTokenSaved ? "warn" : "err")}>
-                          {details?.__whatsapp_live_ok
-                            ? `✓ Token Verified${details.__whatsapp_display_phone ? ` (${details.__whatsapp_display_phone})` : ""}`
-                            : waTokenSaved
-                            ? "Token Saved"
-                            : "1. Token Missing"}
-                        </span>
-                        <span style={badgePill(waPhoneIdSaved ? "ok" : "err")}>
-                          {waPhoneIdSaved
-                            ? `✓ Phone ID (${details?.__whatsapp_phone_id_hint || "Set"})`
-                            : "2. Phone ID Missing"}
-                        </span>
-                        {details?.__whatsapp_default_phone_hint && (
-                          <span style={badgePill("ok")}>✓ To: {details.__whatsapp_default_phone_hint}</span>
-                        )}
-                        {waTokenSaved && !details?.__whatsapp_live_ok && (
-                          <span style={badgePill("warn")}>↻ Token may need rotation</span>
-                        )}
-                        {details?.__whatsapp_token_type_label && (
-                          <span style={badgePill(details.__whatsapp_token_permanent ? "ok" : "warn")}>
-                            {details.__whatsapp_token_permanent ? "♾️ " : "⏳ "}
-                            {details.__whatsapp_token_type_label}
-                          </span>
-                        )}
-                        {typeof details?.__whatsapp_window_hours_left === "number" && (
-                          <span style={badgePill("ok")}>
-                            ✓ 24h Window ({details.__whatsapp_window_hours_left}h left)
-                          </span>
-                        )}
-                        {details?.__whatsapp_waba_subscribed === true && (
-                          <span style={badgePill("ok")}>✓ WABA Webhook Subscribed</span>
-                        )}
-                        {details?.__whatsapp_waba_subscribed === false && (
-                          <span style={badgePill("warn")}>⚠️ WABA Not Subscribed</span>
-                        )}
-                        {details?.__whatsapp_template_status && (
-                          <span style={badgePill(details.__whatsapp_template_status.startsWith("APPROVED") ? "ok" : "warn")}>
-                            Template: {details.__whatsapp_template_status}
-                          </span>
-                        )}
-                        {details?.__whatsapp_webhook_diag?.last_delivery_status && (
-                          <span
-                            style={badgePill(
-                              ["delivered", "read"].includes(details.__whatsapp_webhook_diag.last_delivery_status)
-                                ? "ok"
-                                : details.__whatsapp_webhook_diag.last_delivery_status === "failed"
-                                ? "err"
-                                : "neutral"
-                            )}
-                          >
-                            Handset Receipt: {details.__whatsapp_webhook_diag.last_delivery_status}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {!checking && Array.isArray(details?.__whatsapp_cred_warnings) && details.__whatsapp_cred_warnings.map((w, wi) => (
-                    <p key={wi} className="notice warning" style={{ margin: "10px 0 0", fontSize: "0.8rem", lineHeight: 1.45 }}>
-                      ⚠️ {w}
-                    </p>
-                  ))}
-                  {!checking && details?.__whatsapp_webhook_diag?.last_delivery_error && (
-                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.8rem" }}>
-                      Webhook Handset Delivery Error: {details.__whatsapp_webhook_diag.last_delivery_error}
-                    </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", opacity: checkingWa ? 0.72 : 1 }}>
+                  <span style={badgePill(details?.__whatsapp_live_ok ? "ok" : waTokenSaved ? "warn" : "err")}>
+                    {details?.__whatsapp_live_ok
+                      ? `✓ Connected${details.__whatsapp_display_phone ? ` (${details.__whatsapp_display_phone})` : ""}`
+                      : waTokenSaved
+                      ? "Token Saved"
+                      : "Not Configured"}
+                  </span>
+                  {details?.__whatsapp_token_type_label && (
+                    <span style={badgePill(details.__whatsapp_token_permanent ? "ok" : "warn")}>
+                      {details.__whatsapp_token_type_label}
+                    </span>
                   )}
-                  {!checking && details?.__whatsapp_live_error && (
-                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
-                      {details.__whatsapp_live_error}
-                    </p>
+                  {details?.__whatsapp_default_phone_hint && (
+                    <span style={badgePill("neutral")}>To: {details.__whatsapp_default_phone_hint}</span>
                   )}
-                  {waResult && (
-                    <p className={`notice ${waResult.warn ? "warning" : waResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem", lineHeight: 1.45 }}>
-                      {waResult.text}
-                    </p>
+                  {details?.__whatsapp_template_status && (
+                    <span style={badgePill(details.__whatsapp_template_status.startsWith("APPROVED") ? "ok" : "warn")}>
+                      24/7 Template: {details.__whatsapp_template_status}
+                    </span>
                   )}
                 </div>
 
-                {/* Clear 3-field box using div wrappers so clicks never misfire */}
-                <form style={innerBoxStyle} onSubmit={saveWhatsappQuickConfig}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <strong style={{ fontSize: "0.86rem" }}>Save or Rotate Token (Meta Step 1 · Try it out)</strong>
-                    <button
-                      type="button"
-                      style={{
-                        border: "none",
-                        background: "transparent",
-                        color: "#2563eb",
-                        fontSize: "0.78rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        padding: "2px 6px",
-                      }}
-                      onClick={() => setWaSetup((p) => ({ ...p, show_token: !p.show_token }))}
-                    >
-                      {waSetup.show_token ? "Hide token" : "Show token"}
-                    </button>
-                  </div>
+                {Array.isArray(details?.__whatsapp_cred_warnings) && details.__whatsapp_cred_warnings.map((w, wi) => (
+                  <p key={wi} className="notice warning" style={{ margin: "10px 0 0", fontSize: "0.8rem", lineHeight: 1.4 }}>
+                    ⚠️ {w}
+                  </p>
+                ))}
+                {details?.__whatsapp_live_error && (
+                  <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.8rem" }}>
+                    {details.__whatsapp_live_error}
+                  </p>
+                )}
+                {waResult && (
+                  <p className={`notice ${waResult.warn ? "warning" : waResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.81rem", lineHeight: 1.4 }}>
+                    {waResult.text}
+                  </p>
+                )}
+              </div>
 
-                  <div style={fieldBlockStyle}>
-                    <div style={fieldTitleStyle}>
-                      <span>1. Permanent System User Token (recommended) or Step 1 Token</span>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Send Test OTP</span></div>
+                <div style={rowWithBtnStyle}>
+                  <input
+                    style={{ ...textInputStyle, flex: "1 1 160px" }}
+                    value={testWaPhone}
+                    onChange={(e) => setTestWaPhone(e.target.value)}
+                    placeholder={details?.__whatsapp_default_phone_hint || "918960185845"}
+                  />
+                  <button
+                    type="button"
+                    className="primary compact-btn"
+                    style={{ height: "40px", flexShrink: 0 }}
+                    disabled={busyAction.startsWith("wa_test")}
+                    onClick={() => sendTestWhatsapp("auto")}
+                  >
+                    {busyAction === "wa_test_auto" ? "Sending…" : "Send Test OTP"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    style={{ height: "40px", flexShrink: 0 }}
+                    disabled={busyAction.startsWith("wa_test")}
+                    onClick={() => sendTestWhatsapp("hello_world")}
+                    title="Sends Meta's Hello World starter message to open a 24h chat window on a new phone"
+                  >
+                    {busyAction === "wa_test_hello_world" ? "Pinging…" : "Starter Ping"}
+                  </button>
+                </div>
+              </div>
+
+              <details open={!waTokenSaved || !waPhoneIdSaved} style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "10px" }}>
+                <summary style={{ cursor: "pointer", fontSize: "0.83rem", fontWeight: 600 }}>
+                  ▸ Edit WhatsApp Credentials, 24/7 Template &amp; Webhook
+                </summary>
+                <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
+                  <form style={innerBoxStyle} onSubmit={saveWhatsappQuickConfig}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: "0.83rem" }}>Meta Cloud API Credentials</strong>
+                      <button
+                        type="button"
+                        style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.76rem", fontWeight: 600, cursor: "pointer" }}
+                        onClick={() => setWaSetup((p) => ({ ...p, show_token: !p.show_token }))}
+                      >
+                        {waSetup.show_token ? "Hide" : "Show"}
+                      </button>
                     </div>
                     <input
                       style={textInputStyle}
@@ -10906,389 +10846,201 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                       autoComplete="new-password"
                       value={waSetup.access_token}
                       onChange={(e) => setWaSetup({ ...waSetup, access_token: e.target.value })}
-                      placeholder={
-                        waTokenSaved
-                          ? "Already saved — paste new EAA... token only to update"
-                          : "Paste EAA... token from Meta → Step 1. Try it out"
-                      }
+                      placeholder={waTokenSaved ? "Access Token (saved — paste to replace)" : "Access Token (EAA...)"}
                     />
-                  </div>
-
-                  <div style={fieldBlockStyle}>
-                    <div style={fieldTitleStyle}>
-                      <span>2. 15-Digit Phone Number ID (under +1 555-890-4545 in Step 1)</span>
-                    </div>
                     <input
                       style={textInputStyle}
                       value={waSetup.phone_number_id}
                       onChange={(e) => setWaSetup({ ...waSetup, phone_number_id: e.target.value })}
-                      placeholder={
-                        details?.__whatsapp_phone_id_hint
-                          ? `Saved (${details.__whatsapp_phone_id_hint}) — paste to replace`
-                          : "Paste 15-digit Phone number ID (NOT the +1 555 phone number)"
-                      }
+                      placeholder={details?.__whatsapp_phone_id_hint ? `Phone Number ID (${details.__whatsapp_phone_id_hint})` : "Phone Number ID (15–16 digits)"}
                     />
-                  </div>
-
-                  <div style={fieldBlockStyle}>
-                    <div style={fieldTitleStyle}>
-                      <span>3. Your WhatsApp Mobile Number (with 91)</span>
-                    </div>
                     <input
                       style={textInputStyle}
                       value={waSetup.default_admin_phone}
                       onChange={(e) => setWaSetup({ ...waSetup, default_admin_phone: e.target.value })}
-                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845"}
+                      placeholder={details?.__whatsapp_default_phone_hint ? `Admin WhatsApp (${details.__whatsapp_default_phone_hint})` : "Your WhatsApp Number (e.g. 918960185845)"}
                     />
-                  </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                      <button type="submit" className="primary compact-btn" disabled={busyAction === "wa_save"}>
+                        {busyAction === "wa_save" ? "Saving…" : "Save Credentials"}
+                      </button>
+                      <label className="check" style={{ margin: 0, fontSize: "0.77rem" }}>
+                        <input type="checkbox" checked={syncToGitHub} onChange={(e) => setSyncToGitHub(e.target.checked)} />
+                        <span>Sync to GitHub &amp; Edge</span>
+                      </label>
+                    </div>
+                  </form>
 
-                  <div>
-                    <button type="submit" className="primary compact-btn" disabled={busyAction === "wa_save"}>
-                      {busyAction === "wa_save" ? "Saving WhatsApp…" : "💾 Save WhatsApp Credentials"}
-                    </button>
-                  </div>
-                </form>
-
-                <div style={fieldBlockStyle}>
-                  <div style={fieldTitleStyle}>
-                    <span>Send Test OTP to Your WhatsApp</span>
-                  </div>
                   <div style={rowWithBtnStyle}>
                     <input
-                      style={{ ...textInputStyle, flex: "1 1 180px" }}
-                      value={testWaPhone}
-                      onChange={(e) => setTestWaPhone(e.target.value)}
-                      placeholder={details?.__whatsapp_default_phone_hint || "918960185845 (blank uses saved number)"}
+                      style={{ ...textInputStyle, flex: "1 1 150px", height: "36px", fontSize: "0.8rem" }}
+                      value={waSetup.waba_id}
+                      onChange={(e) => setWaSetup({ ...waSetup, waba_id: e.target.value })}
+                      placeholder={details?.__whatsapp_waba_id_full ? `WABA ID: ${details.__whatsapp_waba_id_full}` : "WABA / Messaging Account ID"}
                     />
-                    <button
-                      type="button"
-                      className="primary compact-btn"
-                      style={{ height: "40px", flexShrink: 0 }}
-                      disabled={busyAction.startsWith("wa_test")}
-                      onClick={() => sendTestWhatsapp("text")}
-                      title="Sends direct text OTP and verifies Meta's real handset delivery receipt"
-                    >
-                      {busyAction === "wa_test_text" ? "Verifying…" : "🧪 Test Direct OTP"}
+                    <button type="button" className="secondary compact-btn" disabled={busyAction === "wa_sub_waba"} onClick={subscribeWhatsappWaba}>
+                      {busyAction === "wa_sub_waba" ? "Linking…" : "Subscribe Webhook"}
                     </button>
-                    <button
-                      type="button"
-                      className="secondary compact-btn"
-                      style={{ height: "40px", flexShrink: 0 }}
-                      disabled={busyAction.startsWith("wa_test")}
-                      onClick={() => sendTestWhatsapp("hello_world")}
-                      title="Sends Meta's pre-approved hello_world starter message (works even when 24h window is closed! Reply 'Hi' to open 24h Direct OTPs)"
-                    >
-                      {busyAction === "wa_test_hello_world" ? "Pinging…" : "📨 Send Starter Ping"}
+                    <button type="button" className="secondary compact-btn" disabled={busyAction === "wa_create_tpl"} onClick={createWhatsappOtpTemplate}>
+                      {busyAction === "wa_create_tpl" ? "Creating…" : "Create 24/7 Template"}
                     </button>
-                    {details?.__whatsapp_template_name && (
+                  </div>
+
+                  <div style={fieldBlockStyle}>
+                    <div style={fieldTitleStyle}><span>Meta Callback URL</span></div>
+                    <div style={rowWithBtnStyle}>
+                      <input
+                        readOnly
+                        style={{ ...monoReadonlyStyle, flex: "1 1 160px" }}
+                        value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
+                      />
                       <button
                         type="button"
                         className="secondary compact-btn"
-                        style={{ height: "40px", flexShrink: 0 }}
-                        disabled={busyAction.startsWith("wa_test")}
-                        onClick={() => sendTestWhatsapp("template")}
-                        title="Tests your 24/7 Authentication OTP Template"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`);
+                          notify("Copied WhatsApp Callback URL.");
+                        }}
                       >
-                        {busyAction === "wa_test_template" ? "Testing…" : "📋 Test 24/7 Template"}
+                        Copy
                       </button>
-                    )}
+                    </div>
                   </div>
-                  <small className="muted" style={{ fontSize: "0.76rem", lineHeight: 1.4 }}>
-                    💡 <strong>New or 24h-expired number?</strong> Click <strong>📨 Send Starter Ping</strong> first so <code>+1 (555) 628-6019</code> messages that phone, reply <strong>&quot;Hi&quot;</strong> once on WhatsApp, or create a <strong>24/7 OTP Template</strong> below!
-                  </small>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "4px" }}>
-                    <input
-                      style={{ ...textInputStyle, flex: "1 1 180px", height: "36px", fontSize: "0.8rem" }}
-                      value={waSetup.waba_id}
-                      onChange={(e) => setWaSetup({ ...waSetup, waba_id: e.target.value })}
-                      placeholder={
-                        details?.__whatsapp_waba_id_full
-                          ? `Messaging Account / WABA ID: ${details.__whatsapp_waba_id_full}`
-                          : "Messaging account ID (WABA ID, e.g. 1821982799030009)"
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="secondary compact-btn"
-                      disabled={busyAction === "wa_sub_waba"}
-                      onClick={subscribeWhatsappWaba}
-                      title="Auto-discovers or saves your Messaging Account ID (WABA ID) and subscribes it to Meta webhook events"
-                    >
-                      {busyAction === "wa_sub_waba" ? "Subscribing…" : "🔗 Subscribe WABA"}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary compact-btn"
-                      disabled={busyAction === "wa_create_tpl"}
-                      onClick={createWhatsappOtpTemplate}
-                      title="Creates & saves an official Meta AUTHENTICATION Copy-Code template (studio_login_otp) so OTPs deliver 24/7 without needing 'Hi' every 24h!"
-                    >
-                      {busyAction === "wa_create_tpl" ? "Creating…" : "⚡ Create 24/7 OTP Template"}
-                    </button>
-                  </div>
-                  {/^[6-9]\d{9}$/.test(testWaPhone.trim()) && (
-                    <small style={{ color: "#0f766e", fontWeight: 600, fontSize: "0.76rem" }}>
-                      ✓ Auto-formatted with India code: +{formatPhonePreview(testWaPhone)}
-                    </small>
-                  )}
                 </div>
+              </details>
+            </div>
 
-                <div style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "12px" }}>
+            {/* ================= RIGHT CARD: TELEGRAM ================= */}
+            <div style={cardBoxStyle}>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+                  <h3 style={{ margin: 0, fontSize: "1.02rem" }}>Telegram Bot &amp; Approvals</h3>
                   <button
                     type="button"
                     className="secondary compact-btn"
-                    onClick={() => setShowWaWebhookBox((v) => !v)}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "5px 10px", fontSize: "0.76rem" }}
+                    disabled={checkingTg}
+                    onClick={() => runLiveCheck(true, "telegram")}
+                    title="Refresh Telegram connection only"
                   >
-                    {showWaWebhookBox ? "▾ Hide Meta Step 2 Webhook URLs" : "▸ Show Meta Step 2 Webhook URL & Verify Token (Already Verified ✓)"}
+                    <RefreshArrowIcon spinning={checkingTg} size={13} />
+                    <span>{checkingTg ? "Checking" : "Refresh"}</span>
                   </button>
+                </div>
 
-                  {showWaWebhookBox && (
-                    <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
-                      <div style={fieldBlockStyle}>
-                        <div style={fieldTitleStyle}><span>Meta Step 2 Callback URL</span></div>
-                        <div style={rowWithBtnStyle}>
-                          <input
-                            readOnly
-                            style={{ ...monoReadonlyStyle, flex: "1 1 180px" }}
-                            value={details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`}
-                          />
-                          <button
-                            type="button"
-                            className="secondary compact-btn"
-                            style={{ height: "40px", flexShrink: 0 }}
-                            onClick={() => {
-                              navigator.clipboard?.writeText(
-                                details?.__whatsapp_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=whatsapp`
-                              );
-                              notify("Copied WhatsApp Callback URL!");
-                            }}
-                          >
-                            Copy
-                          </button>
-                        </div>
-                      </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", opacity: checkingTg ? 0.72 : 1 }}>
+                  <span style={badgePill(details?.__telegram_bot_ok ? "ok" : tgTokenSaved ? "warn" : "err")}>
+                    {details?.__telegram_bot_ok
+                      ? `✓ Connected (@${details.__telegram_bot_username || "bot"})`
+                      : tgTokenSaved
+                      ? "Token Saved"
+                      : "Bot Missing"}
+                  </span>
+                  <span style={badgePill(tgChatIdSaved ? "ok" : "warn")}>
+                    {tgChatIdSaved ? `✓ Chat (${details?.__telegram_chat_id_hint || "Set"})` : "Chat ID Missing"}
+                  </span>
+                  <span style={badgePill(details?.__telegram_webhook_active ? "ok" : "warn")}>
+                    {details?.__telegram_webhook_active ? "✓ Webhook Active" : "Webhook Inactive"}
+                  </span>
+                </div>
 
-                      <div style={fieldBlockStyle}>
-                        <div style={fieldTitleStyle}><span>Meta Step 2 Verify Token</span></div>
-                        <div style={rowWithBtnStyle}>
-                          <input
-                            style={{ ...textInputStyle, flex: "1 1 180px" }}
-                            value={verifyTokenDraft || details?.__whatsapp_verify_token_hint || "arshad_media_studio_wa_verify"}
-                            onChange={(e) => setVerifyTokenDraft(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="secondary compact-btn"
-                            style={{ height: "40px", flexShrink: 0 }}
-                            disabled={busyAction === "wa_token"}
-                            onClick={saveWhatsappVerifyToken}
-                          >
-                            {busyAction === "wa_token" ? "Saving…" : "Save Token"}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                {details?.__telegram_webhook_error && (
+                  <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.8rem" }}>
+                    {details.__telegram_webhook_error}
+                  </p>
+                )}
+                {tgResult && (
+                  <p className={`notice ${tgResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
+                    {tgResult.text}
+                  </p>
+                )}
+              </div>
+
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>Send Test Message</span></div>
+                <div style={rowWithBtnStyle}>
+                  <input
+                    style={{ ...textInputStyle, flex: "1 1 160px" }}
+                    value={testTgChat}
+                    onChange={(e) => setTestTgChat(e.target.value)}
+                    placeholder="Blank uses saved Admin Chat ID"
+                  />
+                  <button
+                    type="button"
+                    className="primary compact-btn"
+                    style={{ height: "40px", flexShrink: 0 }}
+                    disabled={busyAction === "tg_test"}
+                    onClick={sendTestTelegram}
+                  >
+                    {busyAction === "tg_test" ? "Sending…" : "Send Test"}
+                  </button>
                 </div>
               </div>
 
-              {/* ================= RIGHT CARD: TELEGRAM SETUP ================= */}
-              <div style={cardBoxStyle}>
-                <div>
-                  <span className="section-label">TELEGRAM BOT &amp; APPROVAL WEBHOOK</span>
-                  <h3 style={{ margin: "4px 0 10px" }}>2. Telegram Bot Setup</h3>
-
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                    {checking ? (
-                      <span style={badgePill("neutral")}>↻ Checking Telegram Bot…</span>
-                    ) : (
-                      <>
-                        <span style={badgePill(details?.__telegram_bot_ok ? "ok" : tgTokenSaved ? "warn" : "err")}>
-                          {details?.__telegram_bot_ok
-                            ? `✓ Bot Active (@${details.__telegram_bot_username || "connected"})`
-                            : tgTokenSaved
-                            ? "Token Saved"
-                            : "Bot Token Missing"}
-                        </span>
-                        <span style={badgePill(tgChatIdSaved ? "ok" : "warn")}>
-                          {tgChatIdSaved
-                            ? `✓ Chat ID (${details?.__telegram_chat_id_hint || "Set"})`
-                            : "Chat ID Missing"}
-                        </span>
-                        <span style={badgePill(details?.__telegram_webhook_active ? "ok" : "warn")}>
-                          {details?.__telegram_webhook_active ? "✓ Webhook Active" : "Webhook Not Registered"}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  {!checking && details?.__telegram_webhook_error && (
-                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
-                      {details.__telegram_webhook_error}
-                    </p>
-                  )}
-                  {tgResult && (
-                    <p className={`notice ${tgResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem" }}>
-                      {tgResult.text}
-                    </p>
-                  )}
-                </div>
-
-                <div style={fieldBlockStyle}>
-                  <div style={fieldTitleStyle}>
-                    <span>Send Live Test Message to Telegram</span>
-                  </div>
-                  <div style={rowWithBtnStyle}>
-                    <input
-                      style={{ ...textInputStyle, flex: "1 1 180px" }}
-                      value={testTgChat}
-                      onChange={(e) => setTestTgChat(e.target.value)}
-                      placeholder="Leave blank to use saved Admin Chat ID"
-                    />
-                    <button
-                      type="button"
-                      className="primary compact-btn"
-                      style={{ height: "40px", flexShrink: 0 }}
-                      disabled={busyAction === "tg_test"}
-                      onClick={sendTestTelegram}
-                    >
-                      {busyAction === "tg_test" ? "Sending TG…" : "🧪 Test Telegram"}
-                    </button>
-                  </div>
-                </div>
-
-                <div style={fieldBlockStyle}>
-                  <div style={fieldTitleStyle}>
-                    <span>Active Telegram Approval Webhook</span>
-                  </div>
+              <details open={tgNeedsInitialSetup} style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "10px" }}>
+                <summary style={{ cursor: "pointer", fontSize: "0.83rem", fontWeight: 600 }}>
+                  ▸ Edit Telegram Bot &amp; Webhook
+                </summary>
+                <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
                   <div style={rowWithBtnStyle}>
                     <input
                       readOnly
-                      style={{ ...monoReadonlyStyle, flex: "1 1 180px" }}
+                      style={{ ...monoReadonlyStyle, flex: "1 1 160px" }}
                       value={details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`}
                     />
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ height: "40px", flexShrink: 0 }}
                       onClick={() => {
-                        navigator.clipboard?.writeText(
-                          details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`
-                        );
-                        notify("Copied Telegram Webhook URL!");
+                        navigator.clipboard?.writeText(details?.__telegram_webhook_url || `${SUPABASE_URL}/functions/v1/admin-api?webhook=telegram`);
+                        notify("Copied Telegram Webhook URL.");
                       }}
                     >
                       Copy
                     </button>
+                    <button type="button" className="secondary compact-btn" disabled={busyAction === "tg_webhook"} onClick={registerTgWebhook}>
+                      {busyAction === "tg_webhook" ? "Updating…" : "Refresh Webhook"}
+                    </button>
                   </div>
-                </div>
 
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="secondary compact-btn"
-                    disabled={busyAction === "tg_webhook"}
-                    onClick={registerTgWebhook}
-                  >
-                    {busyAction === "tg_webhook" ? "Registering…" : "🔗 Refresh Telegram Webhook"}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary compact-btn"
-                    onClick={() => setShowTgSwitcher((v) => !v)}
-                  >
-                    {showTgSwitcher || tgNeedsInitialSetup ? "▾ Hide New Bot Form" : "🤖 Switch / Connect New Telegram Bot"}
-                  </button>
-                </div>
-
-                {(showTgSwitcher || tgNeedsInitialSetup) && (
                   <form style={innerBoxStyle} onSubmit={saveNewTelegramConfig}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: "0.86rem" }}>Connect a New Telegram Bot (@BotFather)</strong>
-                      <div style={{ display: "inline-flex", gap: "10px" }}>
-                        <button
-                          type="button"
-                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
-                          onClick={() => setTgSetup((p) => ({ ...p, show_token: !p.show_token }))}
-                        >
-                          {tgSetup.show_token ? "Hide token" : "Show token"}
-                        </button>
-                        <button
-                          type="button"
-                          style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600, cursor: "pointer" }}
-                          onClick={() => setTgSetup((p) => ({ ...p, show_advanced: !p.show_advanced }))}
-                        >
-                          {tgSetup.show_advanced ? "Hide advanced" : "Advanced"}
-                        </button>
-                      </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: "0.83rem" }}>Switch / Connect Bot (@BotFather)</strong>
+                      <button
+                        type="button"
+                        style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.76rem", fontWeight: 600, cursor: "pointer" }}
+                        onClick={() => setTgSetup((p) => ({ ...p, show_token: !p.show_token }))}
+                      >
+                        {tgSetup.show_token ? "Hide" : "Show"}
+                      </button>
                     </div>
-
-                    <div style={fieldBlockStyle}>
-                      <div style={fieldTitleStyle}><span>1. New Bot Token (from @BotFather)</span></div>
+                    <input
+                      style={textInputStyle}
+                      type={tgSetup.show_token ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={tgSetup.bot_token}
+                      onChange={(e) => setTgSetup({ ...tgSetup, bot_token: e.target.value })}
+                      placeholder="Bot Token (123456:AAH...)"
+                    />
+                    <div style={rowWithBtnStyle}>
                       <input
-                        style={textInputStyle}
-                        type={tgSetup.show_token ? "text" : "password"}
-                        autoComplete="new-password"
-                        value={tgSetup.bot_token}
-                        onChange={(e) => setTgSetup({ ...tgSetup, bot_token: e.target.value })}
-                        placeholder="Paste 123456789:AAH... token"
+                        style={{ ...textInputStyle, flex: "1 1 150px" }}
+                        value={tgSetup.chat_id}
+                        onChange={(e) => setTgSetup({ ...tgSetup, chat_id: e.target.value })}
+                        placeholder="Admin Chat ID (send /start first)"
                       />
+                      <button type="button" className="secondary compact-btn" disabled={busyAction === "tg_detect"} onClick={handleAutoDetectTgChatId}>
+                        {busyAction === "tg_detect" ? "Detecting…" : "Auto-Detect"}
+                      </button>
                     </div>
-
-                    <div style={fieldBlockStyle}>
-                      <div style={fieldTitleStyle}><span>2. Admin Chat ID (send /start to new bot, then click Auto-Detect)</span></div>
-                      <div style={rowWithBtnStyle}>
-                        <input
-                          style={{ ...textInputStyle, flex: "1 1 180px" }}
-                          value={tgSetup.chat_id}
-                          onChange={(e) => setTgSetup({ ...tgSetup, chat_id: e.target.value })}
-                          placeholder="e.g. 657123577"
-                        />
-                        <button
-                          type="button"
-                          className="secondary compact-btn"
-                          style={{ height: "40px", flexShrink: 0 }}
-                          disabled={busyAction === "tg_detect"}
-                          onClick={handleAutoDetectTgChatId}
-                        >
-                          {busyAction === "tg_detect" ? "Detecting…" : "🔍 Auto-Detect"}
-                        </button>
-                      </div>
-                    </div>
-
-                    {tgSetup.show_advanced && (
-                      <div style={{ display: "grid", gap: "10px" }}>
-                        <div style={fieldBlockStyle}>
-                          <div style={fieldTitleStyle}><span>Custom Webhook Secret (Optional)</span></div>
-                          <input
-                            style={textInputStyle}
-                            type="password"
-                            autoComplete="new-password"
-                            value={tgSetup.webhook_secret}
-                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_secret: e.target.value })}
-                            placeholder="Optional TELEGRAM_WEBHOOK_SECRET"
-                          />
-                        </div>
-                        <div style={fieldBlockStyle}>
-                          <div style={fieldTitleStyle}><span>Custom Webhook URL (Optional)</span></div>
-                          <input
-                            style={textInputStyle}
-                            value={tgSetup.webhook_url}
-                            onChange={(e) => setTgSetup({ ...tgSetup, webhook_url: e.target.value })}
-                            placeholder="Blank uses Studio built-in webhook"
-                          />
-                        </div>
-                      </div>
-                    )}
-
                     <div>
                       <button type="submit" className="primary compact-btn" disabled={busyAction === "tg_save"}>
-                        {busyAction === "tg_save" ? "Saving New Bot…" : "💾 Save New Bot & Register Webhook"}
+                        {busyAction === "tg_save" ? "Saving…" : "Save Bot & Webhook"}
                       </button>
                     </div>
                   </form>
-                )}
-              </div>
+                </div>
+              </details>
             </div>
           </div>
         ) : catFilter === "governance" ? (
@@ -12840,14 +12592,14 @@ function StudioAppInner() {
     setStore(PREVIEW ? demo : { ...emptyStore, user: null });
   }, [session]);
 
-  const loadSecretsLive = useCallback(async () => {
+  const loadSecretsLive = useCallback(async (scope = "all") => {
     if (!session) return null;
-    const res = await callApi("secrets_status", {}, session);
+    const res = await callApi("secrets_status", { scope }, session);
     setStore((x) => ({
       ...x,
-      secrets: res.secrets || {},
-      secretLocations: res.locations || {},
-      secretDetails: res.details || {},
+      secrets: res.secrets ? res.secrets : x.secrets,
+      secretLocations: res.locations ? res.locations : x.secretLocations,
+      secretDetails: { ...(x.secretDetails || {}), ...(res.details || {}) },
       workflowCron: res.workflow_cron || x.workflowCron,
       secretsCheckedAt: res.checked_at || new Date().toISOString(),
     }));
