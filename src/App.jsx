@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
 
 class StudioErrorBoundary extends Component {
   constructor(props) {
@@ -1094,6 +1094,243 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   .panel { padding: 14px !important; border-radius: 12px !important; max-width: 100% !important; overflow-x: hidden !important; }
   .table-scroll { width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
 }
+
+/* v22: Static viewport shell (fixed Header + scrollable inner .page-content) & LogicMonitor left icon rail */
+html:has(.app-shell),
+body:has(.app-shell) {
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+.app-shell {
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+.workspace {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+}
+.workspace > .page-header {
+  flex: 0 0 auto !important;
+  margin: 0 !important;
+  padding: 15px 26px 13px !important;
+  border-bottom: 1px solid var(--line, #e2e8f0) !important;
+  background: var(--bg, var(--surface, #f8fafc)) !important;
+  z-index: 45 !important;
+}
+.workspace > .global-error {
+  flex: 0 0 auto !important;
+  margin: 10px 26px 0 !important;
+}
+.workspace > .page-content {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding: 20px 26px 28px !important;
+  overscroll-behavior: contain;
+  box-sizing: border-box !important;
+}
+@media (min-width: 821px) {
+  .app-shell {
+    display: grid !important;
+    grid-template-columns: 96px minmax(0, 1fr) !important;
+  }
+  .app-shell.rail-expanded {
+    grid-template-columns: 224px minmax(0, 1fr) !important;
+  }
+  .sidebar.lm-rail {
+    width: 96px !important;
+    min-width: 96px !important;
+    max-width: 96px !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    padding: 10px 6px !important;
+    background: linear-gradient(180deg, #040e38 0%, #051244 55%, #030a28 100%) !important;
+    border-right: 1px solid rgba(96, 165, 250, 0.16) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+  }
+  .app-shell.rail-expanded .sidebar.lm-rail {
+    width: 224px !important;
+    min-width: 224px !important;
+    max-width: 224px !important;
+    align-items: stretch !important;
+    padding: 12px 10px !important;
+  }
+}
+.lm-rail-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  padding: 4px;
+  flex-shrink: 0;
+}
+.lm-rail-brand .brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 0.86rem;
+  background: linear-gradient(135deg, #0866ff, #38bdf8);
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(8, 102, 255, 0.38);
+}
+.lm-rail-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+  align-items: stretch;
+}
+.lm-rail-nav::-webkit-scrollbar { display: none; }
+.lm-rail-item,
+.lm-rail-item:link,
+.lm-rail-item:visited {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  width: 100% !important;
+  padding: 8px 4px !important;
+  border-radius: 10px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: #b5c3de !important;
+  text-decoration: none !important;
+  font-size: 0.69rem !important;
+  font-weight: 500 !important;
+  line-height: 1.18 !important;
+  text-align: center !important;
+  cursor: pointer !important;
+  box-sizing: border-box !important;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
+}
+.app-shell.rail-expanded .lm-rail-item,
+.sidebar.open .lm-rail-item {
+  flex-direction: row !important;
+  justify-content: flex-start !important;
+  text-align: left !important;
+  gap: 10px !important;
+  padding: 9px 12px !important;
+  font-size: 0.86rem !important;
+}
+.lm-rail-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+.lm-rail-item.active {
+  background: #0866ff !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-color: rgba(147, 197, 253, 0.32) !important;
+  box-shadow: 0 6px 16px rgba(8, 102, 255, 0.36) !important;
+}
+.lm-rail-pills {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.app-shell.rail-expanded .lm-rail-pills {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.lm-stat-capsule {
+  width: 100%;
+  height: 19px;
+  border-radius: 999px;
+  border: none;
+  font-size: 0.71rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0 8px;
+  box-sizing: border-box;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+.app-shell.rail-expanded .lm-stat-capsule { width: auto; min-width: 36px; }
+.lm-stat-capsule:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.lm-more-flyout {
+  position: fixed;
+  left: 104px;
+  bottom: 72px;
+  z-index: 9850;
+  min-width: 215px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #061445;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  box-shadow: 0 20px 48px rgba(2, 6, 23, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-shell.rail-expanded .lm-more-flyout { left: 232px; }
+.lm-more-flyout button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #dbeafe;
+  font-size: 0.83rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.lm-more-flyout button:hover { background: rgba(255, 255, 255, 0.10); color: #fff; }
+.lm-more-flyout button.active { background: #0866ff; color: #fff; font-weight: 600; }
+@media (max-width: 820px) {
+  .app-shell { display: block !important; }
+  .sidebar.lm-rail {
+    background: linear-gradient(180deg, #040e38 0%, #051244 60%, #030a28 100%) !important;
+    padding: 14px 12px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+  .workspace { padding: 0 !important; height: 100dvh !important; overflow: hidden !important; }
+  .workspace > .page-header { padding: 12px 14px !important; }
+  .workspace > .page-content { padding: 14px !important; }
+  .lm-more-flyout { left: 16px !important; right: 16px !important; bottom: 80px !important; }
+}
 `;
 
 const ACTIVE_RUNS_STORAGE_KEY = "studio_concurrent_runs_v1";
@@ -1119,530 +1356,314 @@ const readTrackedRuns = () => {
 
 
 function LmRailIcon({ name }) {
-  const key = String(name || "").trim().toLowerCase();
-  const props = {
-    width: 19,
-    height: 19,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.85,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    style: { flexShrink: 0, display: "block" },
-  };
-
-  if (key === "overview" || key.includes("dashboard") || key.includes("home")) {
-    return (
-      <svg {...props}>
-        <rect x="3" y="3" width="8" height="9" rx="1.8" fill="currentColor" fillOpacity="0.22" />
-        <rect x="13" y="3" width="8" height="5" rx="1.8" />
-        <rect x="13" y="10" width="8" height="11" rx="1.8" fill="currentColor" fillOpacity="0.22" />
-        <rect x="3" y="14" width="8" height="7" rx="1.8" />
-      </svg>
-    );
+  const props = { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round" };
+  switch (name) {
+    case "Overview":
+      return (
+        <svg {...props}>
+          <rect x="3" y="3" width="8" height="9" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+          <rect x="13" y="3" width="8" height="5" rx="1.8" />
+          <rect x="13" y="10" width="8" height="11" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+          <rect x="3" y="14" width="8" height="7" rx="1.8" />
+        </svg>
+      );
+    case "Generate":
+      return (
+        <svg {...props}>
+          <rect x="3" y="5" width="18" height="15" rx="2.5" />
+          <path d="M10 10l5 3-5 3v-6z" fill="currentColor" fillOpacity="0.25" />
+          <path d="M7 5l2 3M14 5l2 3" />
+        </svg>
+      );
+    case "Schedule":
+      return (
+        <svg {...props}>
+          <rect x="3" y="4" width="18" height="17" rx="2.5" />
+          <path d="M8 2v4M16 2v4M3 9h18" />
+          <path d="M12 13v3l2.2 1.3" />
+        </svg>
+      );
+    case "Manual upload":
+      return (
+        <svg {...props}>
+          <path d="M7 18a4.5 4.5 0 0 1-.8-8.92A6 6 0 0 1 17.8 8a4 4 0 0 1 .7 7.94" />
+          <path d="M12 12v8M9 15l3-3 3 3" />
+        </svg>
+      );
+    case "History":
+      return (
+        <svg {...props}>
+          <line x1="4" y1="6" x2="14" y2="6" />
+          <line x1="8" y1="10" x2="20" y2="10" />
+          <line x1="4" y1="14" x2="16" y2="14" />
+          <line x1="8" y1="18" x2="20" y2="18" />
+        </svg>
+      );
+    case "Analytics":
+      return (
+        <svg {...props}>
+          <polyline points="2 13 7 13 10 5 14 19 17 11 22 11" />
+        </svg>
+      );
+    case "Voice profiles":
+      return (
+        <svg {...props}>
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" />
+        </svg>
+      );
+    case "Secrets":
+      return (
+        <svg {...props}>
+          <path d="M12 2l7 3v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V5l7-3z" />
+          <circle cx="12" cy="10" r="2" />
+          <path d="M12 12v3" />
+        </svg>
+      );
+    case "Users & roles":
+      return (
+        <svg {...props}>
+          <circle cx="9" cy="8" r="3.5" />
+          <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5" />
+          <circle cx="17" cy="9" r="2.5" />
+          <path d="M17.5 14c2.1.3 3.5 1.9 3.5 4.2" />
+        </svg>
+      );
+    case "Security audit":
+      return (
+        <svg {...props}>
+          <path d="M12 3c2.8 2.8 5 5.2 5 8.5a5 5 0 1 1-10 0c0-2.2 1.2-4.2 3-6.2.4 1.6 1.4 2.4 2 2.4 0-1.6.2-3.2 0-4.7z" />
+        </svg>
+      );
+    case "More":
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="5" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="19" r="1.5" fill="currentColor" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
   }
-  if (key === "generate" || key.includes("create") || key.includes("film") || key.includes("video")) {
-    return (
-      <svg {...props}>
-        <rect x="3" y="5" width="18" height="15" rx="2.5" />
-        <path d="M10 10l5 3-5 3v-6z" fill="currentColor" fillOpacity="0.26" />
-        <path d="M7 5l2 3M14 5l2 3" />
-      </svg>
-    );
-  }
-  if (key === "schedule" || key.includes("calendar") || key.includes("cron")) {
-    return (
-      <svg {...props}>
-        <rect x="3" y="4" width="18" height="17" rx="2.5" />
-        <path d="M8 2v4M16 2v4M3 9h18" />
-        <path d="M12 13v3l2.2 1.3" />
-      </svg>
-    );
-  }
-  if (key === "manual upload" || key.includes("upload") || key.includes("import")) {
-    return (
-      <svg {...props}>
-        <path d="M7 18a4.5 4.5 0 0 1-.8-8.92A6 6 0 0 1 17.8 8a4 4 0 0 1 .7 7.94" />
-        <path d="M12 12v8M9 15l3-3 3 3" />
-      </svg>
-    );
-  }
-  if (key === "history" || key.includes("archive") || key.includes("library")) {
-    return (
-      <svg {...props}>
-        <line x1="4" y1="6" x2="14" y2="6" />
-        <line x1="8" y1="10" x2="20" y2="10" />
-        <line x1="4" y1="14" x2="16" y2="14" />
-        <line x1="8" y1="18" x2="20" y2="18" />
-      </svg>
-    );
-  }
-  if (key === "analytics" || key.includes("metric") || key.includes("stat") || key.includes("insight")) {
-    return (
-      <svg {...props}>
-        <polyline points="2 13 7 13 10 5 14 19 17 11 22 11" />
-      </svg>
-    );
-  }
-  if (key === "voice profiles" || key.includes("voice") || key.includes("audio") || key.includes("tts")) {
-    return (
-      <svg {...props}>
-        <rect x="9" y="3" width="6" height="11" rx="3" />
-        <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" />
-      </svg>
-    );
-  }
-  if (key === "customization" || key.includes("custom") || key.includes("brand") || key.includes("tune")) {
-    return (
-      <svg {...props}>
-        <line x1="4" y1="6" x2="20" y2="6" />
-        <circle cx="9" cy="6" r="2.2" fill="currentColor" />
-        <line x1="4" y1="12" x2="20" y2="12" />
-        <circle cx="15" cy="12" r="2.2" fill="currentColor" />
-        <line x1="4" y1="18" x2="20" y2="18" />
-        <circle cx="10" cy="18" r="2.2" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (key === "secrets" || key.includes("secret") || key.includes("vault") || key.includes("key") || key.includes("token")) {
-    return (
-      <svg {...props}>
-        <path d="M12 2l7 3v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V5l7-3z" />
-        <circle cx="12" cy="10" r="2" />
-        <path d="M12 12v3" />
-      </svg>
-    );
-  }
-  if (key === "users & roles" || key.includes("user") || key.includes("role") || key.includes("team")) {
-    return (
-      <svg {...props}>
-        <circle cx="9" cy="8" r="3.4" />
-        <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5" />
-        <circle cx="17" cy="9" r="2.4" />
-        <path d="M17.5 14c2.1.3 3.5 1.9 3.5 4.2" />
-      </svg>
-    );
-  }
-  if (key === "security audit" || key.includes("audit") || key.includes("security") || key.includes("log")) {
-    return (
-      <svg {...props}>
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <polyline points="14 2 14 8 20 8" />
-        <path d="M9 15l2 2 4-4" />
-      </svg>
-    );
-  }
-  if (key === "more") {
-    return (
-      <svg {...props}>
-        <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
-        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
-        <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
-      </svg>
-    );
-  }
-  // Smart automatic icon for any future menu item added to navItems
-  return (
-    <svg {...props}>
-      <polygon points="12 2 19 6 19 14 12 18 5 14 5 6 12 2" />
-      <polyline points="5 6 12 10 19 6" />
-      <line x1="12" y1="10" x2="12" y2="18" />
-    </svg>
-  );
 }
 
 function LogicMonitorSidebar({
   menu,
-  isMobile,
   page,
   navItems,
   prefs,
+  overview,
+  settings,
+  railExpanded,
+  onToggleRail,
   onNavigate,
+  onOpenPrefs,
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const [hoveredKey, setHoveredKey] = useState("");
-  const [visibleCount, setVisibleCount] = useState(() => navItems.length);
-  const [flyoutPos, setFlyoutPos] = useState({ left: 104, bottom: 16 });
-  const navSlotRef = useRef(null);
-  const measureRef = useRef(null);
-  const moreWrapRef = useRef(null);
-  const moreBtnRef = useRef(null);
-
-  const recalcFit = useCallback(() => {
-    if (isMobile) {
-      setVisibleCount(navItems.length);
-      return;
-    }
-    const slotEl = navSlotRef.current;
-    const mEl = measureRef.current;
-    if (!slotEl || !mEl) return;
-
-    const availH = slotEl.clientHeight;
-    if (availH <= 0) return;
-
-    const itemNodes = Array.from(mEl.querySelectorAll('[data-measure-item="1"]'));
-    const moreNode = mEl.querySelector('[data-measure-more="1"]');
-    if (itemNodes.length !== navItems.length) return;
-
-    const gap = 3;
-    const heights = itemNodes.map((n) => n.getBoundingClientRect().height);
-    const moreH = moreNode ? moreNode.getBoundingClientRect().height : 48;
-
-    const totalAll = heights.reduce((acc, h, idx) => acc + h + (idx > 0 ? gap : 0), 0);
-    if (totalAll <= availH + 1.5) {
-      setVisibleCount((prev) => (prev === navItems.length ? prev : navItems.length));
-      return;
-    }
-
-    let used = 0;
-    let fit = 0;
-    for (let i = 0; i < heights.length; i++) {
-      const nextUsed = used + (i > 0 ? gap : 0) + heights[i];
-      if (nextUsed + gap + moreH <= availH + 1.5) {
-        used = nextUsed;
-        fit = i + 1;
-      } else {
-        break;
-      }
-    }
-    const clamped = Math.max(1, Math.min(navItems.length - 1, fit));
-    setVisibleCount((prev) => (prev === clamped ? prev : clamped));
-  }, [isMobile, navItems]);
-
-  useLayoutEffect(() => {
-    recalcFit();
-  }, [recalcFit]);
-
-  useEffect(() => {
-    recalcFit();
-    const slotEl = navSlotRef.current;
-    let ro = null;
-    if (typeof ResizeObserver !== "undefined" && slotEl) {
-      ro = new ResizeObserver(() => recalcFit());
-      ro.observe(slotEl);
-    }
-    window.addEventListener("resize", recalcFit);
-    window.visualViewport?.addEventListener("resize", recalcFit);
-    document.fonts?.ready?.then(() => recalcFit()).catch(() => {});
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", recalcFit);
-      window.visualViewport?.removeEventListener("resize", recalcFit);
-    };
-  }, [recalcFit]);
-
-  const safeVisibleCount = isMobile ? navItems.length : Math.min(navItems.length, Math.max(1, visibleCount));
-  const primaryItems = navItems.slice(0, safeVisibleCount);
-  const overflowItems = isMobile ? [] : navItems.slice(safeVisibleCount);
-  const hasOverflow = overflowItems.length > 0;
-  const isOverflowActive = hasOverflow && overflowItems.includes(page);
-
-  useEffect(() => {
-    if (!hasOverflow && moreOpen) setMoreOpen(false);
-  }, [hasOverflow, moreOpen]);
+  const moreRef = useRef(null);
 
   useEffect(() => {
     if (!moreOpen) return;
     const onDoc = (ev) => {
-      if (moreWrapRef.current && !moreWrapRef.current.contains(ev.target)) {
-        setMoreOpen(false);
-      }
+      if (moreRef.current && !moreRef.current.contains(ev.target)) setMoreOpen(false);
     };
     document.addEventListener("pointerdown", onDoc);
     return () => document.removeEventListener("pointerdown", onDoc);
   }, [moreOpen]);
 
-  const railW = "96px";
-
-  const getTileStyle = (isActive, isHovered) => ({
-    display: "flex",
-    flexDirection: isMobile ? "row" : "column",
-    alignItems: "center",
-    justifyContent: isMobile ? "flex-start" : "center",
-    gap: isMobile ? "10px" : "3px",
-    width: "100%",
-    padding: isMobile ? "9px 12px" : "6px 4px",
-    margin: 0,
-    borderRadius: "10px",
-    border: isActive ? "1px solid rgba(147, 197, 253, 0.36)" : "1px solid transparent",
-    background: isActive ? "#0866ff" : isHovered ? "rgba(255, 255, 255, 0.10)" : "transparent",
-    color: isActive || isHovered ? "#ffffff" : "#b8c7e0",
-    textDecoration: "none",
-    fontFamily: "inherit",
-    fontSize: isMobile ? "0.85rem" : "0.68rem",
-    fontWeight: isActive ? 600 : 500,
-    lineHeight: 1.18,
-    letterSpacing: "-0.01em",
-    textAlign: isMobile ? "left" : "center",
-    cursor: "pointer",
-    boxSizing: "border-box",
-    boxShadow: isActive ? "0 6px 16px rgba(8, 102, 255, 0.36)" : "none",
-    outline: "none",
-    transition: "background 0.14s ease, color 0.14s ease",
-    flexShrink: 0,
-  });
-
-  const labelSpanStyle = {
-    display: "block",
-    width: "100%",
-    whiteSpace: isMobile ? "nowrap" : "normal",
-    wordBreak: "normal",
-    overflowWrap: "break-word",
+  const shortLabels = {
+    Overview: "Overview",
+    Generate: "Generate",
+    Schedule: "Schedule",
+    "Manual upload": "Upload",
+    History: "History",
+    Analytics: "Analytics",
+    "Voice profiles": "Voices",
+    Secrets: "Secrets",
+    Customization: "Settings",
+    "Users & roles": "Users",
+    "Security audit": "Audit",
   };
 
-  const asideStyle = isMobile
-    ? {
-        position: "fixed",
-        top: 0,
-        bottom: 0,
-        left: 0,
-        width: "248px",
-        maxWidth: "82vw",
-        height: "100dvh",
-        zIndex: 1200,
-        transform: menu ? "translateX(0)" : "translateX(-105%)",
-        transition: "transform 0.22s cubic-bezier(0.4, 0, 0.2, 1)",
-        background: "linear-gradient(180deg, #04103b 0%, #051346 55%, #030a28 100%)",
-        borderRight: "1px solid rgba(96, 165, 250, 0.18)",
-        padding: "12px 10px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "8px",
-        boxSizing: "border-box",
-        overflow: "hidden",
-      }
-    : {
-        position: "relative",
-        top: "auto",
-        bottom: "auto",
-        left: "auto",
-        transform: "none",
-        width: railW,
-        minWidth: railW,
-        maxWidth: railW,
-        height: "100dvh",
-        maxHeight: "100dvh",
-        background: "linear-gradient(180deg, #04103b 0%, #051346 55%, #030a28 100%)",
-        borderRight: "1px solid rgba(96, 165, 250, 0.18)",
-        padding: "8px 5px",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: "6px",
-        boxSizing: "border-box",
-        overflow: "hidden",
-        zIndex: 50,
-      };
+  const overflowPages = navItems.filter((x) => ["Users & roles", "Security audit"].includes(x));
+  const hasCustomization = navItems.includes("Customization");
+  const primaryItems = railExpanded
+    ? navItems.filter((x) => x !== "Customization")
+    : navItems.filter((x) => !["Customization", "Users & roles", "Security audit"].includes(x));
 
-  const handleToggleMore = () => {
-    if (!moreOpen && moreBtnRef.current) {
-      const r = moreBtnRef.current.getBoundingClientRect();
-      const bottomOffset = Math.max(10, Math.min(window.innerHeight - 60, Math.round(window.innerHeight - r.bottom)));
-      setFlyoutPos({ left: Math.round(r.right + 8), bottom: bottomOffset });
-    }
-    setMoreOpen((v) => !v);
-  };
+  const failedCnt = Number(overview?.failed || 0);
+  const pendingCnt = Number(overview?.pending || 0);
+  const runningCnt = Array.isArray(overview?.active_runs)
+    ? overview.active_runs.filter((r) => ["queued", "running", "approved", "uploading"].includes(r?.status)).length
+    : (["queued", "running", "approved", "uploading"].includes(overview?.status) ? 1 : 0);
+  const uploadedCnt = Number(overview?.uploaded || 0);
+  const schedDaysCnt = settings?.schedule?.enabled ? (settings?.schedule?.days?.length || 7) : 0;
+
+  const isOverflowActive = !railExpanded && ["Users & roles", "Security audit"].includes(page);
 
   return (
-    <aside className={isMobile ? `sidebar ${menu ? "open" : ""}` : "studio-left-rail"} style={asideStyle}>
+    <aside className={`sidebar lm-rail ${menu ? "open" : ""}`}>
       <div
+        className="lm-rail-brand"
         onClick={() => onNavigate(navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview")}
         title={`Arshad Media Studio — Go to ${navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview"}`}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: isMobile ? "flex-start" : "center",
-          gap: "10px",
-          width: "100%",
-          padding: isMobile ? "2px 6px 4px" : "2px 0",
-          cursor: "pointer",
-          flexShrink: 0,
-          boxSizing: "border-box",
-        }}
       >
-        <span
-          style={{
-            width: "36px",
-            height: "36px",
-            borderRadius: "10px",
-            display: "grid",
-            placeItems: "center",
-            fontWeight: 800,
-            fontSize: "0.84rem",
-            letterSpacing: "0.02em",
-            background: "linear-gradient(135deg, #0866ff 0%, #38bdf8 100%)",
-            color: "#ffffff",
-            boxShadow: "0 6px 16px rgba(8, 102, 255, 0.38)",
-            flexShrink: 0,
-          }}
-        >
-          AM
-        </span>
-        {isMobile && (
-          <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.15, minWidth: 0 }}>
-            <strong style={{ color: "#ffffff", fontSize: "0.85rem", letterSpacing: "0.03em", whiteSpace: "nowrap" }}>
-              ARSHAD MEDIA
-            </strong>
+        <span className="brand-mark">AM</span>
+        {(railExpanded || menu) && (
+          <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.15 }}>
+            <strong style={{ color: "#fff", fontSize: "0.86rem", letterSpacing: "0.03em" }}>ARSHAD MEDIA</strong>
             <small style={{ color: "#93c5fd", fontSize: "0.68rem", fontWeight: 600 }}>STUDIO</small>
           </div>
         )}
       </div>
 
-      <div
-        ref={navSlotRef}
-        style={{
-          flex: "1 1 0%",
-          minHeight: 0,
-          width: "100%",
-          position: "relative",
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        {!isMobile && (
-          <div
-            ref={measureRef}
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              visibility: "hidden",
-              pointerEvents: "none",
-              zIndex: -1,
-              display: "flex",
-              flexDirection: "column",
-              gap: "3px",
-            }}
-          >
-            {navItems.map((item) => (
-              <div key={`measure-${item}`} data-measure-item="1" style={getTileStyle(false, false)}>
-                <LmRailIcon name={item} />
-                <span style={labelSpanStyle}>{item}</span>
-              </div>
+      <nav className="lm-rail-nav">
+        {primaryItems.map((item) => {
+          const isActive = page === item;
+          return (
+            <a
+              key={item}
+              href={buildPageHref(item)}
+              className={`lm-rail-item ${isActive ? "active" : ""}`}
+              title={item}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                e.preventDefault();
+                setMoreOpen(false);
+                onNavigate(item);
+              }}
+            >
+              <LmRailIcon name={item} />
+              <span>{railExpanded || menu ? item : (shortLabels[item] || item)}</span>
+            </a>
+          );
+        })}
+      </nav>
+
+      <div className="lm-rail-pills" aria-label="Live Studio Status Counters">
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#d9381e", color: "#ffffff" }}
+          title={`Failed / Needs attention: ${failedCnt} (click to open Failed jobs)`}
+          onClick={() => onNavigate("History", "failed")}
+        >
+          {failedCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#ea710b", color: "#ffffff" }}
+          title={`Awaiting approval: ${pendingCnt} (click to review drafts)`}
+          onClick={() => onNavigate("History", "adhoc")}
+        >
+          {pendingCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#e0c21f", color: "#0f172a" }}
+          title={`Active / Running jobs: ${runningCnt} (click to open Overview)`}
+          onClick={() => onNavigate("Overview")}
+        >
+          {runningCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#6ed0e0", color: "#0f172a" }}
+          title={`Uploaded / Published videos: ${uploadedCnt} (click to open History)`}
+          onClick={() => onNavigate("History", "youtube")}
+        >
+          {uploadedCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#9f3cc9", color: "#ffffff" }}
+          title={`Scheduled active days/week: ${schedDaysCnt}`}
+          onClick={() => onNavigate(navItems.includes("Schedule") ? "Schedule" : "Overview")}
+        >
+          {schedDaysCnt}
+        </button>
+      </div>
+
+      <div ref={moreRef} style={{ width: "100%", display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 }}>
+        <button
+          type="button"
+          className={`lm-rail-item ${isOverflowActive || moreOpen ? "active" : ""}`}
+          onClick={() => setMoreOpen((v) => !v)}
+          title="More pages & sidebar layout"
+        >
+          <LmRailIcon name="More" />
+          <span>{isOverflowActive ? (shortLabels[page] || "More") : "More"}</span>
+        </button>
+
+        {moreOpen && (
+          <div className="lm-more-flyout">
+            {overflowPages.map((op) => (
+              <button
+                key={op}
+                type="button"
+                className={page === op ? "active" : ""}
+                onClick={() => {
+                  setMoreOpen(false);
+                  onNavigate(op);
+                }}
+              >
+                <LmRailIcon name={op} />
+                <span>{op}</span>
+              </button>
             ))}
-            <div data-measure-more="1" style={getTileStyle(false, false)}>
-              <LmRailIcon name="More" />
-              <span style={labelSpanStyle}>More</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                onOpenPrefs();
+              }}
+            >
+              <LmRailIcon name="Customization" />
+              <span>Preferences</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                onToggleRail();
+              }}
+            >
+              <span style={{ fontSize: "1rem", width: 22, textAlign: "center" }}>↔</span>
+              <span>{railExpanded ? "Compact Icon Rail" : "Expand Sidebar Labels"}</span>
+            </button>
           </div>
         )}
 
-        <nav
-          style={{
-            width: "100%",
-            flex: isMobile ? "1 1 0%" : "0 0 auto",
-            minHeight: 0,
-            overflowY: isMobile ? "auto" : "hidden",
-            overflowX: "hidden",
-            scrollbarWidth: "none",
-            display: "flex",
-            flexDirection: "column",
-            gap: "3px",
-            padding: 0,
-            margin: 0,
+        <a
+          href={hasCustomization ? buildPageHref("Customization") : "#preferences"}
+          className={`lm-rail-item ${page === "Customization" ? "active" : ""}`}
+          style={
+            page === "Customization"
+              ? undefined
+              : { background: "rgba(8, 102, 255, 0.18)", borderColor: "rgba(96, 165, 250, 0.25)", color: "#e2e8f0" }
+          }
+          title={hasCustomization ? "Customization & Defaults" : "Dashboard Preferences"}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+            e.preventDefault();
+            setMoreOpen(false);
+            if (hasCustomization) onNavigate("Customization");
+            else onOpenPrefs();
           }}
         >
-          {primaryItems.map((item) => {
-            const isActive = page === item;
-            const isHov = hoveredKey === item;
-            return (
-              <a
-                key={item}
-                href={buildPageHref(item)}
-                title={item}
-                style={getTileStyle(isActive, isHov)}
-                onMouseEnter={() => setHoveredKey(item)}
-                onMouseLeave={() => setHoveredKey("")}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-                  e.preventDefault();
-                  setMoreOpen(false);
-                  onNavigate(item);
-                }}
-              >
-                <LmRailIcon name={item} />
-                <span style={labelSpanStyle}>{item}</span>
-              </a>
-            );
-          })}
-
-          {hasOverflow && (
-            <div ref={moreWrapRef} style={{ width: "100%", marginTop: 0 }}>
-              <button
-                ref={moreBtnRef}
-                type="button"
-                title={`More (${overflowItems.join(", ")})`}
-                style={getTileStyle(isOverflowActive || moreOpen, hoveredKey === "__more__")}
-                onMouseEnter={() => setHoveredKey("__more__")}
-                onMouseLeave={() => setHoveredKey("")}
-                onClick={handleToggleMore}
-              >
-                <LmRailIcon name="More" />
-                <span style={labelSpanStyle}>{isOverflowActive ? page : "More"}</span>
-              </button>
-
-              {moreOpen && (
-                <div
-                  style={{
-                    position: "fixed",
-                    left: `${flyoutPos.left}px`,
-                    bottom: `${flyoutPos.bottom}px`,
-                    maxHeight: "calc(100dvh - 20px)",
-                    overflowY: "auto",
-                    zIndex: 9850,
-                    minWidth: "205px",
-                    padding: "7px",
-                    borderRadius: "12px",
-                    background: "#061547",
-                    border: "1px solid rgba(96, 165, 250, 0.34)",
-                    boxShadow: "0 20px 48px rgba(2, 6, 23, 0.6)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "3px",
-                  }}
-                >
-                  {overflowItems.map((op) => {
-                    const actOp = page === op;
-                    return (
-                      <button
-                        key={op}
-                        type="button"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          onNavigate(op);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "10px",
-                          width: "100%",
-                          minHeight: "38px",
-                          padding: "8px 12px",
-                          margin: 0,
-                          borderRadius: "8px",
-                          border: "none",
-                          boxShadow: "none",
-                          background: actOp ? "#0866ff" : "transparent",
-                          color: "#ffffff",
-                          fontSize: "0.83rem",
-                          fontWeight: actOp ? 600 : 500,
-                          textAlign: "left",
-                          cursor: "pointer",
-                        }}
-                      >
-                        <LmRailIcon name={op} />
-                        <span>{op}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </nav>
+          <LmRailIcon name="Customization" />
+          <span>{railExpanded || menu ? (hasCustomization ? "Customization" : "Settings") : "Settings"}</span>
+        </a>
       </div>
     </aside>
   );
@@ -2451,7 +2472,7 @@ async function callApi(action, payload = {}, session = "") {
   const controller = new AbortController();
   const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary"].includes(action)
     ? 45000
-    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "subscribe_whatsapp_waba", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -3283,7 +3304,6 @@ function Header({
   theme,
   prefs,
   remainingSec,
-  isMobile = false,
   onToggleTheme,
   onRefresh,
   onLogout,
@@ -3313,29 +3333,9 @@ function Header({
   const secs = String(Math.max(0, remainingSec) % 60).padStart(2, "0");
 
   return (
-    <header
-      className="page-header"
-      style={{
-        flex: "0 0 auto",
-        width: "100%",
-        maxWidth: "none",
-        margin: 0,
-        padding: isMobile ? "12px 14px" : "16px 28px 14px",
-        borderBottom: "1px solid var(--line, rgba(148, 163, 184, 0.24))",
-        background: theme === "dark" ? "var(--bg, #0b1120)" : "var(--bg, #f4f7fb)",
-        zIndex: 40,
-        boxSizing: "border-box",
-      }}
-    >
+    <header className="page-header">
       <div>
-        <button
-          type="button"
-          className="menu-button"
-          onClick={onMenu}
-          style={{ display: isMobile ? "inline-flex" : "none", marginBottom: "6px" }}
-        >
-          ☰ Menu
-        </button>
+        <button className="menu-button" onClick={onMenu}>☰ Menu</button>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </div>
@@ -3523,7 +3523,7 @@ function PasswordModal({ open, onClose, session, notify }) {
         session
       );
       setChallengeId(res.challenge_id);
-      notify("6-digit verification OTP sent to your Telegram.");
+      notify(`6-digit verification OTP sent via ${res.delivered_via || "your configured OTP channel"}.`);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -5295,7 +5295,7 @@ function ManualUpload({ session, onDone, notify }) {
       : "YouTube";
 
   return (
-    <section className="panel form-panel" style={{ width: "100%" }}>
+    <section className="panel form-panel" style={{ maxWidth: "820px" }}>
       <span className="section-label">EXISTING MP4</span>
       <h2>Upload a finished video</h2>
 
@@ -6318,7 +6318,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                 onClick={() => setTimeRange(k)}
                 style={{
                   padding: "4px 10px",
-                  minHeight: "28px",
                   borderRadius: "999px",
                   fontSize: "0.76rem",
                   fontWeight: 600,
@@ -6326,7 +6325,6 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   border: act ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
                   background: act ? "rgba(37, 99, 235, 0.14)" : "var(--surface, transparent)",
                   color: act ? "#1d4ed8" : "inherit",
-                  boxShadow: "none",
                 }}
               >
                 {lbl}
@@ -9846,6 +9844,9 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     access_token: "",
     phone_number_id: "",
     default_admin_phone: "",
+    waba_id: "",
+    otp_template_name: "",
+    otp_template_lang: "",
     show_token: false,
   });
 
@@ -9971,6 +9972,9 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     if (waSetup.default_admin_phone.trim()) {
       keysToSave.WHATSAPP_DEFAULT_ADMIN_PHONE = formatPhonePreview(waSetup.default_admin_phone);
     }
+    if (waSetup.waba_id.trim()) keysToSave.WHATSAPP_BUSINESS_ACCOUNT_ID = waSetup.waba_id.trim();
+    if (waSetup.otp_template_name.trim()) keysToSave.WHATSAPP_OTP_TEMPLATE_NAME = waSetup.otp_template_name.trim();
+    if (waSetup.otp_template_lang.trim()) keysToSave.WHATSAPP_OTP_TEMPLATE_LANG = waSetup.otp_template_lang.trim();
     if (!Object.keys(keysToSave).length) {
       notify("Paste at least one WhatsApp field (Token, 15-Digit Phone ID, or Your Number) before clicking Save.", "error");
       return;
@@ -9987,7 +9991,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
         },
         session
       );
-      setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "" }));
+      setWaSetup((p) => ({ ...p, access_token: "", phone_number_id: "", default_admin_phone: "", waba_id: "", otp_template_name: "", otp_template_lang: "" }));
       await runLiveCheck(false);
       const okMsg = `Saved WhatsApp settings (${Object.keys(keysToSave).join(", ")})! Now click "Test WhatsApp" below.`;
       setWaResult({ ok: true, text: okMsg });
@@ -10026,14 +10030,31 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     }
   };
 
-  const sendTestWhatsapp = async () => {
-    setBusyAction("wa_test");
+  const sendTestWhatsapp = async (mode = "auto") => {
+    setBusyAction(`wa_test_${mode}`);
     setWaResult(null);
     try {
       const normalizedPhone = testWaPhone.trim() ? formatPhonePreview(testWaPhone) : "";
-      const res = await callApi("test_whatsapp_config", { phone: normalizedPhone }, session);
-      setWaResult({ ok: true, text: res.message || "WhatsApp test OTP delivered!" });
-      notify(res.message || "WhatsApp test OTP delivered!");
+      const res = await callApi("test_whatsapp_config", { phone: normalizedPhone, mode }, session);
+      setWaResult({ ok: true, text: res.message || "WhatsApp test OTP accepted by Meta!" });
+      notify(res.message || "WhatsApp test OTP accepted by Meta!");
+      await runLiveCheck(false);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+      await runLiveCheck(false);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const subscribeWhatsappWaba = async () => {
+    setBusyAction("wa_sub_waba");
+    setWaResult(null);
+    try {
+      const res = await callApi("subscribe_whatsapp_waba", { waba_id: waSetup.waba_id.trim() }, session);
+      setWaResult({ ok: true, text: res.message });
+      notify(res.message);
       await runLiveCheck(false);
     } catch (e) {
       setWaResult({ ok: false, text: e.message });
@@ -10773,10 +10794,44 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                         {waTokenSaved && !details?.__whatsapp_live_ok && (
                           <span style={badgePill("warn")}>↻ Token may need rotation</span>
                         )}
+                        {details?.__whatsapp_waba_subscribed === true && (
+                          <span style={badgePill("ok")}>✓ WABA Subscribed</span>
+                        )}
+                        {details?.__whatsapp_waba_subscribed === false && (
+                          <span style={badgePill("warn")}>⚠️ WABA Not Subscribed to Webhook</span>
+                        )}
+                        {details?.__whatsapp_template_status && (
+                          <span style={badgePill(details.__whatsapp_template_status.startsWith("APPROVED") ? "ok" : "warn")}>
+                            Template: {details.__whatsapp_template_status}
+                          </span>
+                        )}
+                        {details?.__whatsapp_webhook_diag?.last_delivery_status && (
+                          <span
+                            style={badgePill(
+                              ["delivered", "read"].includes(details.__whatsapp_webhook_diag.last_delivery_status)
+                                ? "ok"
+                                : details.__whatsapp_webhook_diag.last_delivery_status === "failed"
+                                ? "err"
+                                : "neutral"
+                            )}
+                          >
+                            Last Handset Receipt: {details.__whatsapp_webhook_diag.last_delivery_status}
+                          </span>
+                        )}
                       </>
                     )}
                   </div>
 
+                  {!checking && Array.isArray(details?.__whatsapp_cred_warnings) && details.__whatsapp_cred_warnings.map((w, wi) => (
+                    <p key={wi} className="notice warning" style={{ margin: "10px 0 0", fontSize: "0.8rem" }}>
+                      ⚠️ {w}
+                    </p>
+                  ))}
+                  {!checking && details?.__whatsapp_webhook_diag?.last_delivery_error && (
+                    <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.8rem" }}>
+                      Webhook Handset Delivery Error: {details.__whatsapp_webhook_diag.last_delivery_error}
+                    </p>
+                  )}
                   {!checking && details?.__whatsapp_live_error && (
                     <p className="notice error" style={{ margin: "10px 0 0", fontSize: "0.81rem" }}>
                       {details.__whatsapp_live_error}
@@ -10878,10 +10933,40 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                       type="button"
                       className="primary compact-btn"
                       style={{ height: "40px", flexShrink: 0 }}
-                      disabled={busyAction === "wa_test"}
-                      onClick={sendTestWhatsapp}
+                      disabled={busyAction.startsWith("wa_test")}
+                      onClick={() => sendTestWhatsapp("text")}
+                      title="Sends direct text OTP via Meta Cloud API (never blocked by local webhook cache)"
                     >
-                      {busyAction === "wa_test" ? "Sending WA…" : "🧪 Test WhatsApp"}
+                      {busyAction === "wa_test_text" ? "Sending…" : "🧪 Test Direct OTP"}
+                    </button>
+                    {details?.__whatsapp_template_name && (
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        style={{ height: "40px", flexShrink: 0 }}
+                        disabled={busyAction.startsWith("wa_test")}
+                        onClick={() => sendTestWhatsapp("template")}
+                        title="Tests your configured WHATSAPP_OTP_TEMPLATE_NAME authentication template"
+                      >
+                        {busyAction === "wa_test_template" ? "Testing…" : "📋 Test Template"}
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "6px" }}>
+                    <input
+                      style={{ ...textInputStyle, flex: "1 1 170px", height: "34px", fontSize: "0.8rem" }}
+                      value={waSetup.waba_id}
+                      onChange={(e) => setWaSetup({ ...waSetup, waba_id: e.target.value })}
+                      placeholder={details?.__whatsapp_waba_id_hint ? `WABA ID (${details.__whatsapp_waba_id_hint})` : "Optional: WABA ID (from Meta Step 1)"}
+                    />
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      disabled={busyAction === "wa_sub_waba"}
+                      onClick={subscribeWhatsappWaba}
+                      title="Calls POST /{WABA_ID}/subscribed_apps so Meta delivers incoming webhook messages & delivery receipts"
+                    >
+                      {busyAction === "wa_sub_waba" ? "Subscribing…" : "🔗 Subscribe WABA Webhook"}
                     </button>
                   </div>
                   {/^[6-9]\d{9}$/.test(testWaPhone.trim()) && (
@@ -11950,10 +12035,12 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
                   </td>
                   <td style={{ fontSize: "0.83rem" }}>
-                    {u.otp_channel === "whatsapp" && u.whatsapp_phone ? (
-                      <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
-                    ) : u.otp_channel === "both" && u.whatsapp_phone ? (
-                      <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone}</code></span>
+                    {u.otp_channel === "whatsapp" ? (
+                      <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
+                    ) : u.otp_channel === "both" ? (
+                      <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
+                    ) : !u.otp_channel && u.role === "superadmin" ? (
+                      <span>Auto (Admin Telegram + Default Admin WA)</span>
                     ) : u.telegram_chat_id ? (
                       <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
                     ) : (
@@ -12974,33 +13061,14 @@ function StudioAppInner() {
     }
   }, [session, effectiveRole, page, prefs?.landingPage, activeUserObj?.username]);
 
-  const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth <= 640 : false));
-
-  useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 640);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+  const [railExpanded, setRailExpanded] = useState(() => localStorage.getItem("studio_rail_expanded") === "1");
+  const toggleRailExpanded = useCallback(() => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      localStorage.setItem("studio_rail_expanded", next ? "1" : "0");
+      return next;
+    });
   }, []);
-
-  useEffect(() => {
-    if (!session) {
-      document.documentElement.style.overflow = "";
-      document.documentElement.style.height = "";
-      document.body.style.overflow = "";
-      document.body.style.height = "";
-      return;
-    }
-    document.documentElement.style.height = "100dvh";
-    document.documentElement.style.overflow = "hidden";
-    document.body.style.height = "100dvh";
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.documentElement.style.overflow = "";
-      document.documentElement.style.height = "";
-      document.body.style.overflow = "";
-      document.body.style.height = "";
-    };
-  }, [session]);
 
   useEffect(() => {
     const el = document.getElementById("studio-page-scroll");
@@ -13150,6 +13218,8 @@ function StudioAppInner() {
           />
         </div>
       )}
+      <div className={`app-shell ${railExpanded ? "rail-expanded" : ""}`}>
+      <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
       <PreferencesModal open={prefsModal} onClose={() => setPrefsModal(false)} prefs={prefs} onSave={savePrefs} allowedPages={navItems} />
@@ -13249,127 +13319,59 @@ function StudioAppInner() {
 
       <RegenerateJobModal session={session} settings={store.settings} jobs={store.jobs} notify={notify} onDone={() => load({}, false, true)} />
 
-      <div
-        className="app-shell"
-        style={
-          isMobile
-            ? {
-                display: "block",
-                height: "100dvh",
-                maxHeight: "100dvh",
-                width: "100%",
-                maxWidth: "none",
-                margin: 0,
-                overflow: "hidden",
-              }
-            : {
-                display: "grid",
-                gridTemplateColumns: "96px minmax(0, 1fr)",
-                height: "100dvh",
-                maxHeight: "100dvh",
-                width: "100%",
-                maxWidth: "none",
-                margin: 0,
-                overflow: "hidden",
-              }
-        }
-      >
-        <LogicMonitorSidebar
-          menu={menu}
-          isMobile={isMobile}
-          page={safeActivePage}
-          navItems={navItems}
+      <LogicMonitorSidebar
+        menu={menu}
+        page={safeActivePage}
+        navItems={navItems}
+        prefs={prefs}
+        overview={store.overview}
+        settings={store.settings}
+        railExpanded={railExpanded}
+        onToggleRail={toggleRailExpanded}
+        onNavigate={navigateTo}
+        onOpenPrefs={() => setPrefsModal(true)}
+      />
+
+      <main className="workspace">
+        <Header
+          title={safeActivePage}
+          subtitle={descriptions[safeActivePage]}
+          user={activeUserObj}
+          theme={theme}
           prefs={prefs}
+          remainingSec={remainingSec}
+          onToggleTheme={setTheme}
+          onRefresh={() => load({}, true)}
+          onLogout={logout}
+          manualRefreshing={isAnyLoading}
+          onMenu={() => setMenu(!menu)}
+          onOpenPasswordModal={() => setPasswordModal(true)}
+          onOpenPreferencesModal={() => setPrefsModal(true)}
           onNavigate={navigateTo}
         />
-
-        <main
-          className="workspace"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "stretch",
-            height: "100dvh",
-            maxHeight: "100dvh",
-            minHeight: 0,
-            minWidth: 0,
-            width: "100%",
-            maxWidth: "none",
-            overflow: "hidden",
-            padding: 0,
-            margin: 0,
-            boxSizing: "border-box",
-          }}
-        >
-          <Header
-            title={safeActivePage}
-            subtitle={descriptions[safeActivePage]}
-            user={activeUserObj}
-            theme={theme}
-            prefs={prefs}
-            remainingSec={remainingSec}
-            isMobile={isMobile}
-            onToggleTheme={setTheme}
-            onRefresh={() => load({}, true)}
-            onLogout={logout}
-            manualRefreshing={isAnyLoading}
-            onMenu={() => setMenu(!menu)}
-            onOpenPasswordModal={() => setPasswordModal(true)}
-            onOpenPreferencesModal={() => setPrefsModal(true)}
-            onNavigate={navigateTo}
-          />
-          {error && (
-            <p className="notice error global-error" style={{ flex: "0 0 auto", margin: isMobile ? "10px 14px 0" : "10px 28px 0" }}>
-              {error}
-            </p>
-          )}
-          <div
-            id="studio-page-scroll"
+        {error && <p className="notice error global-error">{error}</p>}
+        <div id="studio-page-scroll" className="page-content">
+          {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
+          <footer
             style={{
-              flex: "1 1 0%",
-              width: "100%",
-              maxWidth: "none",
-              margin: 0,
-              minHeight: 0,
-              minWidth: 0,
-              overflowY: "auto",
-              overflowX: "hidden",
-              padding: isMobile ? "14px" : "20px 28px 28px",
-              boxSizing: "border-box",
-              overscrollBehavior: "contain",
+              marginTop: "28px",
+              padding: "14px 4px 4px",
+              borderTop: "1px solid var(--line, #e2e8f0)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+              fontSize: "0.8rem",
+              color: "var(--muted, #64748b)",
             }}
           >
-            <div
-              className="page-content"
-              style={{
-                width: "100%",
-                maxWidth: "none",
-                margin: 0,
-                boxSizing: "border-box",
-              }}
-            >
-              {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
-            </div>
-            <footer
-              style={{
-                marginTop: "28px",
-                padding: "14px 4px 4px",
-                borderTop: "1px solid var(--line, #e2e8f0)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "10px",
-                fontSize: "0.8rem",
-                color: "var(--muted, #64748b)",
-              }}
-            >
-              <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
-              <span>YouTube Shorts &amp; Instagram Reels Automation · {safeActivePage}</span>
-            </footer>
-          </div>
-        </main>
-        {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
+            <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
+            <span>YouTube Shorts &amp; Instagram Reels Automation · {safeActivePage}</span>
+          </footer>
+        </div>
+      </main>
+      {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
       </div>
     </>
   );
