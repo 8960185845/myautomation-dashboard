@@ -2451,7 +2451,7 @@ async function callApi(action, payload = {}, session = "") {
   const controller = new AbortController();
   const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary"].includes(action)
     ? 45000
-    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "subscribe_whatsapp_waba", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
+    : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "subscribe_whatsapp_waba", "create_whatsapp_otp_template", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -10038,8 +10038,9 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     try {
       const normalizedPhone = testWaPhone.trim() ? formatPhonePreview(testWaPhone) : "";
       const res = await callApi("test_whatsapp_config", { phone: normalizedPhone, mode }, session);
-      setWaResult({ ok: true, text: res.message || "WhatsApp test OTP accepted by Meta!" });
-      notify(res.message || "WhatsApp test OTP accepted by Meta!");
+      const isWarn = Boolean(res.warning && !res.delivery_confirmed);
+      setWaResult({ ok: !isWarn, warn: isWarn, text: res.message || "WhatsApp test sent!" });
+      notify(res.message || "WhatsApp test sent!", isWarn ? "error" : "success");
       await runLiveCheck(false);
     } catch (e) {
       setWaResult({ ok: false, text: e.message });
@@ -10055,6 +10056,22 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
     setWaResult(null);
     try {
       const res = await callApi("subscribe_whatsapp_waba", { waba_id: waSetup.waba_id.trim() }, session);
+      setWaResult({ ok: true, text: res.message });
+      notify(res.message);
+      await runLiveCheck(false);
+    } catch (e) {
+      setWaResult({ ok: false, text: e.message });
+      notify(e.message, "error");
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const createWhatsappOtpTemplate = async () => {
+    setBusyAction("wa_create_tpl");
+    setWaResult(null);
+    try {
+      const res = await callApi("create_whatsapp_otp_template", { waba_id: waSetup.waba_id.trim() }, session);
       setWaResult({ ok: true, text: res.message });
       notify(res.message);
       await runLiveCheck(false);
@@ -10852,7 +10869,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                     </p>
                   )}
                   {waResult && (
-                    <p className={`notice ${waResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem" }}>
+                    <p className={`notice ${waResult.warn ? "warning" : waResult.ok ? "success" : "error"}`} style={{ margin: "10px 0 0", fontSize: "0.82rem", lineHeight: 1.45 }}>
                       {waResult.text}
                     </p>
                   )}
@@ -10949,9 +10966,19 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                       style={{ height: "40px", flexShrink: 0 }}
                       disabled={busyAction.startsWith("wa_test")}
                       onClick={() => sendTestWhatsapp("text")}
-                      title="Sends direct text OTP via Meta Cloud API (never blocked by local webhook cache)"
+                      title="Sends direct text OTP and verifies Meta's real handset delivery receipt"
                     >
-                      {busyAction === "wa_test_text" ? "Sending…" : "🧪 Test Direct OTP"}
+                      {busyAction === "wa_test_text" ? "Verifying…" : "🧪 Test Direct OTP"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ height: "40px", flexShrink: 0 }}
+                      disabled={busyAction.startsWith("wa_test")}
+                      onClick={() => sendTestWhatsapp("hello_world")}
+                      title="Sends Meta's pre-approved hello_world starter message (works even when 24h window is closed! Reply 'Hi' to open 24h Direct OTPs)"
+                    >
+                      {busyAction === "wa_test_hello_world" ? "Pinging…" : "📨 Send Starter Ping"}
                     </button>
                     {details?.__whatsapp_template_name && (
                       <button
@@ -10960,27 +10987,43 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                         style={{ height: "40px", flexShrink: 0 }}
                         disabled={busyAction.startsWith("wa_test")}
                         onClick={() => sendTestWhatsapp("template")}
-                        title="Tests your configured WHATSAPP_OTP_TEMPLATE_NAME authentication template"
+                        title="Tests your 24/7 Authentication OTP Template"
                       >
-                        {busyAction === "wa_test_template" ? "Testing…" : "📋 Test Template"}
+                        {busyAction === "wa_test_template" ? "Testing…" : "📋 Test 24/7 Template"}
                       </button>
                     )}
                   </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "6px" }}>
+                  <small className="muted" style={{ fontSize: "0.76rem", lineHeight: 1.4 }}>
+                    💡 <strong>New or 24h-expired number?</strong> Click <strong>📨 Send Starter Ping</strong> first so <code>+1 (555) 628-6019</code> messages that phone, reply <strong>&quot;Hi&quot;</strong> once on WhatsApp, or create a <strong>24/7 OTP Template</strong> below!
+                  </small>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "4px" }}>
                     <input
-                      style={{ ...textInputStyle, flex: "1 1 170px", height: "36px", fontSize: "0.8rem" }}
+                      style={{ ...textInputStyle, flex: "1 1 180px", height: "36px", fontSize: "0.8rem" }}
                       value={waSetup.waba_id}
                       onChange={(e) => setWaSetup({ ...waSetup, waba_id: e.target.value })}
-                      placeholder={details?.__whatsapp_waba_id_hint ? `WABA ID (${details.__whatsapp_waba_id_hint})` : "Optional: WABA ID (from Meta Step 1)"}
+                      placeholder={
+                        details?.__whatsapp_waba_id_full
+                          ? `Messaging Account / WABA ID: ${details.__whatsapp_waba_id_full}`
+                          : "Messaging account ID (WABA ID, e.g. 1821982799030009)"
+                      }
                     />
                     <button
                       type="button"
                       className="secondary compact-btn"
                       disabled={busyAction === "wa_sub_waba"}
                       onClick={subscribeWhatsappWaba}
-                      title="Subscribes your WABA to Meta App webhook events (messages & delivery receipts)"
+                      title="Auto-discovers or saves your Messaging Account ID (WABA ID) and subscribes it to Meta webhook events"
                     >
-                      {busyAction === "wa_sub_waba" ? "Subscribing…" : "🔗 Subscribe WABA Webhook"}
+                      {busyAction === "wa_sub_waba" ? "Subscribing…" : "🔗 Subscribe WABA"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      disabled={busyAction === "wa_create_tpl"}
+                      onClick={createWhatsappOtpTemplate}
+                      title="Creates & saves an official Meta AUTHENTICATION Copy-Code template (studio_login_otp) so OTPs deliver 24/7 without needing 'Hi' every 24h!"
+                    >
+                      {busyAction === "wa_create_tpl" ? "Creating…" : "⚡ Create 24/7 OTP Template"}
                     </button>
                   </div>
                   {/^[6-9]\d{9}$/.test(testWaPhone.trim()) && (
