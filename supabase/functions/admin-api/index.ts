@@ -3105,46 +3105,45 @@ async function probeGithubAndYoutube() {
     return { repoLive, secretNames, secretsList, secretsReadable, uploadSecretsStepPassed, workflowCron };
   }
 
-  try {
-    const repoRes = await fetch(base, { headers: ghHeaders() });
-    repoLive = repoRes.ok;
-  } catch {}
+  const branch = env("GITHUB_BRANCH", "main");
+  const wf = env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml");
+  const tSignal = () => AbortSignal.timeout(4500);
 
-  try {
-    const secRes = await fetch(`${base}/actions/secrets?per_page=100`, { headers: ghHeaders() });
-    if (secRes.ok) {
-      const body = await secRes.json();
-      secretsList = (body.secrets || []).map((x: any) => ({
-        name: String(x.name || ""),
-        updated_at: String(x.updated_at || ""),
-      }));
-      secretNames = new Set<string>(secretsList.map((x) => x.name));
-      secretsReadable = true;
-    }
-  } catch {}
-
-  try {
-    const branch = env("GITHUB_BRANCH", "main");
-    const wfFileRes = await fetch(`${base}/contents/.github/workflows/generate-video.yml?ref=${encodeURIComponent(branch)}`, {
+  const [repoRes, secRes, wfFileRes, runsRes] = await Promise.allSettled([
+    fetch(base, { headers: ghHeaders(), signal: tSignal() }),
+    fetch(`${base}/actions/secrets?per_page=100`, { headers: ghHeaders(), signal: tSignal() }),
+    fetch(`${base}/contents/.github/workflows/generate-video.yml?ref=${encodeURIComponent(branch)}`, {
       headers: ghHeaders(),
-    });
-    if (wfFileRes.ok) {
-      const wfBody = await wfFileRes.json();
+      signal: tSignal(),
+    }),
+    fetch(`${base}/actions/workflows/${wf}/runs?per_page=1`, { headers: ghHeaders(), signal: tSignal() }),
+  ]);
+
+  if (repoRes.status === "fulfilled") repoLive = repoRes.value.ok;
+
+  if (secRes.status === "fulfilled" && secRes.value.ok) {
+    const body = await secRes.value.json().catch(() => ({}));
+    secretsList = (body.secrets || []).map((x: any) => ({
+      name: String(x.name || ""),
+      updated_at: String(x.updated_at || ""),
+    }));
+    secretNames = new Set<string>(secretsList.map((x) => x.name));
+    secretsReadable = true;
+  }
+
+  if (wfFileRes.status === "fulfilled" && wfFileRes.value.ok) {
+    const wfBody = await wfFileRes.value.json().catch(() => ({}));
+    try {
       const yaml = atob(String(wfBody.content || "").replace(/\s/g, ""));
       const m = yaml.match(/- cron:\s*["']([^"']+)["']/);
       if (m) workflowCron = m[1];
-    }
-  } catch {}
+    } catch {}
+  }
 
-  try {
-    const wf = env("GITHUB_UPLOAD_WORKFLOW", "upload-approved.yml");
-    const runsRes = await fetch(`${base}/actions/workflows/${wf}/runs?per_page=1`, { headers: ghHeaders() });
-    if (runsRes.ok) {
-      const runsBody = await runsRes.json();
-      const latestRun = runsBody?.workflow_runs?.[0];
-      if (latestRun?.conclusion === "success") uploadSecretsStepPassed = true;
-    }
-  } catch {}
+  if (runsRes.status === "fulfilled" && runsRes.value.ok) {
+    const runsBody = await runsRes.value.json().catch(() => ({}));
+    if (runsBody?.workflow_runs?.[0]?.conclusion === "success") uploadSecretsStepPassed = true;
+  }
 
   return { repoLive, secretNames, secretsList, secretsReadable, uploadSecretsStepPassed, workflowCron };
 }
@@ -4952,12 +4951,25 @@ function isTopicAlreadyCoveredInJobs(candidateTopic: string, recentJobs: any[]):
   return false;
 }
 
+function stripInternalScheduleDirectives(raw: unknown): string {
+  let txt = String(raw || "");
+  txt = txt
+    .replace(/\[(?:STRICT|AUTO)\s+DURATION[\s\S]*?\]/gi, " ")
+    .replace(/\[(?:DAILY_RUN_NONCE|DAILY_FRESH_EPISODE|REGENERATE_NONCE|AVOID_TOPIC|AVOID_PREVIOUS_STORY|PREVIOUS_DRAFT_CONTEXT):[^\]]*\]/gi, " ")
+    .replace(/\[(?:SCHEDULED_RUN|AUTO_TRENDING_TOPIC|OVERRIDE_LOCATION|SINGLE_IMAGE|AI_FILM_MODE)\]/gi, " ")
+    .replace(/^Cover today's most important verified live news stories with real facts and figures\.?\s*$/gim, " ")
+    .replace(/^Present today's most important verified breaking news with concrete facts, names, numbers, and citizen impact\.?\s*$/gim, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return txt;
+}
+
 async function buildFreshScheduledDispatchInputs(s: any) {
   const sched = s.schedule || {};
   const aiFilm = Boolean(sched?.ai_film_mode);
   const rawManual = String(sched?.manual_topic || "").trim();
   const rawBg = String(sched?.story_background || "").trim();
-  const rawGuidance = String(sched?.guidance || "").trim();
+  const cleanUserScript = stripInternalScheduleDirectives(sched?.guidance);
   const combinedText = `${rawManual} ${rawBg}`.trim();
 
   const isCreativeOrStory =
@@ -4977,47 +4989,76 @@ async function buildFreshScheduledDispatchInputs(s: any) {
     .limit(40);
 
   const manualCovered = rawManual ? isTopicAlreadyCoveredInJobs(rawManual, recentJobs) : false;
-  const bgCovered = rawBg && !isDailyDigest ? isTopicAlreadyCoveredInJobs(rawBg.slice(0, 160), recentJobs) : false;
-  const hasLockedBeatOutline = /(\b\d{1,3}\s*[-–to]+\s*\d{1,3}\s*s(?:ec)?\b|\b(?:beat|shot|scene)\s*[12]\b)/i.test(rawGuidance);
   const runNonce = `${new Date().toISOString().slice(0, 10)}-${Date.now()}`;
+  const nowIso = new Date().toISOString();
 
-  let useManualTopic = sched?.topic_mode === "manual" && rawManual.length > 0 && !isDailyDigest;
-  let nextStoryBg = rawBg;
-  let nextGuidance = `${rawGuidance} [DAILY_RUN_NONCE:${runNonce}]`.trim();
+  let useManualTopic = sched?.topic_mode === "manual" && rawManual.length > 0 && !isDailyDigest && !manualCovered;
+  let dispatchTopic = useManualTopic ? rawManual : "";
+  let activeScript = cleanUserScript;
 
-  if (!isCreativeOrStory && useManualTopic && manualCovered) {
-    useManualTopic = false;
-    if (!isDailyDigest && isTopicAlreadyCoveredInJobs(rawBg, recentJobs)) {
-      nextStoryBg = "";
-    }
-    nextGuidance = `[DAILY_RUN_NONCE:${runNonce}]`;
-    const updatedSched = {
-      ...sched,
-      topic_mode: "auto",
-      manual_topic: "",
-      story_background: nextStoryBg,
-      guidance: "",
-      updated_at: new Date().toISOString(),
-    };
+  // When Scheduled script is blank (vanished after previous run), automatically generate today's fresh AI script & topic!
+  if (!activeScript) {
     try {
-      await db
-        .from("app_settings")
-        .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() });
+      const recentTitles = (recentJobs || [])
+        .slice(0, 8)
+        .map((j: any) => String(j?.title || "").trim())
+        .filter(Boolean)
+        .join(" | ");
+      const autoIdea = await generateIdea({
+        target: "generate",
+        ai_film_mode: aiFilm,
+        regenerate_mode: isCreativeOrStory ? "new_story" : "new_trending",
+        avoid_previous_story: recentTitles,
+        story_background: isDailyDigest ? "" : rawBg,
+        manual_topic: dispatchTopic,
+        current_guidance: isDailyDigest && rawBg ? rawBg : "",
+        cities: rawBg ? [] : (Array.isArray(s.cities) ? s.cities : []),
+        country: s.country || "IN",
+        duration: sched.duration || s.duration || 45,
+        audio_language: sched.audio_language || s.audio_language || "English",
+        llm_provider: sched.llm_provider || s.llm_provider || "groq",
+        llm_model: sched.llm_model || "",
+      });
+      if (autoIdea?.guidance) {
+        activeScript = stripInternalScheduleDirectives(autoIdea.guidance);
+      }
+      if (!dispatchTopic && autoIdea?.topic && !isDailyDigest) {
+        dispatchTopic = String(autoIdea.topic).trim().slice(0, 160);
+        useManualTopic = Boolean(dispatchTopic);
+      }
     } catch {}
-  } else if (isCreativeOrStory && (sched?.topic_mode !== "manual" || manualCovered || bgCovered)) {
-    const cleanGuid = hasLockedBeatOutline ? "" : rawGuidance;
-    nextStoryBg = rawBg || rawManual || (aiFilm ? "Original 9:16 Cinematic Short Film" : "Heart-touching Indian motivational story");
-    nextGuidance = `${cleanGuid} [DAILY_RUN_NONCE:${runNonce}] [DAILY_FRESH_EPISODE:${runNonce}]`.trim();
   }
+
+  const epSuffix = isCreativeOrStory ? ` [DAILY_FRESH_EPISODE:${runNonce}]` : "";
+  const nextGuidance = `${activeScript} [DAILY_RUN_NONCE:${runNonce}]${epSuffix}`.trim();
+
+  // CRITICAL: Vanish the consumed one-time Scheduled script (`guidance: ""`) right after dispatch
+  // so the Schedule page never stays stuck with old script content and tomorrow generates a brand-new AI script!
+  const updatedSched = {
+    ...sched,
+    topic_mode: sched?.topic_mode === "manual" && !manualCovered && !isDailyDigest ? "manual" : "auto",
+    manual_topic: sched?.topic_mode === "manual" && !manualCovered && !isDailyDigest ? rawManual : "",
+    story_background: rawBg,
+    guidance: "",
+    last_auto_topic: dispatchTopic || rawManual || "Automatic daily story",
+    last_auto_script: activeScript.slice(0, 1800),
+    last_auto_at: nowIso,
+    updated_at: nowIso,
+  };
+  try {
+    await db
+      .from("app_settings")
+      .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: nowIso });
+  } catch {}
 
   return {
     ai_film_mode: aiFilm,
     single_image: Boolean(sched?.single_image),
     cinematic_model: sched.cinematic_model || s.cinematic_model || "free-flux-cinema",
-    story_background: nextStoryBg,
+    story_background: rawBg,
     guidance: nextGuidance,
     topic_mode: useManualTopic ? "manual" : "auto",
-    manual_topic: useManualTopic ? rawManual : "",
+    manual_topic: useManualTopic ? dispatchTopic : "",
     audio_language: sched.audio_language || s.audio_language || "English",
     subtitle_language: sched.subtitle_language || s.subtitle_language || "Hindi",
     voice_id: sched.voice_id ?? s.voice_id ?? "",
@@ -5728,7 +5769,10 @@ async function saveSchedule(body: any, session: any) {
     updated_at: new Date().toISOString(),
     cinematic_model: String(body.cinematic_model || existingSettings.cinematic_model || "free-flux-cinema"),
     story_background: String(body.story_background || "").trim().slice(0, 1200),
-    guidance: String(body.guidance || "").trim().slice(0, 1800),
+    guidance: stripInternalScheduleDirectives(body.guidance).slice(0, 1800),
+    last_auto_topic: existingSettings?.schedule?.last_auto_topic || "",
+    last_auto_script: existingSettings?.schedule?.last_auto_script || "",
+    last_auto_at: existingSettings?.schedule?.last_auto_at || "",
     publish_to_youtube: body.publish_to_youtube !== undefined ? Boolean(body.publish_to_youtube) : existingSettings.publish_to_youtube !== false,
     publish_to_instagram: body.publish_to_instagram !== undefined ? Boolean(body.publish_to_instagram) : Boolean(existingSettings.publish_to_instagram),
     instagram_share_to_feed: body.instagram_share_to_feed !== undefined ? Boolean(body.instagram_share_to_feed) : existingSettings.instagram_share_to_feed !== false,
@@ -7137,257 +7181,318 @@ Deno.serve(async (req) => {
 
     if (action === "secrets_status") {
       requireSuperadmin(session);
-      const [gh, storedKeys, savedSettings, winRow] = await Promise.all([
-        probeGithubAndYoutube(),
-        getStoredApiKeys(),
-        getSettings(),
-        db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle(),
-      ]);
+      const scope = String(body.scope || "all").toLowerCase();
+      const tSig = (ms = 4500) => AbortSignal.timeout(ms);
 
-      let webhook = false;
-      let telegramBotOk = false;
-      let telegramBotUsername = "";
-      let telegramBotName = "";
-      let telegramActualWebhookUrl = "";
-      let telegramPendingUpdates = 0;
-      let telegramWebhookError = "";
-      const customTgWebhook = String(storedKeys.TELEGRAM_WEBHOOK_URL || env("TELEGRAM_WEBHOOK_URL") || "").trim();
+      const probeTelegramFast = async (storedKeys: Record<string, string>) => {
+        let webhook = false;
+        let telegramBotOk = false;
+        let telegramBotUsername = "";
+        let telegramBotName = "";
+        let telegramActualWebhookUrl = "";
+        let telegramPendingUpdates = 0;
+        let telegramWebhookError = "";
+        const customTgWebhook = String(storedKeys.TELEGRAM_WEBHOOK_URL || env("TELEGRAM_WEBHOOK_URL") || "").trim();
+        const botTok = String(storedKeys.TELEGRAM_BOT_TOKEN || env("TELEGRAM_BOT_TOKEN") || "").trim();
 
-      try {
-        const [me, info] = await Promise.all([telegram("getMe", {}), telegram("getWebhookInfo", {})]);
-        telegramBotOk = Boolean(me?.ok);
-        telegramBotUsername = String(me?.result?.username || "");
-        telegramBotName = String(me?.result?.first_name || "");
-        telegramActualWebhookUrl = String(info?.result?.url || "");
-        telegramPendingUpdates = Number(info?.result?.pending_update_count || 0);
-        telegramWebhookError = String(info?.result?.last_error_message || "");
-        webhook = Boolean(
-          telegramActualWebhookUrl &&
-            (telegramActualWebhookUrl.includes("telegram-webhook") ||
-              telegramActualWebhookUrl.includes("webhook=telegram") ||
-              (customTgWebhook && telegramActualWebhookUrl === customTgWebhook))
+        if (botTok) {
+          try {
+            const [meRes, infoRes] = await Promise.all([
+              fetch(`https://api.telegram.org/bot${botTok}/getMe`, { signal: tSig(4000) }).then((r) => r.json()),
+              fetch(`https://api.telegram.org/bot${botTok}/getWebhookInfo`, { signal: tSig(4000) }).then((r) => r.json()),
+            ]);
+            telegramBotOk = Boolean(meRes?.ok);
+            telegramBotUsername = String(meRes?.result?.username || "");
+            telegramBotName = String(meRes?.result?.first_name || "");
+            telegramActualWebhookUrl = String(infoRes?.result?.url || "");
+            telegramPendingUpdates = Number(infoRes?.result?.pending_update_count || 0);
+            telegramWebhookError = String(infoRes?.result?.last_error_message || "");
+            webhook = Boolean(
+              telegramActualWebhookUrl &&
+                (telegramActualWebhookUrl.includes("telegram-webhook") ||
+                  telegramActualWebhookUrl.includes("webhook=telegram") ||
+                  (customTgWebhook && telegramActualWebhookUrl === customTgWebhook))
+            );
+          } catch (e) {
+            telegramWebhookError = safeError(e);
+          }
+        }
+
+        const cid = String(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
+        return {
+          webhook,
+          telegramBotOk,
+          details: {
+            __telegram_webhook_url:
+              telegramActualWebhookUrl ||
+              customTgWebhook ||
+              `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
+            __telegram_target_webhook_url:
+              customTgWebhook || `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
+            __telegram_webhook_active: webhook,
+            __telegram_bot_ok: telegramBotOk,
+            __telegram_bot_username: telegramBotUsername,
+            __telegram_bot_name: telegramBotName,
+            __telegram_chat_id_hint: cid ? (cid.length > 5 ? `${cid.slice(0, 3)}…${cid.slice(-3)}` : cid) : "",
+            __telegram_pending_updates: telegramPendingUpdates,
+            __telegram_webhook_error: telegramWebhookError,
+          },
+        };
+      };
+
+      const probeWhatsappFast = async (storedKeys: Record<string, string>, winRowVal: string) => {
+        const vaultWaToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || "").trim();
+        const envWaToken = env("WHATSAPP_ACCESS_TOKEN");
+        const waToken = vaultWaToken || envWaToken;
+
+        const vaultWaPhoneId = String(storedKeys.WHATSAPP_PHONE_NUMBER_ID || "").trim();
+        const envWaPhoneId = env("WHATSAPP_PHONE_NUMBER_ID");
+        const waPhoneId = vaultWaPhoneId || envWaPhoneId;
+
+        let waVer = String(storedKeys.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim();
+        if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
+        const waDefaultPhone = normalizeWhatsappRecipient(
+          storedKeys.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || ""
         );
-      } catch (e) {
-        telegramWebhookError = safeError(e);
-      }
+        const waTplName = String(storedKeys.WHATSAPP_OTP_TEMPLATE_NAME || env("WHATSAPP_OTP_TEMPLATE_NAME") || "").trim();
+        const waTplLang = String(storedKeys.WHATSAPP_OTP_TEMPLATE_LANG || env("WHATSAPP_OTP_TEMPLATE_LANG") || "en_US").trim() || "en_US";
 
-      // Live Meta WhatsApp Cloud API End-to-End Probe (Phone ID, Token Permanence/Expiry, WABA Subscribed Apps, Template & Sync!)
-      const vaultWaToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || "").trim();
-      const envWaToken = env("WHATSAPP_ACCESS_TOKEN");
-      const waToken = vaultWaToken || envWaToken;
+        const [{ data: whDiagRow }, { data: outDiagRow }] = await Promise.all([
+          db.from("state").select("value").eq("key", "whatsapp_webhook_diag").maybeSingle(),
+          db.from("state").select("value").eq("key", "whatsapp_last_outbound_diag").maybeSingle(),
+        ]);
+        let whDiag: Record<string, any> = {};
+        let outDiag: Record<string, any> = {};
+        try { whDiag = JSON.parse(whDiagRow?.value || "{}"); } catch {}
+        try { outDiag = JSON.parse(outDiagRow?.value || "{}"); } catch {}
 
-      const vaultWaPhoneId = String(storedKeys.WHATSAPP_PHONE_NUMBER_ID || "").trim();
-      const envWaPhoneId = env("WHATSAPP_PHONE_NUMBER_ID");
-      const waPhoneId = vaultWaPhoneId || envWaPhoneId;
+        let resolvedWabaId = String(
+          storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID ||
+          env("WHATSAPP_BUSINESS_ACCOUNT_ID") ||
+          whDiag.waba_id_seen ||
+          ""
+        ).trim();
 
-      let waVer = String(storedKeys.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim();
-      if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
-      const waDefaultPhone = normalizeWhatsappRecipient(
-        storedKeys.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || ""
-      );
-      const waTplName = String(storedKeys.WHATSAPP_OTP_TEMPLATE_NAME || env("WHATSAPP_OTP_TEMPLATE_NAME") || "").trim();
-      const waTplLang = String(storedKeys.WHATSAPP_OTP_TEMPLATE_LANG || env("WHATSAPP_OTP_TEMPLATE_LANG") || "en_US").trim() || "en_US";
+        const waCredMismatchWarnings: string[] = [];
+        if (vaultWaToken && envWaToken && vaultWaToken !== envWaToken) {
+          waCredMismatchWarnings.push("WHATSAPP_ACCESS_TOKEN differs between Vault and Edge — click 'Sync All'.");
+        }
+        if (vaultWaPhoneId && envWaPhoneId && vaultWaPhoneId !== envWaPhoneId) {
+          waCredMismatchWarnings.push(`WHATSAPP_PHONE_NUMBER_ID differs between Vault (${vaultWaPhoneId}) and Edge (${envWaPhoneId}).`);
+        }
 
-      const [{ data: whDiagRow }, { data: outDiagRow }] = await Promise.all([
-        db.from("state").select("value").eq("key", "whatsapp_webhook_diag").maybeSingle(),
-        db.from("state").select("value").eq("key", "whatsapp_last_outbound_diag").maybeSingle(),
-      ]);
-      let whDiag: Record<string, any> = {};
-      let outDiag: Record<string, any> = {};
-      try { whDiag = JSON.parse(whDiagRow?.value || "{}"); } catch {}
-      try { outDiag = JSON.parse(outDiagRow?.value || "{}"); } catch {}
+        let whatsappLiveOk = false;
+        let whatsappDisplayPhone = "";
+        let whatsappVerifiedName = "";
+        let whatsappQuality = "";
+        let whatsappLiveError = "";
+        let whatsappTokenTypeLabel = "";
+        let whatsappTokenPermanent: boolean | null = null;
+        let whatsappWabaSubscribed: boolean | null = null;
+        let whatsappWabaSubError = "";
+        let whatsappTemplateStatus = "";
 
-      const waWabaId = String(
-        storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID ||
-        env("WHATSAPP_BUSINESS_ACCOUNT_ID") ||
-        whDiag.waba_id_seen ||
-        ""
-      ).trim();
-
-      const waCredMismatchWarnings: string[] = [];
-      if (vaultWaToken && envWaToken && vaultWaToken !== envWaToken) {
-        waCredMismatchWarnings.push("WHATSAPP_ACCESS_TOKEN differs between Studio Vault and Supabase Edge env — click 'Sync Studio ↔ GitHub & Edge'.");
-      }
-      if (vaultWaPhoneId && envWaPhoneId && vaultWaPhoneId !== envWaPhoneId) {
-        waCredMismatchWarnings.push(`WHATSAPP_PHONE_NUMBER_ID differs between Studio Vault (${vaultWaPhoneId}) and Supabase Edge env (${envWaPhoneId}).`);
-      }
-      if (whDiag.phone_number_id_seen && waPhoneId && String(whDiag.phone_number_id_seen) !== waPhoneId) {
-        waCredMismatchWarnings.push(`Webhook received events for Phone Number ID ${whDiag.phone_number_id_seen}, which differs from configured WHATSAPP_PHONE_NUMBER_ID (${waPhoneId}).`);
-      }
-
-      let whatsappLiveOk = false;
-      let whatsappDisplayPhone = "";
-      let whatsappVerifiedName = "";
-      let whatsappQuality = "";
-      let whatsappLiveError = "";
-      let whatsappTokenTypeLabel = "";
-      let whatsappTokenPermanent: boolean | null = null;
-      let whatsappWabaSubscribed: boolean | null = null;
-      let whatsappWabaSubError = "";
-      let whatsappTemplateStatus = "";
-
-      if (waToken && waPhoneId) {
-        if (!/^\d{10,22}$/.test(waPhoneId)) {
-          whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID looks like a phone number instead of Meta's 15-digit numeric Phone Number ID.";
-        } else {
-          const [phoneProbe, debugProbe] = await Promise.allSettled([
-            fetch(
-              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating`,
-              { headers: { Authorization: `Bearer ${waToken}` } }
-            ).then(async (r) => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) })),
-            fetch(
-              `https://graph.facebook.com/${waVer}/debug_token?input_token=${encodeURIComponent(waToken)}&access_token=${encodeURIComponent(waToken)}`
-            ).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) })),
-          ]);
-
-          if (phoneProbe.status === "fulfilled") {
-            const { ok: rOk, status: rStatus, body: waData } = phoneProbe.value;
-            if (rOk && waData?.id) {
-              whatsappLiveOk = true;
-              whatsappDisplayPhone = String(waData.display_phone_number || "");
-              whatsappVerifiedName = String(waData.verified_name || "");
-              whatsappQuality = String(waData.quality_rating || "");
-              const cleanSenderDigits = whatsappDisplayPhone.replace(/[^\d]/g, "");
-              if (cleanSenderDigits && waDefaultPhone && cleanSenderDigits === waDefaultPhone) {
-                waCredMismatchWarnings.push(
-                  `WHATSAPP_DEFAULT_ADMIN_PHONE (+${waDefaultPhone}) is set to Meta's SENDER number (${whatsappDisplayPhone})! Change field #3 to YOUR personal recipient WhatsApp number.`
-                );
-              }
-            } else {
-              whatsappLiveError = formatMetaGraphError(rStatus, waData, [waToken]).formatted;
-            }
+        if (waToken && waPhoneId) {
+          if (!/^\d{10,22}$/.test(waPhoneId)) {
+            whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID must be Meta's numeric Phone Number ID (not the +1 555 phone number).";
           } else {
-            whatsappLiveError = safeError(phoneProbe.reason);
-          }
+            const [phoneProbe, debugProbe] = await Promise.allSettled([
+              fetch(
+                `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+                { headers: { Authorization: `Bearer ${waToken}` }, signal: tSig(4200) }
+              ).then(async (r) => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) })),
+              fetch(
+                `https://graph.facebook.com/${waVer}/debug_token?input_token=${encodeURIComponent(waToken)}&access_token=${encodeURIComponent(waToken)}`,
+                { signal: tSig(4200) }
+              ).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) })),
+            ]);
 
-          // Auto-discover WABA ID ("Messaging account ID" in Meta Step 1) from debug_token granular_scopes & auto-subscribe WABA webhook!
-          let resolvedWabaId = waWabaId;
-          if (debugProbe.status === "fulfilled" && debugProbe.value.ok && debugProbe.value.body?.data) {
-            const dbg = debugProbe.value.body.data;
-            const expEpoch = Number(dbg.expires_at || 0);
-            const tokType = String(dbg.type || "").toUpperCase();
-            if (expEpoch === 0) {
-              whatsappTokenPermanent = true;
-              whatsappTokenTypeLabel = tokType === "SYSTEM_USER" ? "Permanent System User Token" : "Permanent Token (Never Expires)";
-            } else if (expEpoch > 0) {
-              whatsappTokenPermanent = false;
-              const hrsLeft = Math.max(0, (expEpoch * 1000 - Date.now()) / 3600_000);
-              whatsappTokenTypeLabel = hrsLeft > 0
-                ? `Temporary Token (${hrsLeft.toFixed(1)}h left)`
-                : "Temporary Token (Expired)";
-              if (hrsLeft < 48) {
-                waCredMismatchWarnings.push(
-                  `Your current WHATSAPP_ACCESS_TOKEN expires in ${hrsLeft.toFixed(1)} hours (Meta Step 1 tokens last ~24h). To make WhatsApp permanent forever, generate a System User Token (Expiry: Never) in Meta Business Settings → System Users and save it here once.`
-                );
-              }
-            }
-
-            if (!resolvedWabaId && Array.isArray(dbg.granular_scopes)) {
-              for (const sc of dbg.granular_scopes) {
-                if (
-                  (sc?.scope === "whatsapp_business_management" || sc?.scope === "whatsapp_business_messaging") &&
-                  Array.isArray(sc?.target_ids) &&
-                  sc.target_ids.length > 0
-                ) {
-                  const cid = String(sc.target_ids[0] || "").trim();
-                  if (/^\d{8,24}$/.test(cid)) {
-                    resolvedWabaId = cid;
-                    break;
-                  }
-                }
-              }
-              if (resolvedWabaId && !storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID) {
-                storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID = resolvedWabaId;
-                await db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(storedKeys) }).catch(() => {});
-              }
-            }
-          }
-
-          if (resolvedWabaId && /^\d{8,24}$/.test(resolvedWabaId)) {
-            try {
-              const subRes = await fetch(
-                `https://graph.facebook.com/${waVer}/${encodeURIComponent(resolvedWabaId)}/subscribed_apps`,
-                { headers: { Authorization: `Bearer ${waToken}` } }
-              );
-              const subData = await subRes.json().catch(() => ({}));
-              if (subRes.ok) {
-                const apps = Array.isArray(subData?.data) ? subData.data : [];
-                if (apps.length > 0) {
-                  whatsappWabaSubscribed = true;
-                } else {
-                  const autoSub = await fetch(
-                    `https://graph.facebook.com/${waVer}/${encodeURIComponent(resolvedWabaId)}/subscribed_apps`,
-                    { method: "POST", headers: { Authorization: `Bearer ${waToken}` } }
+            if (phoneProbe.status === "fulfilled") {
+              const { ok: rOk, status: rStatus, body: waData } = phoneProbe.value;
+              if (rOk && waData?.id) {
+                whatsappLiveOk = true;
+                whatsappDisplayPhone = String(waData.display_phone_number || "");
+                whatsappVerifiedName = String(waData.verified_name || "");
+                whatsappQuality = String(waData.quality_rating || "");
+                const cleanSenderDigits = whatsappDisplayPhone.replace(/[^\d]/g, "");
+                if (cleanSenderDigits && waDefaultPhone && cleanSenderDigits === waDefaultPhone) {
+                  waCredMismatchWarnings.push(
+                    `Admin phone (+${waDefaultPhone}) is set to Meta's sender number (${whatsappDisplayPhone}). Set your personal WhatsApp number instead.`
                   );
-                  const autoSubJson = await autoSub.json().catch(() => ({}));
-                  whatsappWabaSubscribed = Boolean(autoSub.ok && autoSubJson?.success);
                 }
               } else {
-                whatsappWabaSubError = formatMetaGraphError(subRes.status, subData, [waToken]).formatted;
+                whatsappLiveError = formatMetaGraphError(rStatus, waData, [waToken]).formatted;
               }
-            } catch {}
+            } else {
+              whatsappLiveError = safeError(phoneProbe.reason);
+            }
 
-            if (waTplName && waTplName.toLowerCase() !== "hello_world") {
-              try {
-                const tplRes = await fetch(
-                  `https://graph.facebook.com/${waVer}/${encodeURIComponent(resolvedWabaId)}/message_templates?name=${encodeURIComponent(waTplName)}`,
-                  { headers: { Authorization: `Bearer ${waToken}` } }
-                );
-                const tplData = await tplRes.json().catch(() => ({}));
-                if (tplRes.ok) {
-                  const list = Array.isArray(tplData?.data) ? tplData.data : [];
-                  if (!list.length) {
-                    whatsappTemplateStatus = `NOT_FOUND (${waTplName})`;
-                  } else {
-                    const exactLang = list.find((t: any) => String(t.language) === waTplLang) || list[0];
-                    whatsappTemplateStatus = `${exactLang.status || "UNKNOWN"} · ${exactLang.category || "TEMPLATE"} (${exactLang.language || waTplLang})`;
+            if (debugProbe.status === "fulfilled" && debugProbe.value.ok && debugProbe.value.body?.data) {
+              const dbg = debugProbe.value.body.data;
+              const expEpoch = Number(dbg.expires_at || 0);
+              const tokType = String(dbg.type || "").toUpperCase();
+              if (expEpoch === 0) {
+                whatsappTokenPermanent = true;
+                whatsappTokenTypeLabel = tokType === "SYSTEM_USER" ? "Permanent Token" : "Permanent Token";
+              } else if (expEpoch > 0) {
+                whatsappTokenPermanent = false;
+                const hrsLeft = Math.max(0, (expEpoch * 1000 - Date.now()) / 3600_000);
+                whatsappTokenTypeLabel = hrsLeft > 0 ? `Temp Token (${hrsLeft.toFixed(1)}h left)` : "Token Expired";
+                if (hrsLeft < 48) {
+                  waCredMismatchWarnings.push(
+                    `Token expires in ${hrsLeft.toFixed(1)}h. Replace with a Meta System User Token (Expiry: Never) for permanent access.`
+                  );
+                }
+              }
+              if (!resolvedWabaId && Array.isArray(dbg.granular_scopes)) {
+                for (const sc of dbg.granular_scopes) {
+                  if (
+                    (sc?.scope === "whatsapp_business_management" || sc?.scope === "whatsapp_business_messaging") &&
+                    Array.isArray(sc?.target_ids) &&
+                    sc.target_ids.length > 0
+                  ) {
+                    const cid = String(sc.target_ids[0] || "").trim();
+                    if (/^\d{8,24}$/.test(cid)) {
+                      resolvedWabaId = cid;
+                      break;
+                    }
                   }
                 }
-              } catch {}
+                if (resolvedWabaId && !storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID) {
+                  storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID = resolvedWabaId;
+                  db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(storedKeys) }).catch(() => {});
+                }
+              }
+            }
+
+            if (resolvedWabaId && /^\d{8,24}$/.test(resolvedWabaId)) {
+              const [subProbe, tplProbe] = await Promise.allSettled([
+                fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(resolvedWabaId)}/subscribed_apps`, {
+                  headers: { Authorization: `Bearer ${waToken}` },
+                  signal: tSig(4000),
+                }).then(async (r) => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) })),
+                waTplName && waTplName.toLowerCase() !== "hello_world"
+                  ? fetch(
+                      `https://graph.facebook.com/${waVer}/${encodeURIComponent(resolvedWabaId)}/message_templates?name=${encodeURIComponent(waTplName)}`,
+                      { headers: { Authorization: `Bearer ${waToken}` }, signal: tSig(4000) }
+                    ).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) }))
+                  : Promise.resolve(null),
+              ]);
+
+              if (subProbe.status === "fulfilled") {
+                if (subProbe.value.ok) {
+                  const apps = Array.isArray(subProbe.value.body?.data) ? subProbe.value.body.data : [];
+                  whatsappWabaSubscribed = apps.length > 0;
+                } else {
+                  whatsappWabaSubError = formatMetaGraphError(subProbe.value.status, subProbe.value.body, [waToken]).formatted;
+                }
+              }
+              if (tplProbe.status === "fulfilled" && tplProbe.value && tplProbe.value.ok) {
+                const list = Array.isArray(tplProbe.value.body?.data) ? tplProbe.value.body.data : [];
+                if (!list.length) {
+                  whatsappTemplateStatus = `NOT_FOUND (${waTplName})`;
+                } else {
+                  const exactLang = list.find((t: any) => String(t.language) === waTplLang) || list[0];
+                  whatsappTemplateStatus = `${exactLang.status || "UNKNOWN"}`;
+                }
+              }
             }
           }
         }
+
+        let active24hCount = 0;
+        let defaultPhoneWindowHoursLeft: number | null = null;
+        try {
+          const wm = JSON.parse(winRowVal || "{}");
+          const cutoff24 = Date.now() - 24 * 3600_000;
+          active24hCount = Object.values(wm).filter((iso: any) => new Date(String(iso)).getTime() > cutoff24).length;
+          if (waDefaultPhone && wm[waDefaultPhone]) {
+            const lastInMs = new Date(String(wm[waDefaultPhone])).getTime();
+            if (Number.isFinite(lastInMs) && lastInMs > cutoff24) {
+              defaultPhoneWindowHoursLeft = Number(((lastInMs + 24 * 3600_000 - Date.now()) / 3600_000).toFixed(1));
+            }
+          }
+        } catch {}
+
+        return {
+          whatsappLiveOk,
+          details: {
+            __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
+            __whatsapp_verify_token_hint:
+              storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
+              env("WHATSAPP_WEBHOOK_VERIFY_TOKEN") ||
+              "arshad_media_studio_wa_verify",
+            __whatsapp_live_ok: whatsappLiveOk,
+            __whatsapp_display_phone: whatsappDisplayPhone,
+            __whatsapp_verified_name: whatsappVerifiedName,
+            __whatsapp_quality: whatsappQuality,
+            __whatsapp_live_error: whatsappLiveError,
+            __whatsapp_token_configured: Boolean(waToken),
+            __whatsapp_token_permanent: whatsappTokenPermanent,
+            __whatsapp_token_type_label: whatsappTokenTypeLabel,
+            __whatsapp_phone_id_hint: waPhoneId ? `${waPhoneId.slice(0, 4)}…${waPhoneId.slice(-4)}` : "",
+            __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone}` : "",
+            __whatsapp_active_24h_count: active24hCount,
+            __whatsapp_window_hours_left: defaultPhoneWindowHoursLeft,
+            __whatsapp_waba_id_hint: resolvedWabaId ? `${resolvedWabaId.slice(0, 4)}…${resolvedWabaId.slice(-4)}` : "",
+            __whatsapp_waba_id_full: resolvedWabaId,
+            __whatsapp_waba_subscribed: whatsappWabaSubscribed,
+            __whatsapp_waba_sub_error: whatsappWabaSubError,
+            __whatsapp_template_name: waTplName,
+            __whatsapp_template_lang: waTplLang,
+            __whatsapp_template_status: whatsappTemplateStatus,
+            __whatsapp_cred_warnings: waCredMismatchWarnings,
+            __whatsapp_webhook_diag: whDiag,
+            __whatsapp_last_outbound: outDiag,
+          },
+        };
+      };
+
+      if (scope === "telegram") {
+        const storedKeys = await getStoredApiKeys();
+        const tg = await probeTelegramFast(storedKeys);
+        return json({ ok: true, scope: "telegram", details: tg.details, checked_at: new Date().toISOString() });
+      }
+      if (scope === "whatsapp") {
+        const [storedKeys, winRow] = await Promise.all([
+          getStoredApiKeys(),
+          db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle(),
+        ]);
+        const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}"));
+        return json({ ok: true, scope: "whatsapp", details: wa.details, checked_at: new Date().toISOString() });
       }
 
-      let active24hCount = 0;
-      let defaultPhoneWindowHoursLeft: number | null = null;
-      try {
-        const wm = JSON.parse(winRow?.data?.value || "{}");
-        const cutoff24 = Date.now() - 24 * 3600_000;
-        active24hCount = Object.values(wm).filter((iso: any) => new Date(String(iso)).getTime() > cutoff24).length;
-        if (waDefaultPhone && wm[waDefaultPhone]) {
-          const lastInMs = new Date(String(wm[waDefaultPhone])).getTime();
-          if (Number.isFinite(lastInMs) && lastInMs > cutoff24) {
-            defaultPhoneWindowHoursLeft = Number(((lastInMs + 24 * 3600_000 - Date.now()) / 3600_000).toFixed(1));
-          }
-        }
-      } catch {}
-      const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
-      const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
+      const storedKeys = await getStoredApiKeys();
+      const [gh, savedSettings, winRow, tg, userCountRes, uploadedCountRes, liveEdge, ytProbe] = await Promise.all([
+        probeGithubAndYoutube(),
+        getSettings(),
+        db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle(),
+        probeTelegramFast(storedKeys),
+        db.from("admin_users").select("id", { count: "exact", head: true }),
+        db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded"),
+        listSupabaseEdgeSecretNames(storedKeys),
+        (Boolean(storedKeys.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON"))
+          ? Promise.race([
+              getYoutubeAccessToken().then(() => ({ ok: true, err: "" })).catch((e) => ({ ok: false, err: safeError(e) })),
+              new Promise<{ ok: boolean; err: string }>((r) => setTimeout(() => r({ ok: true, err: "" }), 4000)),
+            ])
+          : Promise.resolve({ ok: false, err: "YOUTUBE_TOKEN_JSON is not configured yet." })),
+      ]);
+
+      const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}"));
+      const userCount = userCountRes.count || 0;
+      const uploadedCount = uploadedCountRes.count || 0;
       const c = cloudinaryConfig();
 
-      const youtubeStudioOk = Boolean(storedKeys.YOUTUBE_TOKEN_JSON && storedKeys.YOUTUBE_CLIENT_SECRETS_JSON);
       const youtubeGhOk = gh.secretNames.has("YOUTUBE_TOKEN_JSON") && gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON");
       const hasLocalYtToken = Boolean(storedKeys.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON"));
-      let youtubeLiveOk = true;
-      let youtubeLiveError = "";
-      if (hasLocalYtToken) {
-        try {
-          await getYoutubeAccessToken();
-          youtubeLiveOk = true;
-        } catch (ytErr) {
-          youtubeLiveOk = false;
-          youtubeLiveError = safeError(ytErr);
-        }
-      } else if (!youtubeGhOk) {
-        youtubeLiveOk = false;
-        youtubeLiveError = "YOUTUBE_TOKEN_JSON is not configured yet.";
-      }
+      const youtubeLiveOk = hasLocalYtToken ? ytProbe.ok : youtubeGhOk;
+      const youtubeLiveError = hasLocalYtToken ? ytProbe.err : (youtubeGhOk ? "" : ytProbe.err);
 
       const secrets: Record<string, boolean> = {
-        login_credentials: (userCount || 0) > 0,
+        login_credentials: userCount > 0,
         github: gh.repoLive,
-        telegram: telegramBotOk && Boolean(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID")),
+        telegram: tg.telegramBotOk && Boolean(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID")),
         cloudinary: Boolean(c.cloud_name && c.api_key && c.api_secret) || gh.secretNames.has("CLOUDINARY_URL"),
         database: true,
         groq: gh.secretNames.has("GROQ_API_KEY") || Boolean(storedKeys.GROQ_API_KEY),
@@ -7397,11 +7502,11 @@ Deno.serve(async (req) => {
         anthropic: gh.secretNames.has("ANTHROPIC_API_KEY") || Boolean(storedKeys.ANTHROPIC_API_KEY),
         tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
         elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
-        youtube: hasLocalYtToken ? youtubeLiveOk : (youtubeGhOk || (uploadedCount || 0) > 0),
+        youtube: hasLocalYtToken ? youtubeLiveOk : (youtubeGhOk || uploadedCount > 0),
         instagram:
           Boolean(storedKeys.INSTAGRAM_ACCOUNT_ID || gh.secretNames.has("INSTAGRAM_ACCOUNT_ID")) &&
           Boolean(storedKeys.INSTAGRAM_ACCESS_TOKEN || gh.secretNames.has("INSTAGRAM_ACCESS_TOKEN")),
-        approval_webhook: webhook,
+        approval_webhook: tg.webhook,
       };
 
       const SYSTEM_NOISE = /^(PATH|HOME|USER|HOSTNAME|PORT|PWD|SHLVL|TMPDIR|LANG|LC_|DENO_|AWS_|XDG_|SSL_|LD_|SB_|SUPABASE_FUNCTION_|SUPABASE_DB_URL|SUPABASE_ANON_KEY|SUPABASE_PUBLISHABLE_KEY|EDGE_RUNTIME|_)/i;
@@ -7411,72 +7516,70 @@ Deno.serve(async (req) => {
           if (v && !SYSTEM_NOISE.test(k)) edgeEnvKeys.add(k);
         }
       } catch {}
-
-      const liveEdge = await listSupabaseEdgeSecretNames(storedKeys);
       for (const k of liveEdge.names) edgeEnvKeys.add(k);
 
       const ghUpdatedMap = new Map<string, string>((gh.secretsList || []).map((s: any) => [s.name, s.updated_at]));
 
       const FRIENDLY_META: Record<string, { title: string; category: string }> = {
-        GROQ_API_KEY: { title: "Groq AI", category: "ai_provider" },
-        GEMINI_API_KEY: { title: "Google Gemini AI", category: "ai_provider" },
-        OPENROUTER_API_KEY: { title: "OpenRouter AI", category: "ai_provider" },
-        OPENAI_API_KEY: { title: "OpenAI", category: "ai_provider" },
-        ANTHROPIC_API_KEY: { title: "Claude / Anthropic", category: "ai_provider" },
-        CLOUDFLARE_ACCOUNT_ID: { title: "Cloudflare #1 Account ID (10,000 free daily FLUX neurons)", category: "ai_provider" },
-        CLOUDFLARE_API_TOKEN: { title: "Cloudflare #1 Workers AI API Token", category: "ai_provider" },
-        CLOUDFLARE_ACCOUNT_ID_2: { title: "Cloudflare #2 Account ID (+10,000 free daily neurons · Optional if shared)", category: "ai_provider" },
-        CLOUDFLARE_API_TOKEN_2: { title: "Cloudflare #2 Workers AI API Token (Auto-failover when #1 hits quota)", category: "ai_provider" },
-        CLOUDFLARE_ACCOUNT_ID_3: { title: "Cloudflare #3 Account ID (+10,000 free daily neurons · Optional if shared)", category: "ai_provider" },
-        CLOUDFLARE_API_TOKEN_3: { title: "Cloudflare #3 Workers AI API Token (Auto-failover when #2 hits quota)", category: "ai_provider" },
-        POLLINATIONS_API_KEY: { title: "Pollinations Authenticated FLUX Key (Optional backup)", category: "ai_provider" },
-        UNSPLASH_ACCESS_KEY: { title: "Unsplash HD Editorial Photo Access Key (Optional backup)", category: "ai_provider" },
-        FAL_KEY: { title: "Fal.ai True AI Video Key (LTX $0.02 / Wan 2.6 / Kling 2.1)", category: "ai_provider" },
-        PEXELS_API_KEY: { title: "Pexels Free HD 9:16 Video & Photo Key (20,000 free moving clips/mo)", category: "ai_provider" },
-        PIXABAY_API_KEY: { title: "Pixabay Free HD Video & Photo Key (100% free moving clips)", category: "ai_provider" },
-        HF_TOKEN: { title: "HuggingFace Flux Image Token (Rotate if expired / 401/403)", category: "ai_provider" },
-        TAVILY_API_KEY: { title: "Tavily News Search", category: "essential_api" },
-        ELEVENLABS_API_KEY: { title: "ElevenLabs #1 Voice TTS API Key (Primary)", category: "essential_api" },
-        ELEVENLABS_API_KEY_2: { title: "ElevenLabs #2 Voice TTS API Key (Auto-failover when #1 credits finish · Optional)", category: "essential_api" },
-        ELEVENLABS_API_KEY_3: { title: "ElevenLabs #3 Voice TTS API Key (Auto-failover when #2 credits finish · Optional)", category: "essential_api" },
-        CLOUDINARY_URL: { title: "Cloudinary Media URL", category: "essential_api" },
-        YOUTUBE_TOKEN_JSON: { title: "YouTube OAuth Token JSON", category: "essential_api" },
-        YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets JSON", category: "essential_api" },
-        INSTAGRAM_ACCOUNT_ID: { title: "Instagram Professional Account ID", category: "essential_api" },
-        INSTAGRAM_ACCESS_TOKEN: { title: "Instagram Graph API Access Token", category: "essential_api" },
-        INSTAGRAM_GRAPH_VERSION: { title: "Meta Graph API Version (Optional, default v22.0)", category: "essential_api" },
-        TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token (BotFather)", category: "essential_api" },
-        TELEGRAM_CHAT_ID: { title: "Telegram Default Admin Chat ID", category: "essential_api" },
-        TELEGRAM_WEBHOOK_SECRET: { title: "Telegram Webhook Signing Secret (Optional)", category: "essential_api" },
-        TELEGRAM_WEBHOOK_URL: { title: "Telegram Custom Webhook URL Override (Optional)", category: "essential_api" },
-        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Cloud API Token (EAA... · Rotate if expired)", category: "essential_api" },
-        WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID (15-digit ID under From in Step 1)", category: "essential_api" },
-        WHATSAPP_BUSINESS_ACCOUNT_ID: { title: "WhatsApp Business Account ID / WABA ID (Optional)", category: "essential_api" },
-        WHATSAPP_WEBHOOK_VERIFY_TOKEN: { title: "WhatsApp Webhook Verify Token (For Meta Step 2 Callback Verification)", category: "essential_api" },
-        WHATSAPP_DEFAULT_ADMIN_PHONE: { title: "WhatsApp Default Admin Phone (Country code + digits, e.g. 9198XXXXXXXX)", category: "essential_api" },
-        WHATSAPP_OTP_TEMPLATE_NAME: { title: "WhatsApp OTP Template Name (Optional, e.g. hello_world or custom auth template)", category: "essential_api" },
-        WHATSAPP_OTP_TEMPLATE_LANG: { title: "WhatsApp Template Language Code (Optional, default en_US)", category: "essential_api" },
-        WHATSAPP_GRAPH_VERSION: { title: "WhatsApp Meta Graph Version (Optional, default v22.0)", category: "essential_api" },
-        WHATSAPP_NOTIFY_APPROVALS: { title: "Mirror Video Previews & Alerts to Admin WhatsApp (true/false · Optional)", category: "essential_api" },
-        ELEVENLABS_VOICE_ID_HI: { title: "ElevenLabs Dedicated Hindi Voice ID (Optional)", category: "essential_api" },
-        ELEVENLABS_VOICE_ID_EN: { title: "ElevenLabs Dedicated English Voice ID (Optional)", category: "essential_api" },
-        BRAND_WATERMARK: { title: "Video Watermark Handle (Optional, default @arshadMediaStudio)", category: "essential_api" },
-        SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Access Token (sbp_... for Edge Secrets Sync)", category: "supabase" },
+        GROQ_API_KEY: { title: "Groq AI Key", category: "ai_provider" },
+        GEMINI_API_KEY: { title: "Google Gemini Key", category: "ai_provider" },
+        OPENROUTER_API_KEY: { title: "OpenRouter Key", category: "ai_provider" },
+        OPENAI_API_KEY: { title: "OpenAI Key", category: "ai_provider" },
+        ANTHROPIC_API_KEY: { title: "Anthropic Claude Key", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID: { title: "Cloudflare #1 Account ID", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN: { title: "Cloudflare #1 API Token", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID_2: { title: "Cloudflare #2 Account ID", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN_2: { title: "Cloudflare #2 API Token", category: "ai_provider" },
+        CLOUDFLARE_ACCOUNT_ID_3: { title: "Cloudflare #3 Account ID", category: "ai_provider" },
+        CLOUDFLARE_API_TOKEN_3: { title: "Cloudflare #3 API Token", category: "ai_provider" },
+        POLLINATIONS_API_KEY: { title: "Pollinations Flux Key", category: "ai_provider" },
+        UNSPLASH_ACCESS_KEY: { title: "Unsplash Photo Key", category: "ai_provider" },
+        FAL_KEY: { title: "Fal.ai Video Key", category: "ai_provider" },
+        PEXELS_API_KEY: { title: "Pexels Media Key", category: "ai_provider" },
+        PIXABAY_API_KEY: { title: "Pixabay Media Key", category: "ai_provider" },
+        HF_TOKEN: { title: "HuggingFace Token", category: "ai_provider" },
+        TAVILY_API_KEY: { title: "Tavily Search Key", category: "essential_api" },
+        ELEVENLABS_API_KEY: { title: "ElevenLabs #1 Key", category: "essential_api" },
+        ELEVENLABS_API_KEY_2: { title: "ElevenLabs #2 Key", category: "essential_api" },
+        ELEVENLABS_API_KEY_3: { title: "ElevenLabs #3 Key", category: "essential_api" },
+        CLOUDINARY_URL: { title: "Cloudinary URL", category: "essential_api" },
+        YOUTUBE_TOKEN_JSON: { title: "YouTube OAuth Token", category: "essential_api" },
+        YOUTUBE_CLIENT_SECRETS_JSON: { title: "YouTube Client Secrets", category: "essential_api" },
+        INSTAGRAM_ACCOUNT_ID: { title: "Instagram Account ID", category: "essential_api" },
+        INSTAGRAM_ACCESS_TOKEN: { title: "Instagram Access Token", category: "essential_api" },
+        INSTAGRAM_GRAPH_VERSION: { title: "Instagram Graph Version", category: "essential_api" },
+        TELEGRAM_BOT_TOKEN: { title: "Telegram Bot Token", category: "essential_api" },
+        TELEGRAM_CHAT_ID: { title: "Telegram Admin Chat ID", category: "essential_api" },
+        TELEGRAM_WEBHOOK_SECRET: { title: "Telegram Webhook Secret", category: "essential_api" },
+        TELEGRAM_WEBHOOK_URL: { title: "Telegram Webhook URL", category: "essential_api" },
+        WHATSAPP_ACCESS_TOKEN: { title: "WhatsApp Access Token", category: "essential_api" },
+        WHATSAPP_PHONE_NUMBER_ID: { title: "WhatsApp Phone Number ID", category: "essential_api" },
+        WHATSAPP_BUSINESS_ACCOUNT_ID: { title: "WhatsApp WABA ID", category: "essential_api" },
+        WHATSAPP_WEBHOOK_VERIFY_TOKEN: { title: "WhatsApp Verify Token", category: "essential_api" },
+        WHATSAPP_DEFAULT_ADMIN_PHONE: { title: "WhatsApp Admin Phone", category: "essential_api" },
+        WHATSAPP_OTP_TEMPLATE_NAME: { title: "WhatsApp OTP Template", category: "essential_api" },
+        WHATSAPP_OTP_TEMPLATE_LANG: { title: "WhatsApp Template Language", category: "essential_api" },
+        WHATSAPP_GRAPH_VERSION: { title: "WhatsApp Graph Version", category: "essential_api" },
+        WHATSAPP_NOTIFY_APPROVALS: { title: "WhatsApp Mirror Alerts", category: "essential_api" },
+        ELEVENLABS_VOICE_ID_HI: { title: "ElevenLabs Hindi Voice ID", category: "essential_api" },
+        ELEVENLABS_VOICE_ID_EN: { title: "ElevenLabs English Voice ID", category: "essential_api" },
+        BRAND_WATERMARK: { title: "Video Watermark Handle", category: "essential_api" },
+        SUPABASE_ACCESS_TOKEN: { title: "Supabase Personal Token", category: "supabase" },
         SUPABASE_URL: { title: "Supabase Project URL", category: "supabase" },
         SUPABASE_SERVICE_ROLE_KEY: { title: "Supabase Service Role Key", category: "supabase" },
         DATABASE_URL: { title: "Postgres Database URL", category: "supabase" },
-        CRON_SECRET: { title: "Supabase pg_cron Secret", category: "supabase" },
+        CRON_SECRET: { title: "Scheduler Cron Secret", category: "supabase" },
         OTP_HASH_SECRET: { title: "OTP HMAC Secret", category: "supabase" },
-        SESSION_SIGNING_SECRET: { title: "Session & Webhook Signing Secret", category: "supabase" },
-        GITHUB_TOKEN: { title: "GitHub Actions Dispatch Token", category: "github" },
-        GITHUB_OWNER: { title: "GitHub Repository Owner", category: "github" },
-        GITHUB_REPOSITORY: { title: "GitHub Repository Name", category: "github" },
+        SESSION_SIGNING_SECRET: { title: "Session Signing Secret", category: "supabase" },
+        GITHUB_TOKEN: { title: "GitHub Actions Token", category: "github" },
+        GITHUB_OWNER: { title: "GitHub Owner", category: "github" },
+        GITHUB_REPOSITORY: { title: "GitHub Repository", category: "github" },
       };
 
       for (const vid of Array.isArray(savedSettings.custom_video_generators) ? savedSettings.custom_video_generators : []) {
         if (vid?.secret_key) {
           const sk = String(vid.secret_key).toUpperCase();
-          FRIENDLY_META[sk] = { title: `${vid.display_name || sk} (Video API)`, category: "ai_provider" };
+          FRIENDLY_META[sk] = { title: `${vid.display_name || sk}`, category: "ai_provider" };
         }
       }
 
@@ -7489,44 +7592,16 @@ Deno.serve(async (req) => {
       };
 
       const OPTIONAL_KEYS = new Set<string>([
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GEMINI_API_KEY",
-        "CLOUDFLARE_ACCOUNT_ID",
-        "CLOUDFLARE_API_TOKEN",
-        "CLOUDFLARE_ACCOUNT_ID_2",
-        "CLOUDFLARE_API_TOKEN_2",
-        "CLOUDFLARE_ACCOUNT_ID_3",
-        "CLOUDFLARE_API_TOKEN_3",
-        "CLOUDFLARE_ACCOUNT_ID_4",
-        "CLOUDFLARE_API_TOKEN_4",
-        "CLOUDFLARE_ACCOUNT_ID_5",
-        "CLOUDFLARE_API_TOKEN_5",
-        "POLLINATIONS_API_KEY",
-        "UNSPLASH_ACCESS_KEY",
-        "FAL_KEY",
-        "PEXELS_API_KEY",
-        "PIXABAY_API_KEY",
-        "HF_TOKEN",
-        "ELEVENLABS_API_KEY",
-        "INSTAGRAM_GRAPH_VERSION",
-        "SUPABASE_ACCESS_TOKEN",
-        "TAVILY_API_KEY",
-        "TELEGRAM_WEBHOOK_SECRET",
-        "TELEGRAM_WEBHOOK_URL",
-        "WHATSAPP_ACCESS_TOKEN",
-        "WHATSAPP_PHONE_NUMBER_ID",
-        "WHATSAPP_BUSINESS_ACCOUNT_ID",
-        "WHATSAPP_WEBHOOK_VERIFY_TOKEN",
-        "WHATSAPP_DEFAULT_ADMIN_PHONE",
-        "WHATSAPP_OTP_TEMPLATE_NAME",
-        "WHATSAPP_OTP_TEMPLATE_LANG",
-        "WHATSAPP_GRAPH_VERSION",
-        "WHATSAPP_NOTIFY_APPROVALS",
-        "ELEVENLABS_VOICE_ID_HI",
-        "ELEVENLABS_VOICE_ID_EN",
-        "BRAND_WATERMARK",
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
+        "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID_2", "CLOUDFLARE_API_TOKEN_2",
+        "CLOUDFLARE_ACCOUNT_ID_3", "CLOUDFLARE_API_TOKEN_3", "CLOUDFLARE_ACCOUNT_ID_4", "CLOUDFLARE_API_TOKEN_4",
+        "CLOUDFLARE_ACCOUNT_ID_5", "CLOUDFLARE_API_TOKEN_5", "POLLINATIONS_API_KEY", "UNSPLASH_ACCESS_KEY",
+        "FAL_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY", "HF_TOKEN", "ELEVENLABS_API_KEY", "INSTAGRAM_GRAPH_VERSION",
+        "SUPABASE_ACCESS_TOKEN", "TAVILY_API_KEY", "TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_WEBHOOK_URL",
+        "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_BUSINESS_ACCOUNT_ID",
+        "WHATSAPP_WEBHOOK_VERIFY_TOKEN", "WHATSAPP_DEFAULT_ADMIN_PHONE", "WHATSAPP_OTP_TEMPLATE_NAME",
+        "WHATSAPP_OTP_TEMPLATE_LANG", "WHATSAPP_GRAPH_VERSION", "WHATSAPP_NOTIFY_APPROVALS",
+        "ELEVENLABS_VOICE_ID_HI", "ELEVENLABS_VOICE_ID_EN", "BRAND_WATERMARK",
       ]);
 
       const allSecretKeys = new Set<string>([
@@ -7549,8 +7624,8 @@ Deno.serve(async (req) => {
           const optional = OPTIONAL_KEYS.has(keyName) || OPTIONAL_KEYS.has(baseKeyForOpt) || /_[2-5]$/.test(keyName);
 
           const places = [
-            inStudio ? "Studio Vault" : "",
-            inSupabaseEdge ? "Supabase Edge" : "",
+            inStudio ? "Vault" : "",
+            inSupabaseEdge ? "Edge" : "",
             inGithub ? "GitHub" : "",
           ].filter(Boolean);
 
@@ -7558,7 +7633,7 @@ Deno.serve(async (req) => {
           const baseMeta = numberedMatch ? FRIENDLY_META[numberedMatch[1]] : null;
           const resolvedTitle =
             FRIENDLY_META[keyName]?.title ||
-            (baseMeta ? `${baseMeta.title} #${numberedMatch![2]} (Auto-failover when #${Number(numberedMatch![2]) - 1} hits quota)` : keyName.replaceAll("_", " "));
+            (baseMeta ? `${baseMeta.title} #${numberedMatch![2]}` : keyName.replaceAll("_", " "));
 
           return {
             keyName,
@@ -7569,7 +7644,7 @@ Deno.serve(async (req) => {
             inStudio,
             inSupabaseEnv: inSupabaseEdge,
             inGithub,
-            locationLabel: places.length ? places.join(" + ") : "Not configured",
+            locationLabel: places.length === 3 ? "Synced (All 3)" : places.length ? places.join(" + ") : "Not set",
             updatedAt: ghUpdatedMap.get(keyName) || "",
           };
         });
@@ -7582,49 +7657,8 @@ Deno.serve(async (req) => {
           __edge_sync_connected: liveEdge.apiConnected,
           __youtube_live_ok: youtubeLiveOk,
           __youtube_live_error: youtubeLiveError,
-          __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
-          __whatsapp_verify_token_hint:
-            storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
-            env("WHATSAPP_WEBHOOK_VERIFY_TOKEN") ||
-            "arshad_media_studio_wa_verify",
-          __whatsapp_live_ok: whatsappLiveOk,
-          __whatsapp_display_phone: whatsappDisplayPhone,
-          __whatsapp_verified_name: whatsappVerifiedName,
-          __whatsapp_quality: whatsappQuality,
-          __whatsapp_live_error: whatsappLiveError,
-          __whatsapp_token_configured: Boolean(waToken),
-          __whatsapp_token_permanent: whatsappTokenPermanent,
-          __whatsapp_token_type_label: whatsappTokenTypeLabel,
-          __whatsapp_phone_id_hint: waPhoneId ? `${waPhoneId.slice(0, 4)}…${waPhoneId.slice(-4)}` : "",
-          __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone}` : "",
-          __whatsapp_active_24h_count: active24hCount,
-          __whatsapp_window_hours_left: defaultPhoneWindowHoursLeft,
-          __whatsapp_waba_id_hint: (storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID || waWabaId) ? `${String(storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID || waWabaId).slice(0, 4)}…${String(storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID || waWabaId).slice(-4)}` : "",
-          __whatsapp_waba_id_full: String(storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID || waWabaId || ""),
-          __whatsapp_waba_subscribed: whatsappWabaSubscribed,
-          __whatsapp_waba_sub_error: whatsappWabaSubError,
-          __whatsapp_template_name: waTplName,
-          __whatsapp_template_lang: waTplLang,
-          __whatsapp_template_status: whatsappTemplateStatus,
-          __whatsapp_cred_warnings: waCredMismatchWarnings,
-          __whatsapp_webhook_diag: whDiag,
-          __whatsapp_last_outbound: outDiag,
-          __telegram_webhook_url:
-            telegramActualWebhookUrl ||
-            customTgWebhook ||
-            `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
-          __telegram_target_webhook_url:
-            customTgWebhook || `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=telegram`,
-          __telegram_webhook_active: webhook,
-          __telegram_bot_ok: telegramBotOk,
-          __telegram_bot_username: telegramBotUsername,
-          __telegram_bot_name: telegramBotName,
-          __telegram_chat_id_hint: (() => {
-            const cid = String(storedKeys.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
-            return cid ? (cid.length > 5 ? `${cid.slice(0, 3)}…${cid.slice(-3)}` : cid) : "";
-          })(),
-          __telegram_pending_updates: telegramPendingUpdates,
-          __telegram_webhook_error: telegramWebhookError,
+          ...wa.details,
+          ...tg.details,
         },
         workflow_cron: gh.workflowCron,
         checked_at: new Date().toISOString(),
