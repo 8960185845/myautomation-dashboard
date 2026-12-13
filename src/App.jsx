@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 class StudioErrorBoundary extends Component {
   constructor(props) {
@@ -1119,9 +1119,10 @@ const readTrackedRuns = () => {
 
 
 function LmRailIcon({ name }) {
+  const key = String(name || "").trim().toLowerCase();
   const props = {
-    width: 21,
-    height: 21,
+    width: 19,
+    height: 19,
     viewBox: "0 0 24 24",
     fill: "none",
     stroke: "currentColor",
@@ -1130,100 +1131,125 @@ function LmRailIcon({ name }) {
     strokeLinejoin: "round",
     style: { flexShrink: 0, display: "block" },
   };
-  switch (name) {
-    case "Overview":
-      return (
-        <svg {...props}>
-          <rect x="3" y="3" width="8" height="9" rx="1.8" fill="currentColor" fillOpacity="0.22" />
-          <rect x="13" y="3" width="8" height="5" rx="1.8" />
-          <rect x="13" y="10" width="8" height="11" rx="1.8" fill="currentColor" fillOpacity="0.22" />
-          <rect x="3" y="14" width="8" height="7" rx="1.8" />
-        </svg>
-      );
-    case "Generate":
-      return (
-        <svg {...props}>
-          <rect x="3" y="5" width="18" height="15" rx="2.5" />
-          <path d="M10 10l5 3-5 3v-6z" fill="currentColor" fillOpacity="0.26" />
-          <path d="M7 5l2 3M14 5l2 3" />
-        </svg>
-      );
-    case "Schedule":
-      return (
-        <svg {...props}>
-          <rect x="3" y="4" width="18" height="17" rx="2.5" />
-          <path d="M8 2v4M16 2v4M3 9h18" />
-          <path d="M12 13v3l2.2 1.3" />
-        </svg>
-      );
-    case "Manual upload":
-      return (
-        <svg {...props}>
-          <path d="M7 18a4.5 4.5 0 0 1-.8-8.92A6 6 0 0 1 17.8 8a4 4 0 0 1 .7 7.94" />
-          <path d="M12 12v8M9 15l3-3 3 3" />
-        </svg>
-      );
-    case "History":
-      return (
-        <svg {...props}>
-          <line x1="4" y1="6" x2="14" y2="6" />
-          <line x1="8" y1="10" x2="20" y2="10" />
-          <line x1="4" y1="14" x2="16" y2="14" />
-          <line x1="8" y1="18" x2="20" y2="18" />
-        </svg>
-      );
-    case "Analytics":
-      return (
-        <svg {...props}>
-          <polyline points="2 13 7 13 10 5 14 19 17 11 22 11" />
-        </svg>
-      );
-    case "Voice profiles":
-      return (
-        <svg {...props}>
-          <rect x="9" y="3" width="6" height="11" rx="3" />
-          <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" />
-        </svg>
-      );
-    case "Secrets":
-      return (
-        <svg {...props}>
-          <path d="M12 2l7 3v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V5l7-3z" />
-          <circle cx="12" cy="10" r="2" />
-          <path d="M12 12v3" />
-        </svg>
-      );
-    case "Users & roles":
-      return (
-        <svg {...props}>
-          <circle cx="9" cy="8" r="3.5" />
-          <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5" />
-          <circle cx="17" cy="9" r="2.5" />
-          <path d="M17.5 14c2.1.3 3.5 1.9 3.5 4.2" />
-        </svg>
-      );
-    case "Security audit":
-      return (
-        <svg {...props}>
-          <path d="M12 3c2.8 2.8 5 5.2 5 8.5a5 5 0 1 1-10 0c0-2.2 1.2-4.2 3-6.2.4 1.6 1.4 2.4 2 2.4 0-1.6.2-3.2 0-4.7z" />
-        </svg>
-      );
-    case "More":
-      return (
-        <svg {...props}>
-          <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
-          <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
-          <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
-        </svg>
-      );
-    default:
-      return (
-        <svg {...props}>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-      );
+
+  if (key === "overview" || key.includes("dashboard") || key.includes("home")) {
+    return (
+      <svg {...props}>
+        <rect x="3" y="3" width="8" height="9" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+        <rect x="13" y="3" width="8" height="5" rx="1.8" />
+        <rect x="13" y="10" width="8" height="11" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+        <rect x="3" y="14" width="8" height="7" rx="1.8" />
+      </svg>
+    );
   }
+  if (key === "generate" || key.includes("create") || key.includes("film") || key.includes("video")) {
+    return (
+      <svg {...props}>
+        <rect x="3" y="5" width="18" height="15" rx="2.5" />
+        <path d="M10 10l5 3-5 3v-6z" fill="currentColor" fillOpacity="0.26" />
+        <path d="M7 5l2 3M14 5l2 3" />
+      </svg>
+    );
+  }
+  if (key === "schedule" || key.includes("calendar") || key.includes("cron")) {
+    return (
+      <svg {...props}>
+        <rect x="3" y="4" width="18" height="17" rx="2.5" />
+        <path d="M8 2v4M16 2v4M3 9h18" />
+        <path d="M12 13v3l2.2 1.3" />
+      </svg>
+    );
+  }
+  if (key === "manual upload" || key.includes("upload") || key.includes("import")) {
+    return (
+      <svg {...props}>
+        <path d="M7 18a4.5 4.5 0 0 1-.8-8.92A6 6 0 0 1 17.8 8a4 4 0 0 1 .7 7.94" />
+        <path d="M12 12v8M9 15l3-3 3 3" />
+      </svg>
+    );
+  }
+  if (key === "history" || key.includes("archive") || key.includes("library")) {
+    return (
+      <svg {...props}>
+        <line x1="4" y1="6" x2="14" y2="6" />
+        <line x1="8" y1="10" x2="20" y2="10" />
+        <line x1="4" y1="14" x2="16" y2="14" />
+        <line x1="8" y1="18" x2="20" y2="18" />
+      </svg>
+    );
+  }
+  if (key === "analytics" || key.includes("metric") || key.includes("stat") || key.includes("insight")) {
+    return (
+      <svg {...props}>
+        <polyline points="2 13 7 13 10 5 14 19 17 11 22 11" />
+      </svg>
+    );
+  }
+  if (key === "voice profiles" || key.includes("voice") || key.includes("audio") || key.includes("tts")) {
+    return (
+      <svg {...props}>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" />
+      </svg>
+    );
+  }
+  if (key === "customization" || key.includes("custom") || key.includes("brand") || key.includes("tune")) {
+    return (
+      <svg {...props}>
+        <line x1="4" y1="6" x2="20" y2="6" />
+        <circle cx="9" cy="6" r="2.2" fill="currentColor" />
+        <line x1="4" y1="12" x2="20" y2="12" />
+        <circle cx="15" cy="12" r="2.2" fill="currentColor" />
+        <line x1="4" y1="18" x2="20" y2="18" />
+        <circle cx="10" cy="18" r="2.2" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (key === "secrets" || key.includes("secret") || key.includes("vault") || key.includes("key") || key.includes("token")) {
+    return (
+      <svg {...props}>
+        <path d="M12 2l7 3v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V5l7-3z" />
+        <circle cx="12" cy="10" r="2" />
+        <path d="M12 12v3" />
+      </svg>
+    );
+  }
+  if (key === "users & roles" || key.includes("user") || key.includes("role") || key.includes("team")) {
+    return (
+      <svg {...props}>
+        <circle cx="9" cy="8" r="3.4" />
+        <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5" />
+        <circle cx="17" cy="9" r="2.4" />
+        <path d="M17.5 14c2.1.3 3.5 1.9 3.5 4.2" />
+      </svg>
+    );
+  }
+  if (key === "security audit" || key.includes("audit") || key.includes("security") || key.includes("log")) {
+    return (
+      <svg {...props}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+        <path d="M9 15l2 2 4-4" />
+      </svg>
+    );
+  }
+  if (key === "more") {
+    return (
+      <svg {...props}>
+        <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  // Smart automatic icon for any future menu item added to navItems
+  return (
+    <svg {...props}>
+      <polygon points="12 2 19 6 19 14 12 18 5 14 5 6 12 2" />
+      <polyline points="5 6 12 10 19 6" />
+      <line x1="12" y1="10" x2="12" y2="18" />
+    </svg>
+  );
 }
 
 function LogicMonitorSidebar({
@@ -1232,97 +1258,138 @@ function LogicMonitorSidebar({
   page,
   navItems,
   prefs,
-  overview,
-  settings,
-  railExpanded,
-  onToggleRail,
   onNavigate,
-  onOpenPrefs,
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [hoveredKey, setHoveredKey] = useState("");
-  const moreRef = useRef(null);
+  const [visibleCount, setVisibleCount] = useState(() => navItems.length);
+  const [flyoutPos, setFlyoutPos] = useState({ left: 104, bottom: 16 });
+  const navSlotRef = useRef(null);
+  const measureRef = useRef(null);
+  const moreWrapRef = useRef(null);
+  const moreBtnRef = useRef(null);
+
+  const recalcFit = useCallback(() => {
+    if (isMobile) {
+      setVisibleCount(navItems.length);
+      return;
+    }
+    const slotEl = navSlotRef.current;
+    const mEl = measureRef.current;
+    if (!slotEl || !mEl) return;
+
+    const availH = slotEl.clientHeight;
+    if (availH <= 0) return;
+
+    const itemNodes = Array.from(mEl.querySelectorAll('[data-measure-item="1"]'));
+    const moreNode = mEl.querySelector('[data-measure-more="1"]');
+    if (itemNodes.length !== navItems.length) return;
+
+    const gap = 3;
+    const heights = itemNodes.map((n) => n.getBoundingClientRect().height);
+    const moreH = moreNode ? moreNode.getBoundingClientRect().height : 48;
+
+    const totalAll = heights.reduce((acc, h, idx) => acc + h + (idx > 0 ? gap : 0), 0);
+    if (totalAll <= availH + 1.5) {
+      setVisibleCount((prev) => (prev === navItems.length ? prev : navItems.length));
+      return;
+    }
+
+    let used = 0;
+    let fit = 0;
+    for (let i = 0; i < heights.length; i++) {
+      const nextUsed = used + (i > 0 ? gap : 0) + heights[i];
+      if (nextUsed + gap + moreH <= availH + 1.5) {
+        used = nextUsed;
+        fit = i + 1;
+      } else {
+        break;
+      }
+    }
+    const clamped = Math.max(1, Math.min(navItems.length - 1, fit));
+    setVisibleCount((prev) => (prev === clamped ? prev : clamped));
+  }, [isMobile, navItems]);
+
+  useLayoutEffect(() => {
+    recalcFit();
+  }, [recalcFit]);
+
+  useEffect(() => {
+    recalcFit();
+    const slotEl = navSlotRef.current;
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && slotEl) {
+      ro = new ResizeObserver(() => recalcFit());
+      ro.observe(slotEl);
+    }
+    window.addEventListener("resize", recalcFit);
+    window.visualViewport?.addEventListener("resize", recalcFit);
+    document.fonts?.ready?.then(() => recalcFit()).catch(() => {});
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", recalcFit);
+      window.visualViewport?.removeEventListener("resize", recalcFit);
+    };
+  }, [recalcFit]);
+
+  const safeVisibleCount = isMobile ? navItems.length : Math.min(navItems.length, Math.max(1, visibleCount));
+  const primaryItems = navItems.slice(0, safeVisibleCount);
+  const overflowItems = isMobile ? [] : navItems.slice(safeVisibleCount);
+  const hasOverflow = overflowItems.length > 0;
+  const isOverflowActive = hasOverflow && overflowItems.includes(page);
+
+  useEffect(() => {
+    if (!hasOverflow && moreOpen) setMoreOpen(false);
+  }, [hasOverflow, moreOpen]);
 
   useEffect(() => {
     if (!moreOpen) return;
     const onDoc = (ev) => {
-      if (moreRef.current && !moreRef.current.contains(ev.target)) setMoreOpen(false);
+      if (moreWrapRef.current && !moreWrapRef.current.contains(ev.target)) {
+        setMoreOpen(false);
+      }
     };
     document.addEventListener("pointerdown", onDoc);
     return () => document.removeEventListener("pointerdown", onDoc);
   }, [moreOpen]);
 
-  const shortLabels = {
-    Overview: "Overview",
-    Generate: "Generate",
-    Schedule: "Schedule",
-    "Manual upload": "Upload",
-    History: "History",
-    Analytics: "Analytics",
-    "Voice profiles": "Voices",
-    Secrets: "Secrets",
-    Customization: "Settings",
-    "Users & roles": "Users",
-    "Security audit": "Audit",
-  };
+  const railW = "96px";
 
-  const expandedView = Boolean(railExpanded || isMobile);
-  const overflowPages = navItems.filter((x) => ["Users & roles", "Security audit"].includes(x));
-  const hasCustomization = navItems.includes("Customization");
-  const primaryItems = expandedView
-    ? navItems.filter((x) => x !== "Customization")
-    : navItems.filter((x) => !["Customization", "Users & roles", "Security audit"].includes(x));
-
-  const failedCnt = Number(overview?.failed || 0);
-  const pendingCnt = Number(overview?.pending || 0);
-  const runningCnt = Array.isArray(overview?.active_runs)
-    ? overview.active_runs.filter((r) => ["queued", "running", "approved", "uploading"].includes(r?.status)).length
-    : ["queued", "running", "approved", "uploading"].includes(overview?.status)
-    ? 1
-    : 0;
-  const uploadedCnt = Number(overview?.uploaded || 0);
-  const schedDaysCnt = settings?.schedule?.enabled ? (settings?.schedule?.days?.length || 7) : 0;
-
-  const isOverflowActive = !expandedView && ["Users & roles", "Security audit"].includes(page);
-  const railW = expandedView ? "216px" : "88px";
-
-  const getTileStyle = (isActive, isHovered, isBottomSettings = false) => ({
+  const getTileStyle = (isActive, isHovered) => ({
     display: "flex",
-    flexDirection: expandedView ? "row" : "column",
+    flexDirection: isMobile ? "row" : "column",
     alignItems: "center",
-    justifyContent: expandedView ? "flex-start" : "center",
-    gap: expandedView ? "10px" : "4px",
+    justifyContent: isMobile ? "flex-start" : "center",
+    gap: isMobile ? "10px" : "3px",
     width: "100%",
-    minHeight: expandedView ? "40px" : "52px",
-    padding: expandedView ? "8px 12px" : "7px 4px",
+    padding: isMobile ? "9px 12px" : "6px 4px",
     margin: 0,
     borderRadius: "10px",
-    border: isActive
-      ? "1px solid rgba(147, 197, 253, 0.36)"
-      : isBottomSettings
-      ? "1px solid rgba(56, 189, 248, 0.25)"
-      : "1px solid transparent",
-    background: isActive
-      ? "#0866ff"
-      : isHovered
-      ? "rgba(255, 255, 255, 0.10)"
-      : isBottomSettings
-      ? "rgba(8, 102, 255, 0.22)"
-      : "transparent",
-    color: isActive || isHovered || isBottomSettings ? "#ffffff" : "#b8c7e0",
+    border: isActive ? "1px solid rgba(147, 197, 253, 0.36)" : "1px solid transparent",
+    background: isActive ? "#0866ff" : isHovered ? "rgba(255, 255, 255, 0.10)" : "transparent",
+    color: isActive || isHovered ? "#ffffff" : "#b8c7e0",
     textDecoration: "none",
     fontFamily: "inherit",
-    fontSize: expandedView ? "0.84rem" : "0.68rem",
+    fontSize: isMobile ? "0.85rem" : "0.68rem",
     fontWeight: isActive ? 600 : 500,
     lineHeight: 1.18,
-    textAlign: expandedView ? "left" : "center",
+    letterSpacing: "-0.01em",
+    textAlign: isMobile ? "left" : "center",
     cursor: "pointer",
     boxSizing: "border-box",
-    boxShadow: isActive ? "0 6px 16px rgba(8, 102, 255, 0.38)" : "none",
+    boxShadow: isActive ? "0 6px 16px rgba(8, 102, 255, 0.36)" : "none",
     outline: "none",
     transition: "background 0.14s ease, color 0.14s ease",
     flexShrink: 0,
   });
+
+  const labelSpanStyle = {
+    display: "block",
+    width: "100%",
+    whiteSpace: isMobile ? "nowrap" : "normal",
+    wordBreak: "normal",
+    overflowWrap: "break-word",
+  };
 
   const asideStyle = isMobile
     ? {
@@ -1341,12 +1408,16 @@ function LogicMonitorSidebar({
         padding: "12px 10px",
         display: "flex",
         flexDirection: "column",
-        justifyContent: "space-between",
         gap: "8px",
         boxSizing: "border-box",
         overflow: "hidden",
       }
     : {
+        position: "relative",
+        top: "auto",
+        bottom: "auto",
+        left: "auto",
+        transform: "none",
         width: railW,
         minWidth: railW,
         maxWidth: railW,
@@ -1354,38 +1425,37 @@ function LogicMonitorSidebar({
         maxHeight: "100dvh",
         background: "linear-gradient(180deg, #04103b 0%, #051346 55%, #030a28 100%)",
         borderRight: "1px solid rgba(96, 165, 250, 0.18)",
-        padding: expandedView ? "12px 10px" : "10px 6px",
+        padding: "8px 5px",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        justifyContent: "space-between",
         gap: "6px",
         boxSizing: "border-box",
         overflow: "hidden",
-        position: "relative",
         zIndex: 50,
       };
 
-  const pillDefs = [
-    { key: "failed", count: failedCnt, bg: "#d9381e", fg: "#ffffff", title: `Failed / Needs attention: ${failedCnt}`, go: () => onNavigate("History", "failed") },
-    { key: "pending", count: pendingCnt, bg: "#ea710b", fg: "#ffffff", title: `Awaiting approval: ${pendingCnt}`, go: () => onNavigate("History", "adhoc") },
-    { key: "running", count: runningCnt, bg: "#e0c21f", fg: "#0f172a", title: `Active / Running jobs: ${runningCnt}`, go: () => onNavigate("Overview") },
-    { key: "uploaded", count: uploadedCnt, bg: "#6ed0e0", fg: "#0f172a", title: `Published videos: ${uploadedCnt}`, go: () => onNavigate("History", "youtube") },
-    { key: "sched", count: schedDaysCnt, bg: "#9f3cc9", fg: "#ffffff", title: `Scheduled active days/week: ${schedDaysCnt}`, go: () => onNavigate(navItems.includes("Schedule") ? "Schedule" : "Overview") },
-  ];
+  const handleToggleMore = () => {
+    if (!moreOpen && moreBtnRef.current) {
+      const r = moreBtnRef.current.getBoundingClientRect();
+      const bottomOffset = Math.max(10, Math.min(window.innerHeight - 60, Math.round(window.innerHeight - r.bottom)));
+      setFlyoutPos({ left: Math.round(r.right + 8), bottom: bottomOffset });
+    }
+    setMoreOpen((v) => !v);
+  };
 
   return (
-    <aside className={`sidebar ${menu ? "open" : ""}`} style={asideStyle}>
+    <aside className={isMobile ? `sidebar ${menu ? "open" : ""}` : "studio-left-rail"} style={asideStyle}>
       <div
         onClick={() => onNavigate(navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview")}
         title={`Arshad Media Studio — Go to ${navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview"}`}
         style={{
           display: "flex",
           alignItems: "center",
-          justifyContent: expandedView ? "flex-start" : "center",
+          justifyContent: isMobile ? "flex-start" : "center",
           gap: "10px",
           width: "100%",
-          padding: expandedView ? "2px 6px 6px" : "2px 0 4px",
+          padding: isMobile ? "2px 6px 4px" : "2px 0",
           cursor: "pointer",
           flexShrink: 0,
           boxSizing: "border-box",
@@ -1393,13 +1463,13 @@ function LogicMonitorSidebar({
       >
         <span
           style={{
-            width: "38px",
-            height: "38px",
+            width: "36px",
+            height: "36px",
             borderRadius: "10px",
             display: "grid",
             placeItems: "center",
             fontWeight: 800,
-            fontSize: "0.86rem",
+            fontSize: "0.84rem",
             letterSpacing: "0.02em",
             background: "linear-gradient(135deg, #0866ff 0%, #38bdf8 100%)",
             color: "#ffffff",
@@ -1409,7 +1479,7 @@ function LogicMonitorSidebar({
         >
           AM
         </span>
-        {expandedView && (
+        {isMobile && (
           <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.15, minWidth: 0 }}>
             <strong style={{ color: "#ffffff", fontSize: "0.85rem", letterSpacing: "0.03em", whiteSpace: "nowrap" }}>
               ARSHAD MEDIA
@@ -1419,250 +1489,160 @@ function LogicMonitorSidebar({
         )}
       </div>
 
-      <nav
+      <div
+        ref={navSlotRef}
         style={{
           flex: "1 1 0%",
           minHeight: 0,
           width: "100%",
-          overflowY: "auto",
-          overflowX: "hidden",
-          scrollbarWidth: "none",
-          display: "flex",
-          flexDirection: "column",
-          gap: "3px",
-          padding: 0,
-          margin: 0,
-        }}
-      >
-        {primaryItems.map((item) => {
-          const isActive = page === item;
-          const isHov = hoveredKey === item;
-          return (
-            <a
-              key={item}
-              href={buildPageHref(item)}
-              title={item}
-              style={getTileStyle(isActive, isHov, false)}
-              onMouseEnter={() => setHoveredKey(item)}
-              onMouseLeave={() => setHoveredKey("")}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-                e.preventDefault();
-                setMoreOpen(false);
-                onNavigate(item);
-              }}
-            >
-              <LmRailIcon name={item} />
-              <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
-                {expandedView ? item : shortLabels[item] || item}
-              </span>
-            </a>
-          );
-        })}
-      </nav>
-
-      <div
-        aria-label="Live Studio Status Counters"
-        style={{
-          display: "flex",
-          flexDirection: expandedView ? "row" : "column",
-          flexWrap: expandedView ? "wrap" : "nowrap",
-          justifyContent: "center",
-          alignItems: "center",
-          gap: "4px",
-          width: "100%",
-          padding: expandedView ? "4px 2px" : "4px 6px",
-          boxSizing: "border-box",
-          flexShrink: 0,
-        }}
-      >
-        {pillDefs.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            title={p.title}
-            onClick={p.go}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: expandedView ? "36px" : "100%",
-              height: "19px",
-              minHeight: "19px",
-              maxHeight: "19px",
-              padding: "0 6px",
-              margin: 0,
-              borderRadius: "999px",
-              border: "none",
-              outline: "none",
-              boxShadow: "none",
-              background: p.bg,
-              color: p.fg,
-              fontSize: "0.71rem",
-              fontWeight: 700,
-              lineHeight: 1,
-              cursor: "pointer",
-              boxSizing: "border-box",
-            }}
-          >
-            {p.count}
-          </button>
-        ))}
-      </div>
-
-      <div
-        ref={moreRef}
-        style={{
-          width: "100%",
-          display: "flex",
-          flexDirection: "column",
-          gap: "5px",
-          flexShrink: 0,
           position: "relative",
+          display: "flex",
+          flexDirection: "column",
         }}
       >
-        <button
-          type="button"
-          title="More pages & sidebar options"
-          style={getTileStyle(isOverflowActive || moreOpen, hoveredKey === "__more__", false)}
-          onMouseEnter={() => setHoveredKey("__more__")}
-          onMouseLeave={() => setHoveredKey("")}
-          onClick={() => setMoreOpen((v) => !v)}
-        >
-          <LmRailIcon name="More" />
-          <span>{isOverflowActive ? shortLabels[page] || "More" : "More"}</span>
-        </button>
-
-        {moreOpen && (
+        {!isMobile && (
           <div
+            ref={measureRef}
+            aria-hidden="true"
             style={{
-              position: "fixed",
-              left: isMobile ? "16px" : expandedView ? "224px" : "96px",
-              bottom: "68px",
-              zIndex: 9850,
-              minWidth: "220px",
-              padding: "8px",
-              borderRadius: "12px",
-              background: "#061547",
-              border: "1px solid rgba(96, 165, 250, 0.32)",
-              boxShadow: "0 20px 48px rgba(2, 6, 23, 0.6)",
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              visibility: "hidden",
+              pointerEvents: "none",
+              zIndex: -1,
               display: "flex",
               flexDirection: "column",
-              gap: "4px",
+              gap: "3px",
             }}
           >
-            {overflowPages.map((op) => {
-              const actOp = page === op;
-              return (
-                <button
-                  key={op}
-                  type="button"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onNavigate(op);
-                  }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    width: "100%",
-                    minHeight: "38px",
-                    padding: "8px 12px",
-                    margin: 0,
-                    borderRadius: "8px",
-                    border: "none",
-                    boxShadow: "none",
-                    background: actOp ? "#0866ff" : "transparent",
-                    color: "#ffffff",
-                    fontSize: "0.83rem",
-                    fontWeight: actOp ? 600 : 500,
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
-                >
-                  <LmRailIcon name={op} />
-                  <span>{op}</span>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                setMoreOpen(false);
-                onOpenPrefs();
-              }}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                width: "100%",
-                minHeight: "38px",
-                padding: "8px 12px",
-                margin: 0,
-                borderRadius: "8px",
-                border: "none",
-                boxShadow: "none",
-                background: "transparent",
-                color: "#dbeafe",
-                fontSize: "0.83rem",
-                fontWeight: 500,
-                textAlign: "left",
-                cursor: "pointer",
-              }}
-            >
-              <LmRailIcon name="Customization" />
-              <span>Dashboard Preferences</span>
-            </button>
-            {!isMobile && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  onToggleRail();
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "10px",
-                  width: "100%",
-                  minHeight: "38px",
-                  padding: "8px 12px",
-                  margin: 0,
-                  borderRadius: "8px",
-                  border: "none",
-                  boxShadow: "none",
-                  background: "rgba(255, 255, 255, 0.06)",
-                  color: "#93c5fd",
-                  fontSize: "0.82rem",
-                  fontWeight: 600,
-                  textAlign: "left",
-                  cursor: "pointer",
-                }}
-              >
-                <span style={{ width: 21, textAlign: "center", fontSize: "0.95rem" }}>↔</span>
-                <span>{railExpanded ? "Compact LogicMonitor Rail" : "Expand Sidebar Labels"}</span>
-              </button>
-            )}
+            {navItems.map((item) => (
+              <div key={`measure-${item}`} data-measure-item="1" style={getTileStyle(false, false)}>
+                <LmRailIcon name={item} />
+                <span style={labelSpanStyle}>{item}</span>
+              </div>
+            ))}
+            <div data-measure-more="1" style={getTileStyle(false, false)}>
+              <LmRailIcon name="More" />
+              <span style={labelSpanStyle}>More</span>
+            </div>
           </div>
         )}
 
-        <a
-          href={hasCustomization ? buildPageHref("Customization") : "#preferences"}
-          title={hasCustomization ? "Settings & Customization" : "Dashboard Preferences"}
-          style={getTileStyle(page === "Customization", hoveredKey === "__settings__", true)}
-          onMouseEnter={() => setHoveredKey("__settings__")}
-          onMouseLeave={() => setHoveredKey("")}
-          onClick={(e) => {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-            e.preventDefault();
-            setMoreOpen(false);
-            if (hasCustomization) onNavigate("Customization");
-            else onOpenPrefs();
+        <nav
+          style={{
+            width: "100%",
+            flex: isMobile ? "1 1 0%" : "0 0 auto",
+            minHeight: 0,
+            overflowY: isMobile ? "auto" : "hidden",
+            overflowX: "hidden",
+            scrollbarWidth: "none",
+            display: "flex",
+            flexDirection: "column",
+            gap: "3px",
+            padding: 0,
+            margin: 0,
           }}
         >
-          <LmRailIcon name="Customization" />
-          <span>{expandedView ? (hasCustomization ? "Settings" : "Preferences") : "Settings"}</span>
-        </a>
+          {primaryItems.map((item) => {
+            const isActive = page === item;
+            const isHov = hoveredKey === item;
+            return (
+              <a
+                key={item}
+                href={buildPageHref(item)}
+                title={item}
+                style={getTileStyle(isActive, isHov)}
+                onMouseEnter={() => setHoveredKey(item)}
+                onMouseLeave={() => setHoveredKey("")}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                  e.preventDefault();
+                  setMoreOpen(false);
+                  onNavigate(item);
+                }}
+              >
+                <LmRailIcon name={item} />
+                <span style={labelSpanStyle}>{item}</span>
+              </a>
+            );
+          })}
+
+          {hasOverflow && (
+            <div ref={moreWrapRef} style={{ width: "100%", marginTop: 0 }}>
+              <button
+                ref={moreBtnRef}
+                type="button"
+                title={`More (${overflowItems.join(", ")})`}
+                style={getTileStyle(isOverflowActive || moreOpen, hoveredKey === "__more__")}
+                onMouseEnter={() => setHoveredKey("__more__")}
+                onMouseLeave={() => setHoveredKey("")}
+                onClick={handleToggleMore}
+              >
+                <LmRailIcon name="More" />
+                <span style={labelSpanStyle}>{isOverflowActive ? page : "More"}</span>
+              </button>
+
+              {moreOpen && (
+                <div
+                  style={{
+                    position: "fixed",
+                    left: `${flyoutPos.left}px`,
+                    bottom: `${flyoutPos.bottom}px`,
+                    maxHeight: "calc(100dvh - 20px)",
+                    overflowY: "auto",
+                    zIndex: 9850,
+                    minWidth: "205px",
+                    padding: "7px",
+                    borderRadius: "12px",
+                    background: "#061547",
+                    border: "1px solid rgba(96, 165, 250, 0.34)",
+                    boxShadow: "0 20px 48px rgba(2, 6, 23, 0.6)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "3px",
+                  }}
+                >
+                  {overflowItems.map((op) => {
+                    const actOp = page === op;
+                    return (
+                      <button
+                        key={op}
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onNavigate(op);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "10px",
+                          width: "100%",
+                          minHeight: "38px",
+                          padding: "8px 12px",
+                          margin: 0,
+                          borderRadius: "8px",
+                          border: "none",
+                          boxShadow: "none",
+                          background: actOp ? "#0866ff" : "transparent",
+                          color: "#ffffff",
+                          fontSize: "0.83rem",
+                          fontWeight: actOp ? 600 : 500,
+                          textAlign: "left",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <LmRailIcon name={op} />
+                        <span>{op}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </nav>
       </div>
     </aside>
   );
@@ -3337,6 +3317,8 @@ function Header({
       className="page-header"
       style={{
         flex: "0 0 auto",
+        width: "100%",
+        maxWidth: "none",
         margin: 0,
         padding: isMobile ? "12px 14px" : "16px 28px 14px",
         borderBottom: "1px solid var(--line, rgba(148, 163, 184, 0.24))",
@@ -3346,7 +3328,14 @@ function Header({
       }}
     >
       <div>
-        <button className="menu-button" onClick={onMenu}>☰ Menu</button>
+        <button
+          type="button"
+          className="menu-button"
+          onClick={onMenu}
+          style={{ display: isMobile ? "inline-flex" : "none", marginBottom: "6px" }}
+        >
+          ☰ Menu
+        </button>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </div>
@@ -5306,7 +5295,7 @@ function ManualUpload({ session, onDone, notify }) {
       : "YouTube";
 
   return (
-    <section className="panel form-panel" style={{ maxWidth: "820px" }}>
+    <section className="panel form-panel" style={{ width: "100%" }}>
       <span className="section-label">EXISTING MP4</span>
       <h2>Upload a finished video</h2>
 
@@ -12985,19 +12974,10 @@ function StudioAppInner() {
     }
   }, [session, effectiveRole, page, prefs?.landingPage, activeUserObj?.username]);
 
-  const [railExpanded, setRailExpanded] = useState(() => localStorage.getItem("studio_rail_expanded") === "1");
-  const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth <= 820 : false));
-
-  const toggleRailExpanded = useCallback(() => {
-    setRailExpanded((prev) => {
-      const next = !prev;
-      localStorage.setItem("studio_rail_expanded", next ? "1" : "0");
-      return next;
-    });
-  }, []);
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth <= 640 : false));
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 820);
+    const onResize = () => setIsMobile(window.innerWidth <= 640);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -13278,14 +13258,18 @@ function StudioAppInner() {
                 height: "100dvh",
                 maxHeight: "100dvh",
                 width: "100%",
+                maxWidth: "none",
+                margin: 0,
                 overflow: "hidden",
               }
             : {
                 display: "grid",
-                gridTemplateColumns: railExpanded ? "216px minmax(0, 1fr)" : "88px minmax(0, 1fr)",
+                gridTemplateColumns: "96px minmax(0, 1fr)",
                 height: "100dvh",
                 maxHeight: "100dvh",
                 width: "100%",
+                maxWidth: "none",
+                margin: 0,
                 overflow: "hidden",
               }
         }
@@ -13296,12 +13280,7 @@ function StudioAppInner() {
           page={safeActivePage}
           navItems={navItems}
           prefs={prefs}
-          overview={store.overview}
-          settings={store.settings}
-          railExpanded={railExpanded}
-          onToggleRail={toggleRailExpanded}
           onNavigate={navigateTo}
-          onOpenPrefs={() => setPrefsModal(true)}
         />
 
         <main
@@ -13309,11 +13288,13 @@ function StudioAppInner() {
           style={{
             display: "flex",
             flexDirection: "column",
+            alignItems: "stretch",
             height: "100dvh",
             maxHeight: "100dvh",
             minHeight: 0,
             minWidth: 0,
             width: "100%",
+            maxWidth: "none",
             overflow: "hidden",
             padding: 0,
             margin: 0,
@@ -13344,10 +13325,13 @@ function StudioAppInner() {
           )}
           <div
             id="studio-page-scroll"
-            className="page-content"
             style={{
               flex: "1 1 0%",
+              width: "100%",
+              maxWidth: "none",
+              margin: 0,
               minHeight: 0,
+              minWidth: 0,
               overflowY: "auto",
               overflowX: "hidden",
               padding: isMobile ? "14px" : "20px 28px 28px",
@@ -13355,7 +13339,17 @@ function StudioAppInner() {
               overscrollBehavior: "contain",
             }}
           >
-            {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
+            <div
+              className="page-content"
+              style={{
+                width: "100%",
+                maxWidth: "none",
+                margin: 0,
+                boxSizing: "border-box",
+              }}
+            >
+              {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
+            </div>
             <footer
               style={{
                 marginTop: "28px",
