@@ -247,7 +247,6 @@ function normalizeWhatsappRecipient(raw: unknown): string {
   let clean = String(raw || "").trim().replace(/[^\d]/g, "");
   if (!clean) return "";
   clean = clean.replace(/^00+/, "");
-  // Strip leading trunk 0 on 11-digit Indian mobile numbers (e.g. 08960185845 -> 918960185845)
   const trunkIn = clean.match(/^0([6-9]\d{9})$/);
   if (trunkIn) return `91${trunkIn[1]}`;
   if (/^[6-9]\d{9}$/.test(clean)) return `91${clean}`;
@@ -273,7 +272,7 @@ function redactWhatsappDiagText(raw: unknown, secretTokens: string[] = []): stri
       out = out.split(cleanTok).join("[REDACTED]");
     }
   }
-  return out.slice(0, 420);
+  return out.slice(0, 440);
 }
 
 function formatMetaGraphError(status: number, errBody: any, secretTokens: string[] = []): {
@@ -283,6 +282,7 @@ function formatMetaGraphError(status: number, errBody: any, secretTokens: string
   message: string;
   details: string;
   fbtrace_id: string;
+  isWindowClosed: boolean;
   formatted: string;
 } {
   const err = errBody?.error || {};
@@ -293,14 +293,19 @@ function formatMetaGraphError(status: number, errBody: any, secretTokens: string
   const details = redactWhatsappDiagText(err.error_data?.details || err.error_user_title || "", secretTokens);
   const fbtrace_id = String(err.fbtrace_id || "").slice(0, 64);
 
+  const isWindowClosed =
+    code === 131047 ||
+    code === 131026 ||
+    /24\s*hour|re-engagement|outside the allowed window/i.test(`${message} ${details}`);
+
   const codeTag = code ? `Meta Error #${code}${subcode ? ` (subcode ${subcode})` : ""}` : `Meta HTTP ${status}`;
   let hint = "";
   if (code === 131030 || /allowed list/i.test(`${message} ${details}`)) {
     hint = " [Unpublished App Sandbox: Add & verify this recipient number in Meta App Dashboard → WhatsApp → API Setup → Step 1 'To' manage phone number list.]";
-  } else if (code === 131047 || code === 131026 || /24\s*hour|re-engagement|outside the allowed window/i.test(`${message} ${details}`)) {
-    hint = " [24h Customer Care Window Closed on Meta: Send 'Hi' from your WhatsApp to the Meta test number to open free-form text OTPs for 24h, OR set an approved Authentication template in WHATSAPP_OTP_TEMPLATE_NAME.]";
+  } else if (isWindowClosed) {
+    hint = " [Meta 24h Free-Text Window Expired: Reply 'Hi' on WhatsApp to your Meta test number to re-open free text OTPs for 24h, OR set an approved Authentication template in WHATSAPP_OTP_TEMPLATE_NAME for 24/7 template OTPs.]";
   } else if (code === 190) {
-    hint = " [Access Token Expired/Invalid: Rotate WHATSAPP_ACCESS_TOKEN in Studio → Secrets and sync everywhere.]";
+    hint = " [Access Token Expired/Invalid: Replace WHATSAPP_ACCESS_TOKEN with a Permanent System User Token in Studio → Secrets.]";
   } else if (code === 100 || subcode === 33) {
     hint = " [Invalid WHATSAPP_PHONE_NUMBER_ID or token lacks whatsapp_business_messaging permission for this Phone Number ID.]";
   } else if (code === 132001 || code === 132000 || code === 132012 || code === 131008) {
@@ -320,6 +325,7 @@ function formatMetaGraphError(status: number, errBody: any, secretTokens: string
     message,
     details,
     fbtrace_id,
+    isWindowClosed,
     formatted: `${parts.join(" · ")}${hint}`,
   };
 }
@@ -335,6 +341,7 @@ type WhatsappOtpResult = {
   meta_error_code?: number | null;
   meta_error_subcode?: number | null;
   fbtrace_id?: string;
+  wakeup_ping_sent?: boolean;
   template_fallback_error?: string;
   error?: string;
 };
@@ -390,14 +397,13 @@ async function sendWhatsappOtp(
   const headers = { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" };
   let templateAttemptError = "";
 
-  // 1) Production Approved Authentication / Utility Template Path (works even outside 24h window)
-  //    Never uses hello_world for OTPs (hello_world carries no OTP parameter and does NOT open a 24h window).
+  // 1) Approved Authentication / Utility Template Path (delivers 24/7 even when 24h chat window is closed)
   const isRealOtp = /^\d{6}$/.test(codeOnly) && codeOnly !== "000000";
   if ((preferMode === "template" || (preferMode === "auto" && Boolean(tplName))) && (isRealOtp || preferMode === "template")) {
     if (!tplName) {
       return {
         ok: false,
-        error: "WHATSAPP_OTP_TEMPLATE_NAME is not configured (or is set to starter 'hello_world' which cannot carry an OTP). Set an approved Meta Authentication template name, or test using Direct 24h Text mode.",
+        error: "WHATSAPP_OTP_TEMPLATE_NAME is not configured (starter 'hello_world' cannot carry an OTP). Set an approved Meta Authentication template name, or test using Direct OTP mode.",
       };
     }
 
@@ -462,7 +468,6 @@ async function sendWhatsappOtp(
 
       const parsedTplErr = formatMetaGraphError(rTpl.status, dTpl, redactList);
       templateAttemptError = parsedTplErr.formatted;
-      // Only try body-only template variant if the error was parameter/component count mismatch
       if (![131008, 132000, 132012, 132018, 100].includes(Number(parsedTplErr.code || 0))) {
         break;
       }
@@ -481,8 +486,7 @@ async function sendWhatsappOtp(
     }
   }
 
-  // 2) Direct Text Delivery Path (identical payload structure to working normal WhatsApp alerts;
-  //    NEVER pre-blocked by local webhook cache — always sends to Meta and inspects real Meta response!)
+  // 2) Direct Text Delivery Path — NEVER blocked by local webhook state; always attempts Meta API directly!
   const rText = await fetch(url, {
     method: "POST",
     headers,
@@ -524,9 +528,33 @@ async function sendWhatsappOtp(
   }
 
   const parsedErr = formatMetaGraphError(rText.status, dText, redactList);
+
+  // Safeguard when Meta's 24h window expires on free test number (#131047) and no Auth template is configured:
+  // Send a starter hello_world wake-up ping so the user's WhatsApp buzzes immediately (replying "Hi" re-opens 24h),
+  // while returning ok: false so Telegram fallback still delivers the login OTP with zero lockout!
+  let wakeupPingSent = false;
+  if (parsedErr.isWindowClosed && !tplName) {
+    try {
+      const rPing = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          to: cleanPhone,
+          type: "template",
+          template: { name: "hello_world", language: { code: "en_US" } },
+        }),
+      });
+      wakeupPingSent = rPing.ok;
+    } catch {}
+  }
+
+  const wakeupNote = wakeupPingSent
+    ? " (Studio just sent a 'hello_world' wake-up ping to your WhatsApp — reply 'Hi' to it once to re-open instant text OTPs for 24h!)"
+    : "";
   const combinedErr = templateAttemptError
-    ? `Direct text failed (${parsedErr.formatted}) | Configured template "${tplName}" also failed (${templateAttemptError})`
-    : parsedErr.formatted;
+    ? `Direct text failed (${parsedErr.formatted})${wakeupNote} | Configured template "${tplName}" also failed (${templateAttemptError})`
+    : `${parsedErr.formatted}${wakeupNote}`;
 
   await recordWhatsappOutboundDiag({
     ok: false,
@@ -538,6 +566,7 @@ async function sendWhatsappOtp(
     meta_error_code: parsedErr.code,
     meta_error_subcode: parsedErr.subcode,
     fbtrace_id: parsedErr.fbtrace_id,
+    wakeup_ping_sent: wakeupPingSent,
     error: combinedErr,
   });
 
@@ -547,6 +576,7 @@ async function sendWhatsappOtp(
     meta_error_code: parsedErr.code,
     meta_error_subcode: parsedErr.subcode,
     fbtrace_id: parsedErr.fbtrace_id,
+    wakeup_ping_sent: wakeupPingSent,
     recipient: maskPhoneForDiag(cleanPhone),
     error: combinedErr,
   };
@@ -603,7 +633,6 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
           whDiag.display_phone_seen = String(val.metadata.display_phone_number);
         }
 
-        // Track async delivery receipts (sent / delivered / read / failed) to distinguish API acceptance from handset delivery!
         const statuses = Array.isArray(val?.statuses) ? val.statuses : [];
         for (const st of statuses) {
           const statusName = String(st?.status || "").toLowerCase();
@@ -723,7 +752,7 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
 
           if (/^(hi|hello|hey|start|otp|ping|test)\b/i.test(bodyTxt)) {
             await replyWa(
-              "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp channel is active! Your 24-hour Meta window is open — instant OTPs, video previews, upload alerts, and APPROVE / REJECT replies are ready."
+              "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp channel is active! Your 24-hour Meta window is refreshed — instant OTPs, video previews, upload alerts, and APPROVE / REJECT replies are ready."
             );
           }
         }
@@ -755,10 +784,6 @@ async function deliverFastOtp(opts: {
   );
   const tgChat = String(user.telegram_chat_id || stored.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
 
-  // Consistent OTP channel resolution:
-  // 1) Honor explicit per-user otp_channel ('whatsapp' | 'telegram' | 'both')
-  // 2) Otherwise if WhatsApp is configured + recipient phone exists (e.g. WHATSAPP_DEFAULT_ADMIN_PHONE on superadmin),
-  //    deliver to BOTH WhatsApp + Telegram when Telegram is also present (zero lockout risk!), or WhatsApp alone if Telegram is absent.
   const channel: "telegram" | "whatsapp" | "both" = pref.otp_channel
     ? pref.otp_channel
     : waPhone && waCredsReady
@@ -808,14 +833,16 @@ async function deliverFastOtp(opts: {
   const okItems = settled.filter((s) => s.ok);
   const waFailedItem = settled.find((s) => s.chan.startsWith("WhatsApp") && !s.ok);
 
+  // Zero-lockout guarantee: if user selected WhatsApp-only and Meta fails (e.g. 24h window closed),
+  // automatically deliver the OTP to Telegram backup so login is never blocked!
   if (!okItems.length && tgChat && channel === "whatsapp") {
     const cleanWaErr = redactWhatsappDiagText(waFailedItem?.err || "WhatsApp delivery failed", [code]);
     await telegram("sendMessage", {
       chat_id: tgChat,
-      text: `${richMsg}\n\n⚠️ WhatsApp OTP Error: ${cleanWaErr}`,
+      text: `${richMsg}\n\n⚠️ WhatsApp OTP Fallback Reason: ${cleanWaErr}`,
     });
     return {
-      delivered_via: `Telegram fallback (WhatsApp error: ${cleanWaErr.slice(0, 140)})`,
+      delivered_via: `Telegram backup (WhatsApp: ${cleanWaErr.slice(0, 140)})`,
       whatsapp_warning: cleanWaErr,
     };
   }
@@ -827,7 +854,7 @@ async function deliverFastOtp(opts: {
   }
 
   const viaLabel = okItems.map((s) => s.chan).join(" + ");
-  const warnSuffix = waFailedItem ? ` [⚠️ WhatsApp failed: ${redactWhatsappDiagText(waFailedItem.err, [code]).slice(0, 120)}]` : "";
+  const warnSuffix = waFailedItem ? ` [⚠️ WhatsApp note: ${redactWhatsappDiagText(waFailedItem.err, [code]).slice(0, 120)}]` : "";
   return {
     delivered_via: `${viaLabel}${warnSuffix}`,
     whatsapp_wamid: okItems.find((s) => s.wamid)?.wamid,
@@ -2017,8 +2044,13 @@ async function purgeStaleCloudinaryAssets(force = false) {
           const ytId = extractYoutubeVideoId(j.youtube_url || "");
           const nextTp = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : (oldTp.includes("cloudinary.com") ? "" : oldTp);
           const nextVp = oldVp.includes("cloudinary.com") ? String(j.youtube_url || j.instagram_url || "") : oldVp;
-          await db.from("jobs").update({ thumbnail_path: nextTp, video_path: nextVp }).eq("id", jid).catch(() => {});
-          healedDbThumbnails++;
+          try {
+            const { error: healErr } = await db
+              .from("jobs")
+              .update({ thumbnail_path: nextTp, video_path: nextVp })
+              .eq("id", jid);
+            if (!healErr) healedDbThumbnails++;
+          } catch {}
         }
       }
     }
@@ -2402,7 +2434,7 @@ async function generateIdea(body: any) {
       ? "Write in sharp, intelligent, natural everyday spoken Indian Hindi (Devanagari script) like India's top modern explainer creator — use natural Hindi terms ('ब्याज दर' NEVER 'सूद दर', 'नया लोन' NEVER 'नई लोन', Peppa = 'पेप्पा' NEVER 'पप्पा'), real verified logic (NEVER invent fake financial math, fake tax cuts, or false savings-rate claims!), and zero childish filler. NEVER include camera/screen cues ('Fast cut', 'Pop up', 'Screen shows', 'तेज कट', 'स्क्रीन पर')."
       : "Write in sharp, intelligent, natural conversational creator English — concrete verified facts, clear real-world cause-and-effect logic (NEVER invent fake math or unverified claims!), smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation').";
 
-  let baseIdeaPrompt =
+  const baseIdeaPrompt =
     targetKind === "editorial"
       ? `Write a rich, practical Editorial Rule (450-850 characters) for ${duration}s vertical YouTube Shorts & Instagram Reels in ${language}.
 User style goal: ${editorialSeed || "High-retention creator explainer: 2-second curiosity hook, step-by-step verified facts & concrete numbers, natural spoken human tone with accurate phonetic spelling and zero stage directions"}
@@ -2467,9 +2499,9 @@ Return ONLY valid JSON:
 {
   "topic": "Specific, scroll-stopping topic/headline under 95 chars",
   "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
-}` + regenPromptSuffix;
+}`;
 
-  const prompt = targetKind === "editorial" || baseIdeaPrompt.endsWith(regenPromptSuffix) ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
+  const prompt = targetKind === "editorial" ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
 
   const getKeyPool = (baseName: string): Array<{ num: number; val: string; key: string }> => {
     if (!baseName) return [];
@@ -3541,15 +3573,16 @@ async function overview(session?: any) {
         : finishedJobForCurrentGen.status === "uploaded"
         ? "Latest video published on YouTube"
         : "Ready for a new video";
-    db.from("state")
-      .upsert([
-        { key: "generation_status", value: "idle" },
-        { key: "generation_stage", value: stage },
-        { key: "generation_progress", value: "100" },
-        { key: "generation_active_meta", value: "" },
-      ])
-      .then(() => {})
-      .catch(() => {});
+    (async () => {
+      try {
+        await db.from("state").upsert([
+          { key: "generation_status", value: "idle" },
+          { key: "generation_stage", value: stage },
+          { key: "generation_progress", value: "100" },
+          { key: "generation_active_meta", value: "" },
+        ]);
+      } catch {}
+    })();
   }
 
   const isGeneratingLive = ["queued", "running"].includes(status);
@@ -4653,10 +4686,11 @@ async function buildFreshScheduledDispatchInputs(s: any) {
       guidance: "",
       updated_at: new Date().toISOString(),
     };
-    await db
-      .from("app_settings")
-      .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() })
-      .catch(() => {});
+    try {
+      await db
+        .from("app_settings")
+        .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() });
+    } catch {}
   } else if (isCreativeOrStory && (sched?.topic_mode !== "manual" || manualCovered || bgCovered)) {
     const cleanGuid = hasLockedBeatOutline ? "" : rawGuidance;
     nextStoryBg = rawBg || rawManual || (aiFilm ? "Original 9:16 Cinematic Short Film" : "Heart-touching Indian motivational story");
@@ -6824,7 +6858,7 @@ Deno.serve(async (req) => {
         telegramWebhookError = safeError(e);
       }
 
-      // Live Meta WhatsApp Cloud API End-to-End Probe (Phone ID, Display Sender, WABA Subscribed Apps, Template & Credential Sync!)
+      // Live Meta WhatsApp Cloud API End-to-End Probe (Phone ID, Token Permanence/Expiry, WABA Subscribed Apps, Template & Sync!)
       const vaultWaToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || "").trim();
       const envWaToken = env("WHATSAPP_ACCESS_TOKEN");
       const waToken = vaultWaToken || envWaToken;
@@ -6859,7 +6893,7 @@ Deno.serve(async (req) => {
 
       const waCredMismatchWarnings: string[] = [];
       if (vaultWaToken && envWaToken && vaultWaToken !== envWaToken) {
-        waCredMismatchWarnings.push("WHATSAPP_ACCESS_TOKEN differs between Studio Vault and Supabase Edge env (Click 'Sync Studio ↔ GitHub & Edge').");
+        waCredMismatchWarnings.push("WHATSAPP_ACCESS_TOKEN differs between Studio Vault and Supabase Edge env — click 'Sync Studio ↔ GitHub & Edge'.");
       }
       if (vaultWaPhoneId && envWaPhoneId && vaultWaPhoneId !== envWaPhoneId) {
         waCredMismatchWarnings.push(`WHATSAPP_PHONE_NUMBER_ID differs between Studio Vault (${vaultWaPhoneId}) and Supabase Edge env (${envWaPhoneId}).`);
@@ -6873,6 +6907,8 @@ Deno.serve(async (req) => {
       let whatsappVerifiedName = "";
       let whatsappQuality = "";
       let whatsappLiveError = "";
+      let whatsappTokenTypeLabel = "";
+      let whatsappTokenPermanent: boolean | null = null;
       let whatsappWabaSubscribed: boolean | null = null;
       let whatsappWabaSubError = "";
       let whatsappTemplateStatus = "";
@@ -6881,13 +6917,19 @@ Deno.serve(async (req) => {
         if (!/^\d{10,22}$/.test(waPhoneId)) {
           whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID looks like a phone number instead of Meta's 15-digit numeric Phone Number ID.";
         } else {
-          try {
-            const waRes = await fetch(
-              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating,platform_type,code_verification_status`,
+          const [phoneProbe, debugProbe] = await Promise.allSettled([
+            fetch(
+              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating`,
               { headers: { Authorization: `Bearer ${waToken}` } }
-            );
-            const waData = await waRes.json().catch(() => ({}));
-            if (waRes.ok && waData?.id) {
+            ).then(async (r) => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) })),
+            fetch(
+              `https://graph.facebook.com/${waVer}/debug_token?input_token=${encodeURIComponent(waToken)}&access_token=${encodeURIComponent(waToken)}`
+            ).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) })),
+          ]);
+
+          if (phoneProbe.status === "fulfilled") {
+            const { ok: rOk, status: rStatus, body: waData } = phoneProbe.value;
+            if (rOk && waData?.id) {
               whatsappLiveOk = true;
               whatsappDisplayPhone = String(waData.display_phone_number || "");
               whatsappVerifiedName = String(waData.verified_name || "");
@@ -6899,10 +6941,32 @@ Deno.serve(async (req) => {
                 );
               }
             } else {
-              whatsappLiveError = formatMetaGraphError(waRes.status, waData, [waToken]).formatted;
+              whatsappLiveError = formatMetaGraphError(rStatus, waData, [waToken]).formatted;
             }
-          } catch (we) {
-            whatsappLiveError = safeError(we);
+          } else {
+            whatsappLiveError = safeError(phoneProbe.reason);
+          }
+
+          // Inspect token permanence so a 24-hour Temporary Step-1 token never silently expires without warning!
+          if (debugProbe.status === "fulfilled" && debugProbe.value.ok && debugProbe.value.body?.data) {
+            const dbg = debugProbe.value.body.data;
+            const expEpoch = Number(dbg.expires_at || 0);
+            const tokType = String(dbg.type || "").toUpperCase();
+            if (expEpoch === 0) {
+              whatsappTokenPermanent = true;
+              whatsappTokenTypeLabel = tokType === "SYSTEM_USER" ? "Permanent System User Token" : "Permanent Token (Never Expires)";
+            } else if (expEpoch > 0) {
+              whatsappTokenPermanent = false;
+              const hrsLeft = Math.max(0, (expEpoch * 1000 - Date.now()) / 3600_000);
+              whatsappTokenTypeLabel = hrsLeft > 0
+                ? `Temporary Token (${hrsLeft.toFixed(1)}h left)`
+                : "Temporary Token (Expired)";
+              if (hrsLeft < 48) {
+                waCredMismatchWarnings.push(
+                  `Your current WHATSAPP_ACCESS_TOKEN expires in ${hrsLeft.toFixed(1)} hours (Meta Step 1 tokens last ~24h). To make WhatsApp permanent forever, generate a System User Token (Expiry: Never) in Meta Business Settings → System Users and save it here once.`
+                );
+              }
+            }
           }
 
           if (waWabaId && /^\d{8,24}$/.test(waWabaId)) {
@@ -6943,10 +7007,17 @@ Deno.serve(async (req) => {
       }
 
       let active24hCount = 0;
+      let defaultPhoneWindowHoursLeft: number | null = null;
       try {
         const wm = JSON.parse(winRow?.data?.value || "{}");
         const cutoff24 = Date.now() - 24 * 3600_000;
         active24hCount = Object.values(wm).filter((iso: any) => new Date(String(iso)).getTime() > cutoff24).length;
+        if (waDefaultPhone && wm[waDefaultPhone]) {
+          const lastInMs = new Date(String(wm[waDefaultPhone])).getTime();
+          if (Number.isFinite(lastInMs) && lastInMs > cutoff24) {
+            defaultPhoneWindowHoursLeft = Number(((lastInMs + 24 * 3600_000 - Date.now()) / 3600_000).toFixed(1));
+          }
+        }
       } catch {}
       const { count: userCount } = await db.from("admin_users").select("id", { count: "exact", head: true });
       const { count: uploadedCount } = await db.from("jobs").select("id", { count: "exact", head: true }).eq("status", "uploaded");
@@ -6954,6 +7025,21 @@ Deno.serve(async (req) => {
 
       const youtubeStudioOk = Boolean(storedKeys.YOUTUBE_TOKEN_JSON && storedKeys.YOUTUBE_CLIENT_SECRETS_JSON);
       const youtubeGhOk = gh.secretNames.has("YOUTUBE_TOKEN_JSON") && gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON");
+      const hasLocalYtToken = Boolean(storedKeys.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON"));
+      let youtubeLiveOk = true;
+      let youtubeLiveError = "";
+      if (hasLocalYtToken) {
+        try {
+          await getYoutubeAccessToken();
+          youtubeLiveOk = true;
+        } catch (ytErr) {
+          youtubeLiveOk = false;
+          youtubeLiveError = safeError(ytErr);
+        }
+      } else if (!youtubeGhOk) {
+        youtubeLiveOk = false;
+        youtubeLiveError = "YOUTUBE_TOKEN_JSON is not configured yet.";
+      }
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
@@ -6968,7 +7054,7 @@ Deno.serve(async (req) => {
         anthropic: gh.secretNames.has("ANTHROPIC_API_KEY") || Boolean(storedKeys.ANTHROPIC_API_KEY),
         tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
         elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
-        youtube: youtubeStudioOk || youtubeGhOk || (uploadedCount || 0) > 0,
+        youtube: hasLocalYtToken ? youtubeLiveOk : (youtubeGhOk || (uploadedCount || 0) > 0),
         instagram:
           Boolean(storedKeys.INSTAGRAM_ACCOUNT_ID || gh.secretNames.has("INSTAGRAM_ACCOUNT_ID")) &&
           Boolean(storedKeys.INSTAGRAM_ACCESS_TOKEN || gh.secretNames.has("INSTAGRAM_ACCESS_TOKEN")),
@@ -7151,6 +7237,8 @@ Deno.serve(async (req) => {
         details: {
           __catalog: catalog,
           __edge_sync_connected: liveEdge.apiConnected,
+          __youtube_live_ok: youtubeLiveOk,
+          __youtube_live_error: youtubeLiveError,
           __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
           __whatsapp_verify_token_hint:
             storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
@@ -7162,9 +7250,12 @@ Deno.serve(async (req) => {
           __whatsapp_quality: whatsappQuality,
           __whatsapp_live_error: whatsappLiveError,
           __whatsapp_token_configured: Boolean(waToken),
+          __whatsapp_token_permanent: whatsappTokenPermanent,
+          __whatsapp_token_type_label: whatsappTokenTypeLabel,
           __whatsapp_phone_id_hint: waPhoneId ? `${waPhoneId.slice(0, 4)}…${waPhoneId.slice(-4)}` : "",
           __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone}` : "",
           __whatsapp_active_24h_count: active24hCount,
+          __whatsapp_window_hours_left: defaultPhoneWindowHoursLeft,
           __whatsapp_waba_id_hint: waWabaId ? `${waWabaId.slice(0, 4)}…${waWabaId.slice(-4)}` : "",
           __whatsapp_waba_subscribed: whatsappWabaSubscribed,
           __whatsapp_waba_sub_error: whatsappWabaSubError,
@@ -7235,7 +7326,11 @@ Deno.serve(async (req) => {
       if (!subRes.ok || !subData?.success) {
         return json({ ok: false, error: formatMetaGraphError(subRes.status, subData, [waToken]).formatted }, 400);
       }
-      return json({ ok: true, message: `Subscribed WABA (${wabaId}) to Meta App webhook events (messages & delivery statuses)!` });
+      if (body.waba_id) {
+        stored.WHATSAPP_BUSINESS_ACCOUNT_ID = wabaId;
+        await db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(stored) });
+      }
+      return json({ ok: true, message: `Subscribed WABA (${wabaId}) to Meta App webhook events (messages & delivery receipts)!` });
     }
     if (action === "test_whatsapp_config") {
       requireSuperadmin(session);
