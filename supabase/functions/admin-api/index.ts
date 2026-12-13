@@ -1773,8 +1773,13 @@ async function purgeStaleCloudinaryAssets(force = false) {
           const ytId = extractYoutubeVideoId(j.youtube_url || "");
           const nextTp = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : (oldTp.includes("cloudinary.com") ? "" : oldTp);
           const nextVp = oldVp.includes("cloudinary.com") ? String(j.youtube_url || j.instagram_url || "") : oldVp;
-          await db.from("jobs").update({ thumbnail_path: nextTp, video_path: nextVp }).eq("id", jid).catch(() => {});
-          healedDbThumbnails++;
+          try {
+            const { error: healErr } = await db
+              .from("jobs")
+              .update({ thumbnail_path: nextTp, video_path: nextVp })
+              .eq("id", jid);
+            if (!healErr) healedDbThumbnails++;
+          } catch {}
         }
       }
     }
@@ -3297,15 +3302,16 @@ async function overview(session?: any) {
         : finishedJobForCurrentGen.status === "uploaded"
         ? "Latest video published on YouTube"
         : "Ready for a new video";
-    db.from("state")
-      .upsert([
-        { key: "generation_status", value: "idle" },
-        { key: "generation_stage", value: stage },
-        { key: "generation_progress", value: "100" },
-        { key: "generation_active_meta", value: "" },
-      ])
-      .then(() => {})
-      .catch(() => {});
+    (async () => {
+      try {
+        await db.from("state").upsert([
+          { key: "generation_status", value: "idle" },
+          { key: "generation_stage", value: stage },
+          { key: "generation_progress", value: "100" },
+          { key: "generation_active_meta", value: "" },
+        ]);
+      } catch {}
+    })();
   }
 
   const isGeneratingLive = ["queued", "running"].includes(status);
@@ -4409,10 +4415,11 @@ async function buildFreshScheduledDispatchInputs(s: any) {
       guidance: "",
       updated_at: new Date().toISOString(),
     };
-    await db
-      .from("app_settings")
-      .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() })
-      .catch(() => {});
+    try {
+      await db
+        .from("app_settings")
+        .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() });
+    } catch {}
   } else if (isCreativeOrStory && (sched?.topic_mode !== "manual" || manualCovered || bgCovered)) {
     const cleanGuid = hasLockedBeatOutline ? "" : rawGuidance;
     nextStoryBg = rawBg || rawManual || (aiFilm ? "Original 9:16 Cinematic Short Film" : "Heart-touching Indian motivational story");
@@ -6629,6 +6636,21 @@ Deno.serve(async (req) => {
 
       const youtubeStudioOk = Boolean(storedKeys.YOUTUBE_TOKEN_JSON && storedKeys.YOUTUBE_CLIENT_SECRETS_JSON);
       const youtubeGhOk = gh.secretNames.has("YOUTUBE_TOKEN_JSON") && gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON");
+      const hasLocalYtToken = Boolean(storedKeys.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON"));
+      let youtubeLiveOk = true;
+      let youtubeLiveError = "";
+      if (hasLocalYtToken) {
+        try {
+          await getYoutubeAccessToken();
+          youtubeLiveOk = true;
+        } catch (ytErr) {
+          youtubeLiveOk = false;
+          youtubeLiveError = safeError(ytErr);
+        }
+      } else if (!youtubeGhOk) {
+        youtubeLiveOk = false;
+        youtubeLiveError = "YOUTUBE_TOKEN_JSON is not configured yet.";
+      }
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
@@ -6643,7 +6665,7 @@ Deno.serve(async (req) => {
         anthropic: gh.secretNames.has("ANTHROPIC_API_KEY") || Boolean(storedKeys.ANTHROPIC_API_KEY),
         tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
         elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
-        youtube: youtubeStudioOk || youtubeGhOk || (uploadedCount || 0) > 0,
+        youtube: hasLocalYtToken ? youtubeLiveOk : (youtubeGhOk || (uploadedCount || 0) > 0),
         instagram:
           Boolean(storedKeys.INSTAGRAM_ACCOUNT_ID || gh.secretNames.has("INSTAGRAM_ACCOUNT_ID")) &&
           Boolean(storedKeys.INSTAGRAM_ACCESS_TOKEN || gh.secretNames.has("INSTAGRAM_ACCESS_TOKEN")),
@@ -6826,6 +6848,8 @@ Deno.serve(async (req) => {
         details: {
           __catalog: catalog,
           __edge_sync_connected: liveEdge.apiConnected,
+          __youtube_live_ok: youtubeLiveOk,
+          __youtube_live_error: youtubeLiveError,
           __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
           __whatsapp_verify_token_hint:
             storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
