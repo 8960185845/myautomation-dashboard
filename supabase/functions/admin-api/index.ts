@@ -1292,7 +1292,6 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
         body: JSON.stringify({ ref: env("GITHUB_BRANCH", "main"), inputs: withTp }),
       }
     );
-    // Graceful fallback if user hasn't pushed updated workflow YAML with `traceparent` input yet!
     if (response.status === 422 && tp) {
       response = await fetch(
         `https://api.github.com/repos/${env("GITHUB_OWNER")}/${env("GITHUB_REPOSITORY")}/actions/workflows/${workflow}/dispatches`,
@@ -6671,11 +6670,16 @@ async function resolveLogicMonitorOtlpConfig() {
 class EdgeTraceSession {
   traceId: string;
   rootSpanId: string;
+  parentSpanId: string;
+  actionName = "http.post";
+  username = "";
+  flushedManually = false;
   spans: OtelSpanRecord[] = [];
 
   constructor(incomingTraceparent: string | null) {
     const parsed = parseTraceparentHeader(incomingTraceparent);
     this.traceId = parsed.traceId || genHexId(16);
+    this.parentSpanId = parsed.parentSpanId || "";
     this.rootSpanId = genHexId(8);
   }
 
@@ -6691,7 +6695,7 @@ class EdgeTraceSession {
     kind = 1
   ): Promise<T> {
     const spanId = genHexId(8);
-    const startNs = `${Date.now()}000000`;
+    const startMs = Date.now();
     const attrMap: Record<string, unknown> = { ...attrs };
     let status: { code: number; message?: string } = { code: 1 };
     try {
@@ -6702,27 +6706,27 @@ class EdgeTraceSession {
       status = { code: 2, message: safeError(err) };
       throw err;
     } finally {
-      const endNs = `${Math.max(Date.now(), Number(startNs.slice(0, -6)) + 1)}000000`;
+      const endMs = Math.max(Date.now(), startMs + 1);
       this.spans.push({
         traceId: this.traceId,
         spanId,
-        ...(parentSpanId ? { parentSpanId } : { parentSpanId: this.rootSpanId }),
+        parentSpanId: parentSpanId || this.rootSpanId,
         name,
         kind,
-        startTimeUnixNano: startNs,
-        endTimeUnixNano: endNs,
+        startTimeUnixNano: `${startMs}000000`,
+        endTimeUnixNano: `${endMs}000000`,
         attributes: Object.entries(attrMap).map(([k, v]) => toOtlpAttr(k, v)),
         status,
       });
     }
   }
 
-  recordRootSpan(name: string, startMs: number, parentSpanId: string, attrs: Record<string, unknown>, statusCode: number, errMsg = "") {
+  recordRootSpan(name: string, startMs: number, attrs: Record<string, unknown>, statusCode: number, errMsg = "") {
     const endMs = Math.max(Date.now(), startMs + 1);
     this.spans.push({
       traceId: this.traceId,
       spanId: this.rootSpanId,
-      ...(parentSpanId ? { parentSpanId } : {}),
+      ...(this.parentSpanId ? { parentSpanId: this.parentSpanId } : {}),
       name,
       kind: 2,
       startTimeUnixNano: `${startMs}000000`,
@@ -6796,65 +6800,13 @@ class EdgeTraceSession {
 
 let activeEdgeTrace: EdgeTraceSession | null = null;
 
-Deno.serve(async (req) => {
+async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession): Promise<Response> {
   const incomingOrigin = req.headers.get("origin");
   activeReqOrigin = isAllowedRequestOrigin(incomingOrigin)
     ? incomingOrigin!.trim().replace(/\/+$/, "")
     : primaryOrigin;
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: getCorsHeaders() });
   const reqUrl = new URL(req.url);
-  const reqStartMs = Date.now();
-  const incomingTp = req.headers.get("traceparent");
-  const parentParsed = parseTraceparentHeader(incomingTp);
-  const traceSess = new EdgeTraceSession(incomingTp);
-  activeEdgeTrace = traceSess;
-  if (parentParsed.parentSpanId) {
-    // Also emit the browser UI client span (`arshad-studio-ui` -> `edge.<action>`) so LogicMonitor draws the full UI -> Edge -> Worker waterfall without exposing the Bearer token in the browser!
-    const uiEndNs = `${reqStartMs}000000`;
-    const uiStartNs = `${Math.max(0, reqStartMs - 12)}000000`;
-    traceSess.spans.push({
-      traceId: traceSess.traceId,
-      spanId: parentParsed.parentSpanId,
-      name: "ui.dashboard_request",
-      kind: 3,
-      startTimeUnixNano: uiStartNs,
-      endTimeUnixNano: uiEndNs,
-      attributes: [
-        toOtlpAttr("component", "arshad-studio-dashboard-ui"),
-        toOtlpAttr("http.url", reqUrl.pathname),
-      ],
-      status: { code: 1 },
-    });
-  }
-  let spanActionName = reqUrl.searchParams.get("webhook") ? `webhook.${reqUrl.searchParams.get("webhook")}` : "http.post";
-  let spanUser = "";
-  const finalizeTrace = async (res: Response, errMsg = "") => {
-    try {
-      if (spanActionName !== "test_logicmonitor_traces") {
-        traceSess.recordRootSpan(
-          `edge.${spanActionName}`,
-          reqStartMs,
-          parentParsed.parentSpanId,
-          {
-            "http.method": req.method,
-            "http.status_code": res.status,
-            "studio.action": spanActionName,
-            ...(spanUser ? { "studio.user": spanUser } : {}),
-          },
-          res.status,
-          errMsg
-        );
-        const p = traceSess.flush();
-        if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
-          (globalThis as any).EdgeRuntime.waitUntil(p);
-        } else {
-          await p;
-        }
-      }
-    } catch {}
-    if (activeEdgeTrace === traceSess) activeEdgeTrace = null;
-    return res;
-  };
 
   if (reqUrl.searchParams.get("webhook") === "whatsapp") {
     return await handleWhatsappWebhook(req, reqUrl);
@@ -6874,31 +6826,31 @@ Deno.serve(async (req) => {
       );
     }
     const action = String(body.action || "");
-    if (action) spanActionName = action;
+    if (action) traceSess.actionName = action;
 
     if (action === "cron_tick") {
       const expectedCron = env("CRON_SECRET");
       const providedCron = req.headers.get("x-cron-secret") || "";
       if (!expectedCron || !secureEqual(providedCron, expectedCron)) {
-        return await finalizeTrace(json({ error: "Invalid cron secret." }, 401);
+        return json({ error: "Invalid cron secret." }, 401);
       }
-      return await finalizeTrace(json(await handleCronTick()));
+      return json(await handleCronTick());
     }
 
-    if (!isAllowedRequestOrigin(req.headers.get("origin"))) return await finalizeTrace(json({ error: "Origin not allowed. Add your domain to ALLOWED_ORIGIN." }, 403);
+    if (!isAllowedRequestOrigin(req.headers.get("origin"))) return json({ error: "Origin not allowed. Add your domain to ALLOWED_ORIGIN." }, 403);
 
-    body.__device_hash = await hmac(`${String(body.device?.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET")));
+    body.__device_hash = await hmac(`${String(body.device?.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET"));
     if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
     if (action === "verify_otp") return verifyOtp(body, req);
 
     const session: any = await authenticate(req, body.device || {});
-    if (!session) return await finalizeTrace(json({ error: "Session expired or signed in elsewhere. Login again.", force_logout: true }, 401);
-    if (session.__suspended) return await finalizeTrace(json({ error: session.reason || "Account suspended.", force_logout: true }, 403), "Account suspended");
-    spanUser = String(session.user?.username || "");
+    if (!session) return json({ error: "Session expired or signed in elsewhere. Login again.", force_logout: true }, 401);
+    if (session.__suspended) return json({ error: session.reason || "Account suspended.", force_logout: true }, 403);
+    traceSess.username = String(session.user?.username || "");
 
     if (action === "logout") {
       await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", session.id);
-      return await finalizeTrace(json({ ok: true });
+      return json({ ok: true });
     }
     if (action === "me") {
       const [tzCfg, auditRet, idleCfg] = await Promise.all([
@@ -6907,7 +6859,7 @@ Deno.serve(async (req) => {
         getUserIdleSeconds(String(session.user?.id || "")),
       ]);
       const liveMins = idleCfg?.minutes || session.session_timeout_minutes || 45;
-      return await finalizeTrace(json({
+      return json({
         user: session.user,
         timezone: session.user?.timezone || tzCfg.default_timezone || "Asia/Kolkata",
         default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
@@ -6917,35 +6869,35 @@ Deno.serve(async (req) => {
       });
     }
     if (action === "generate_idea") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await generateIdea(body)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await generateIdea(body));
     }
     if (action === "sync_youtube_channel") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await syncYoutubeChannel()));
+      return json(await syncYoutubeChannel());
     }
     if (action === "youtube_oauth_url") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await buildYoutubeOauthUrl()));
+      return json(await buildYoutubeOauthUrl());
     }
     if (action === "youtube_oauth_exchange") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await exchangeYoutubeOauthCode(body, session, req)));
+      return json(await exchangeYoutubeOauthCode(body, session, req));
     }
     if (action === "clear_failed_jobs") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await clearFailedJobs()));
+      return json(await clearFailedJobs());
     }
     if (action === "cleanup_cloudinary") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await purgeStaleCloudinaryAssets(true)));
+      return json(await purgeStaleCloudinaryAssets(true));
     }
     if (action === "list_users") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await listUsers()));
+      return json(await listUsers());
     }
-    if (action === "create_user") return await finalizeTrace(json(await createUser(body, session, req)));
-    if (action === "update_user" || action === "update_user_role") return await finalizeTrace(json(await updateUser(body, session, req)));
+    if (action === "create_user") return json(await createUser(body, session, req));
+    if (action === "update_user" || action === "update_user_role") return json(await updateUser(body, session, req));
     if (action === "set_session_timeout") {
       requireSuperadmin(session);
       const minutes = Math.max(5, Math.min(720, Math.round(Number(body.minutes || 15))));
@@ -6962,19 +6914,19 @@ Deno.serve(async (req) => {
         cfg.users[String(body.user_id)] = minutes;
       }
       await db.from("state").upsert({ key: "admin_session_timeouts", value: JSON.stringify(cfg) });
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         default_session_timeout_minutes: cfg.default_minutes,
         message: `Session timeout set to ${minutes}m (${scope}).`,
       });
     }
-    if (action === "delete_user") return await finalizeTrace(json(await deleteUser(body, session, req)));
-    if (action === "reset_user_password") return await finalizeTrace(json(await resetUserPassword(body, session, req)));
-    if (action === "request_password_otp") return await finalizeTrace(json(await requestPasswordOtp(body, session, req)));
-    if (action === "change_own_password") return await finalizeTrace(json(await changeOwnPassword(body, session, req)));
-    if (action === "save_provider_keys") return await finalizeTrace(json(await saveProviderKeys(body, session, req)));
+    if (action === "delete_user") return json(await deleteUser(body, session, req));
+    if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
+    if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
+    if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
+    if (action === "save_provider_keys") return json(await saveProviderKeys(body, session, req));
     if (action === "delete_secret") {
-      return await finalizeTrace(json(await deleteEverywhereSecret(String(body.key_name || ""), session, req)));
+      return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
     }
     if (action === "set_user_timezone") {
       const tz = safeTimeZone(body.timezone, "Asia/Kolkata");
@@ -6997,18 +6949,18 @@ Deno.serve(async (req) => {
       }
       await db.from("state").upsert({ key: "admin_user_timezones", value: JSON.stringify(cfg) });
       await audit(req, session.user, "timezone_updated", true, body.device || {}, `Timezone -> ${tz} (${scope})`);
-      return await finalizeTrace(json({ ok: true, timezone: tz, default_timezone: cfg.default_timezone, message: `Timezone updated to ${tz} (${scope}).` });
+      return json({ ok: true, timezone: tz, default_timezone: cfg.default_timezone, message: `Timezone updated to ${tz} (${scope}).` });
     }
     if (action === "set_audit_retention") {
       requireSuperadmin(session);
-      const days = Math.max(1, Math.min(365, Math.round(Number(body.retention_days || 3)))));
+      const days = Math.max(1, Math.min(365, Math.round(Number(body.retention_days || 3))));
       const autoPurge = body.auto_purge !== false;
       await db.from("state").upsert({
         key: "admin_audit_retention",
         value: JSON.stringify({ retention_days: days, auto_purge: autoPurge, last_purged_at: new Date().toISOString() }),
       });
       const purged = autoPurge ? await purgeSecurityAuditLogs(days, false) : { deleted: 0 };
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         retention: { retention_days: days, auto_purge: autoPurge },
         deleted: purged.deleted,
@@ -7020,7 +6972,7 @@ Deno.serve(async (req) => {
     if (action === "purge_security_audit") {
       requireSuperadmin(session);
       const clearAll = Boolean(body.clear_all);
-      const days = Math.max(1, Math.min(365, Math.round(Number(body.days || 3)))));
+      const days = Math.max(1, Math.min(365, Math.round(Number(body.days || 3))));
       const res = await purgeSecurityAuditLogs(days, clearAll);
       await audit(
         req,
@@ -7030,7 +6982,7 @@ Deno.serve(async (req) => {
         body.device || {},
         clearAll ? `Cleared all audit logs (${res.deleted})` : `Purged logs older than ${days}d (${res.deleted})`
       );
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         deleted: res.deleted,
         message: clearAll
@@ -7040,11 +6992,11 @@ Deno.serve(async (req) => {
     }
     if (action === "security_audit") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await securityAudit(body)));
+      return json(await securityAudit(body));
     }
     if (action === "save_schedule") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await saveSchedule(body, session)));
+      return json(await saveSchedule(body, session));
     }
     if (action === "delete_schedule_history") {
       const delRes = await deleteScheduleHistory(body, session);
@@ -7054,30 +7006,30 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       const s = await getSettings();
       const freshSchedInputs = await buildFreshScheduledDispatchInputs(s);
-      return await finalizeTrace(json(await dispatch(freshSchedInputs, "Scheduled daily run", session.user)));
+      return json(await dispatch(freshSchedInputs, "Scheduled daily run", session.user));
     }
 
     if (action === "cancel_queue") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await cancelActiveQueue(session, req, body.device || {})));
+      return json(await cancelActiveQueue(session, req, body.device || {}));
     }
     if (action === "manual_youtube_upload_init") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await manualYoutubeUploadInit(body, req)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await manualYoutubeUploadInit(body, req));
     }
     if (action === "manual_youtube_upload_complete") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await manualYoutubeUploadComplete(body, session.user)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await manualYoutubeUploadComplete(body, session.user));
     }
     if (action === "manual_upload_signature") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await manualUploadSignature()));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await manualUploadSignature());
     }
     if (action === "manual_upload_complete") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await completeManualUpload(body, session.user)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await completeManualUpload(body, session.user));
     }
-    if (action === "overview") return await finalizeTrace(json(await overview(session)));
+    if (action === "overview") return json(await overview(session));
     if (action === "history") {
       const [jobsRes, scheduleHistory, dispatchRecRow, schedIdsRow, settingRow, usageRes] = await Promise.all([
         db.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
@@ -7232,7 +7184,7 @@ Deno.serve(async (req) => {
           : enrichedJobs;
       const visibleSchedForUser = session.user.role === "superadmin" ? enrichedScheduleHistory : [];
 
-      return await finalizeTrace(json({ jobs: visibleJobsForUser, schedule_history: visibleSchedForUser });
+      return json({ jobs: visibleJobsForUser, schedule_history: visibleSchedForUser });
     }
 
     if (action === "sync_all_secrets") {
@@ -7244,7 +7196,7 @@ Deno.serve(async (req) => {
       ]);
       let previouslySynced = new Set<string>();
       try {
-        previouslySynced = new Set(JSON.parse(syncedRow.data?.value || "[]")));
+        previouslySynced = new Set(JSON.parse(syncedRow.data?.value || "[]"));
       } catch {}
 
       const pruned: string[] = [];
@@ -7305,7 +7257,7 @@ Deno.serve(async (req) => {
       if (pushedSupabaseEdge.length) parts.push(`${pushedSupabaseEdge.length} to Supabase Edge Secrets`);
       if (!mgmt.ready) parts.push(`Add SUPABASE_ACCESS_TOKEN (sbp_...) once to also sync Supabase Edge Function Secrets`);
 
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         pruned,
         synced: pushedGithub,
@@ -7314,31 +7266,31 @@ Deno.serve(async (req) => {
       });
     }
 
-    if (action === "analytics") return await finalizeTrace(json(await analytics(body)));
-    if (action === "youtube_analytics") return await finalizeTrace(json(await youtubeAnalytics()));
-    if (action === "instagram_analytics") return await finalizeTrace(json(await instagramAnalytics()));
+    if (action === "analytics") return json(await analytics(body));
+    if (action === "youtube_analytics") return json(await youtubeAnalytics());
+    if (action === "instagram_analytics") return json(await instagramAnalytics());
     if (action === "sync_instagram_account") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await syncInstagramAccount()));
+      return json(await syncInstagramAccount());
     }
     if (action === "update_instagram_media") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await updateInstagramMedia(body)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await updateInstagramMedia(body));
     }
     if (action === "delete_instagram_media") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await deleteInstagramMedia(body, session)));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await deleteInstagramMedia(body, session));
     }
     if (action === "publish_instagram") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await publishInstagramJob(String(body.job_id || ""))));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await publishInstagramJob(String(body.job_id || "")));
     }
     if (action === "approve_and_upload") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
-      return await finalizeTrace(json(await approveAndUploadJob(String(body.job_id || ""))));
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      return json(await approveAndUploadJob(String(body.job_id || "")));
     }
     if (action === "test_instagram_token") {
-      return await finalizeTrace(json(await testInstagramToken()));
+      return json(await testInstagramToken());
     }
 
     if (action === "preview_voice") {
@@ -7359,7 +7311,7 @@ Deno.serve(async (req) => {
         if (kv && !elKeyPool.includes(kv)) elKeyPool.push(kv);
       }
       if (!elKeyPool.length) {
-        return await finalizeTrace(json({ ok: false, fallback: "browser", error: "ELEVENLABS_API_KEY is not configured in Secrets." }, 400);
+        return json({ ok: false, fallback: "browser", error: "ELEVENLABS_API_KEY is not configured in Secrets." }, 400);
       }
 
       let elVoiceId = rawId;
@@ -7371,13 +7323,13 @@ Deno.serve(async (req) => {
           .eq("id", Number(rawId))
           .maybeSingle();
         if (!profile?.voice_id) {
-          return await finalizeTrace(json({ ok: false, error: "Voice profile not found." }, 404);
+          return json({ ok: false, error: "Voice profile not found." }, 404);
         }
         elVoiceId = String(profile.voice_id).trim();
         voiceName = String(profile.name || elVoiceId);
       }
       if (!elVoiceId) {
-        return await finalizeTrace(json({ ok: false, error: "Select an ElevenLabs voice first." }, 400);
+        return json({ ok: false, error: "Select an ElevenLabs voice first." }, 400);
       }
 
       // 1) Zero-credit official ElevenLabs preview_url across `ELEVENLABS_API_KEY` -> `_2`..`_5`
@@ -7387,9 +7339,9 @@ Deno.serve(async (req) => {
             headers: { "xi-api-key": kTry, Accept: "application/json" },
           });
           if (metaRes.ok) {
-            const meta = await metaRes.json().catch(() => ({})));
+            const meta = await metaRes.json().catch(() => ({}));
             if (meta?.preview_url) {
-              return await finalizeTrace(json({
+              return json({
                 ok: true,
                 mode: "preview_url",
                 voice_name: meta.name || voiceName,
@@ -7430,14 +7382,14 @@ Deno.serve(async (req) => {
         lastPreviewErr = `HTTP ${rTry.status}: ${errTxt.slice(0, 120)}`;
       }
       if (!ttsRes || !ttsRes.ok) {
-        return await finalizeTrace(json({ ok: false, error: `ElevenLabs preview failed (${lastPreviewErr})` }, 400);
+        return json({ ok: false, error: `ElevenLabs preview failed (${lastPreviewErr})` }, 400);
       }
-      const audioBytes = new Uint8Array(await ttsRes.arrayBuffer()));
+      const audioBytes = new Uint8Array(await ttsRes.arrayBuffer());
       let bin = "";
       for (let i = 0; i < audioBytes.length; i += 8192) {
         bin += String.fromCharCode(...audioBytes.subarray(i, i + 8192));
       }
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         mode: "tts",
         voice_name: voiceName,
@@ -7448,7 +7400,7 @@ Deno.serve(async (req) => {
     }
     if (action === "voices") {
       const { data = [] } = await db.from("voice_profiles").select("*").order("language").order("name");
-      return await finalizeTrace(json({
+      return json({
         voices: [
           { id: "multi-auto", name: "🎭 Multi-Character Auto Cast (Distinct Voice Per Character + Narrator)", language: "Multilingual", provider: "Free Cinema Ensemble" },
           { id: "en-in", name: "English India · Neerja (Expressive Female)", language: "English", provider: "Free Indian Neural" },
@@ -7467,36 +7419,36 @@ Deno.serve(async (req) => {
       });
     }
     if (action === "add_voice") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       const name = String(body.name || "").trim().slice(0, 60);
       const voiceId = String(body.voice_id || "").trim().slice(0, 100);
       const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
-      if (!name || !voiceId) return await finalizeTrace(json({ error: "Voice name and ElevenLabs voice ID are required." }, 400);
+      if (!name || !voiceId) return json({ error: "Voice name and ElevenLabs voice ID are required." }, 400);
       const { error } = await db.from("voice_profiles").insert({ name, language, voice_id: voiceId, created_at: new Date().toISOString() });
       if (error) throw error;
-      return await finalizeTrace(json({ ok: true });
+      return json({ ok: true });
     }
     if (action === "update_voice") {
-      if (!canWrite(session.user.role)) return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
+      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
       const id = Number(body.id);
       const name = String(body.name || "").trim().slice(0, 60);
       const voiceId = String(body.voice_id || "").trim().slice(0, 100);
       const language = ["English", "Hindi", "Multilingual"].includes(body.language) ? body.language : "English";
       const { error } = await db.from("voice_profiles").update({ name, language, voice_id: voiceId }).eq("id", id);
       if (error) throw error;
-      return await finalizeTrace(json({ ok: true });
+      return json({ ok: true });
     }
     if (action === "delete_voice") {
       requireSuperadmin(session);
       const id = Number(body.id);
       const { error } = await db.from("voice_profiles").delete().eq("id", id);
       if (error) throw error;
-      return await finalizeTrace(json({ ok: true });
+      return json({ ok: true });
     }
 
     if (action === "settings") {
       const s = await getSettings();
-      return await finalizeTrace(json({ settings: s });
+      return json({ settings: s });
     }
     if (action === "save_settings") {
       requireSuperadmin(session);
@@ -7526,7 +7478,7 @@ Deno.serve(async (req) => {
 
       const { error } = await db.from("app_settings").upsert({ id: "default", settings: clean, updated_at: new Date().toISOString() });
       if (error) throw error;
-      return await finalizeTrace(json({ ok: true });
+      return json({ ok: true });
     }
 
     if (action === "secrets_status") {
@@ -7759,7 +7711,7 @@ Deno.serve(async (req) => {
           if (waDefaultPhone && wm[waDefaultPhone]) {
             const lastInMs = new Date(String(wm[waDefaultPhone])).getTime();
             if (Number.isFinite(lastInMs) && lastInMs > cutoff24) {
-              defaultPhoneWindowHoursLeft = Number(((lastInMs + 24 * 3600_000 - Date.now()) / 3600_000).toFixed(1)));
+              defaultPhoneWindowHoursLeft = Number(((lastInMs + 24 * 3600_000 - Date.now()) / 3600_000).toFixed(1));
             }
           }
         } catch {}
@@ -7801,15 +7753,15 @@ Deno.serve(async (req) => {
       if (scope === "telegram") {
         const storedKeys = await getStoredApiKeys();
         const tg = await probeTelegramFast(storedKeys);
-        return await finalizeTrace(json({ ok: true, scope: "telegram", details: tg.details, checked_at: new Date().toISOString() });
+        return json({ ok: true, scope: "telegram", details: tg.details, checked_at: new Date().toISOString() });
       }
       if (scope === "whatsapp") {
         const [storedKeys, winRow] = await Promise.all([
           getStoredApiKeys(),
           db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle(),
         ]);
-        const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}")));
-        return await finalizeTrace(json({ ok: true, scope: "whatsapp", details: wa.details, checked_at: new Date().toISOString() });
+        const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}"));
+        return json({ ok: true, scope: "whatsapp", details: wa.details, checked_at: new Date().toISOString() });
       }
 
       const storedKeys = await getStoredApiKeys();
@@ -7829,7 +7781,7 @@ Deno.serve(async (req) => {
           : Promise.resolve({ ok: false, err: "YOUTUBE_TOKEN_JSON is not configured yet." })),
       ]);
 
-      const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}")));
+      const wa = await probeWhatsappFast(storedKeys, String(winRow?.data?.value || "{}"));
       const userCount = userCountRes.count || 0;
       const uploadedCount = uploadedCountRes.count || 0;
       const c = cloudinaryConfig();
@@ -8004,7 +7956,7 @@ Deno.serve(async (req) => {
           };
         });
 
-      return await finalizeTrace(json({
+      return json({
         secrets,
         locations: {},
         details: {
@@ -8024,7 +7976,7 @@ Deno.serve(async (req) => {
       requireSuperadmin(session);
       const cfg = await resolveLogicMonitorOtlpConfig();
       if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
-        return await finalizeTrace(json(
+        return json(
           {
             ok: false,
             error:
@@ -8033,57 +7985,54 @@ Deno.serve(async (req) => {
           400
         );
       }
-      const testTraceId = activeEdgeTrace?.traceId || genHexId(16);
-      if (activeEdgeTrace) {
-        // Record synthetic UI -> Edge -> Worker verification spans and verify HTTP 200/202 from LogicMonitor live!
-        await activeEdgeTrace.span(
-          "logicmonitor.synthetic_trace_verification",
-          {
-            "studio.actor": session.user?.username || "superadmin",
-            "lm.endpoint": cfg.endpoint,
-            "lm.account": cfg.account || "configured",
-          },
-          async () => {
-            await new Promise((r) => setTimeout(r, 25)));
-          }
-        );
-        activeEdgeTrace.recordRootSpan(
-          "edge.test_logicmonitor_traces",
-          Date.now() - 35,
-          "",
-          {
-            "http.method": "POST",
-            "http.status_code": 200,
-            "studio.action": "test_logicmonitor_traces",
-            "studio.user": session.user?.username || "superadmin",
-          },
-          200
-        );
-        const exportRes = await activeEdgeTrace.flush();
-        if (!exportRes.ok) {
-          return await finalizeTrace(json(
-            {
-              ok: false,
-              error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${exportRes.error}`,
-            },
-            400
-          );
+      const nowMs = Date.now();
+      await traceSess.span(
+        "logicmonitor.synthetic_trace_verification",
+        {
+          "studio.actor": session.user?.username || "superadmin",
+          "lm.endpoint": cfg.endpoint,
+          "lm.account": cfg.account || "configured",
+        },
+        async () => {
+          await new Promise((r) => setTimeout(r, 25));
         }
+      );
+      traceSess.recordRootSpan(
+        "edge.test_logicmonitor_traces",
+        nowMs - 30,
+        {
+          "http.method": "POST",
+          "http.status_code": 200,
+          "studio.action": "test_logicmonitor_traces",
+          "studio.user": session.user?.username || "superadmin",
+        },
+        200
+      );
+      traceSess.flushedManually = true;
+      const exportRes = await traceSess.flush();
+      if (!exportRes.ok) {
+        return json(
+          {
+            ok: false,
+            error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${exportRes.error}`,
+          },
+          400
+        );
       }
-      return await finalizeTrace(json({
+      return json({
         ok: true,
-        trace_id: testTraceId,
+        trace_id: traceSess.traceId,
         endpoint: cfg.endpoint,
-        message: `✅ LogicMonitor accepted live OTLP trace & spans (${cfg.endpoint})! Trace ID: ${testTraceId}`,
+        message: `✅ LogicMonitor accepted live OTLP trace & spans (${cfg.endpoint})! Trace ID: ${traceSess.traceId}`,
       });
     }
     if (action === "configure_telegram_webhook") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await configureTelegramWebhook(String(body.bot_token || ""))));
+      return json(await configureTelegramWebhook(String(body.bot_token || "")));
     }
     if (action === "detect_telegram_chat_id") {
       requireSuperadmin(session);
-      return await finalizeTrace(json(await detectTelegramChatId(String(body.bot_token || ""))));
+      return json(await detectTelegramChatId(String(body.bot_token || "")));
     }
     if (action === "test_telegram_config") {
       requireSuperadmin(session);
@@ -8096,7 +8045,7 @@ Deno.serve(async (req) => {
       });
       const elapsedMs = Date.now() - t0;
       const botUser = sent?.result?.from?.username ? `@${sent.result.from.username}` : "Telegram bot";
-      return await finalizeTrace(json({ ok: true, latency_ms: elapsedMs, message: `Telegram test message delivered to ${chatId} via ${botUser} in ${elapsedMs}ms!` });
+      return json({ ok: true, latency_ms: elapsedMs, message: `Telegram test message delivered to ${chatId} via ${botUser} in ${elapsedMs}ms!` });
     }
     if (action === "subscribe_whatsapp_waba") {
       requireSuperadmin(session);
@@ -8109,7 +8058,7 @@ Deno.serve(async (req) => {
       }
       const auto = await autoDiscoverAndSubscribeWaba(waToken, waVer, stored);
       if (!waToken || !/^\d{8,24}$/.test(auto.wabaId)) {
-        return await finalizeTrace(json(
+        return json(
           {
             ok: false,
             error: "Could not auto-discover WABA ID. Paste your 16-digit 'Messaging account ID' from Meta Step 1 (e.g. 1821982799030009) into the WABA ID box and click Subscribe again.",
@@ -8118,10 +8067,10 @@ Deno.serve(async (req) => {
         );
       }
       if (!auto.subscribed) {
-        return await finalizeTrace(json({ ok: false, error: auto.subError || "Failed to subscribe WABA to Meta App." }, 400);
+        return json({ ok: false, error: auto.subError || "Failed to subscribe WABA to Meta App." }, 400);
       }
       await db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(stored) });
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         waba_id: auto.wabaId,
         message: `Subscribed WABA / Messaging Account (${auto.wabaId}) to Meta webhook events! Also ensure 'messages' is subscribed in Meta App Dashboard → WhatsApp → Configuration → Webhook fields.`,
@@ -8139,7 +8088,7 @@ Deno.serve(async (req) => {
       const auto = await autoDiscoverAndSubscribeWaba(waToken, waVer, stored);
       const wabaId = auto.wabaId;
       if (!waToken || !/^\d{8,24}$/.test(wabaId)) {
-        return await finalizeTrace(json(
+        return json(
           {
             ok: false,
             error: "Paste your 16-digit 'Messaging account ID' (WABA ID, e.g. 1821982799030009 from Meta Step 1) first so Studio can create the 24/7 OTP template on it.",
@@ -8160,7 +8109,7 @@ Deno.serve(async (req) => {
         `https://graph.facebook.com/${waVer}/${encodeURIComponent(wabaId)}/message_templates?name=${encodeURIComponent(tplName)}`,
         { headers: { Authorization: `Bearer ${waToken}` } }
       );
-      const checkJson = await checkRes.json().catch(() => ({})));
+      const checkJson = await checkRes.json().catch(() => ({}));
       const existing = Array.isArray(checkJson?.data) ? checkJson.data.find((t: any) => t.language === tplLang) || checkJson.data[0] : null;
 
       if (existing) {
@@ -8189,7 +8138,7 @@ Deno.serve(async (req) => {
         );
         const createJson = await createRes.json().catch(() => ({}));
         if (!createRes.ok) {
-          return await finalizeTrace(json(
+          return json(
             {
               ok: false,
               error: `Meta Template Creation Failed on WABA ${wabaId}: ${formatMetaGraphError(createRes.status, createJson, [waToken]).formatted}`,
@@ -8214,7 +8163,7 @@ Deno.serve(async (req) => {
         req
       );
 
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         template_name: tplName,
         status: finalStatus,
@@ -8237,7 +8186,7 @@ Deno.serve(async (req) => {
         { preferMode, purpose: "WhatsApp Diagnostic Test", awaitWebhookReceipt: true }
       );
       if (!res.ok) {
-        return await finalizeTrace(json(
+        return json(
           {
             ok: false,
             http_status: res.http_status,
@@ -8253,7 +8202,7 @@ Deno.serve(async (req) => {
 
       const targetDisplay = res.recipient_exact ? `${res.recipient_exact} (${res.recipient})` : res.recipient;
       if (preferMode === "hello_world") {
-        return await finalizeTrace(json({
+        return json({
           ok: true,
           mode: res.mode,
           wamid: res.wamid,
@@ -8264,7 +8213,7 @@ Deno.serve(async (req) => {
         });
       }
 
-      return await finalizeTrace(json({
+      return json({
         ok: true,
         mode: res.mode,
         wamid: res.wamid,
@@ -8286,19 +8235,77 @@ Deno.serve(async (req) => {
     }
 
     if (["generate", "regenerate_job", "resend_approval", "retry_upload", "delete_job"].includes(action) && !canWrite(session.user.role)) {
-      return await finalizeTrace(json({ error: "Viewer accounts are read-only." }, 403);
+      return json({ error: "Viewer accounts are read-only." }, 403);
     }
-    if (action === "generate") return await finalizeTrace(json(await dispatch(body.inputs || {}, "Admin dashboard", session.user)));
-    if (action === "regenerate_job") return await finalizeTrace(json(await regenerateJob(body, session)));
-    if (action === "retry_upload") return await finalizeTrace(json(await retryUpload(String(body.job_id || ""))));
-    if (action === "resend_approval") return await finalizeTrace(json(await resend(String(body.job_id || ""))));
+    if (action === "generate") return json(await dispatch(body.inputs || {}, "Admin dashboard", session.user));
+    if (action === "regenerate_job") return json(await regenerateJob(body, session));
+    if (action === "retry_upload") return json(await retryUpload(String(body.job_id || "")));
+    if (action === "resend_approval") return json(await resend(String(body.job_id || "")));
     if (action === "delete_job") {
-      return await finalizeTrace(json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube), session)));
+      return json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube), session));
     }
 
-    return await finalizeTrace(json({ error: "Unknown action." }, 400), "Unknown action");
+    return json({ error: "Unknown action." }, 400);
   } catch (error) {
-    const errText = safeError(error);
-    return await finalizeTrace(json({ error: errText }, 500), errText);
+    return json({ error: safeError(error) }, 500);
+  }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    const incomingOrigin = req.headers.get("origin");
+    activeReqOrigin = isAllowedRequestOrigin(incomingOrigin)
+      ? incomingOrigin!.trim().replace(/\/+$/, "")
+      : primaryOrigin;
+    return new Response(null, { status: 204, headers: getCorsHeaders() });
+  }
+
+  const reqStartMs = Date.now();
+  const reqUrl = new URL(req.url);
+  const traceSess = new EdgeTraceSession(req.headers.get("traceparent"));
+  if (reqUrl.searchParams.get("webhook")) {
+    traceSess.actionName = `webhook.${reqUrl.searchParams.get("webhook")}`;
+  }
+  if (traceSess.parentSpanId) {
+    traceSess.spans.push({
+      traceId: traceSess.traceId,
+      spanId: traceSess.parentSpanId,
+      name: "ui.dashboard_request",
+      kind: 3,
+      startTimeUnixNano: `${Math.max(0, reqStartMs - 10)}000000`,
+      endTimeUnixNano: `${reqStartMs}000000`,
+      attributes: [
+        toOtlpAttr("component", "arshad-studio-dashboard-ui"),
+        toOtlpAttr("http.url", reqUrl.pathname),
+      ],
+      status: { code: 1 },
+    });
+  }
+
+  activeEdgeTrace = traceSess;
+  try {
+    const res = await handleAdminApiRequest(req, traceSess);
+    if (!traceSess.flushedManually) {
+      traceSess.recordRootSpan(
+        `edge.${traceSess.actionName}`,
+        reqStartMs,
+        {
+          "http.method": req.method,
+          "http.status_code": res.status,
+          "studio.action": traceSess.actionName,
+          ...(traceSess.username ? { "studio.user": traceSess.username } : {}),
+        },
+        res.status
+      );
+      const flushPromise = traceSess.flush();
+      if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
+        (globalThis as any).EdgeRuntime.waitUntil(flushPromise);
+      } else {
+        await flushPromise;
+      }
+    }
+    return res;
+  } finally {
+    if (activeEdgeTrace === traceSess) activeEdgeTrace = null;
   }
 });
