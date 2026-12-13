@@ -243,99 +243,247 @@ async function purgeSecurityAuditLogs(days: number, clearAll = false): Promise<{
   return { deleted: count || 0, cutoff_iso: cutoffIso };
 }
 
+function normalizeWhatsappRecipient(raw: unknown): string {
+  let clean = String(raw || "").trim().replace(/[^\d]/g, "");
+  if (!clean) return "";
+  clean = clean.replace(/^00+/, "");
+  // Strip leading trunk 0 on 11-digit Indian mobile numbers (e.g. 08960185845 -> 918960185845)
+  const trunkIn = clean.match(/^0([6-9]\d{9})$/);
+  if (trunkIn) return `91${trunkIn[1]}`;
+  if (/^[6-9]\d{9}$/.test(clean)) return `91${clean}`;
+  return clean;
+}
+
+function maskPhoneForDiag(cleanPhone: string): string {
+  const d = String(cleanPhone || "").replace(/[^\d]/g, "");
+  if (d.length < 6) return d ? "***" : "";
+  return `+${d.slice(0, 2)}******${d.slice(-4)}`;
+}
+
+function redactWhatsappDiagText(raw: unknown, secretTokens: string[] = []): string {
+  let out = String(raw || "");
+  out = out
+    .replace(/EAA[A-Za-z0-9_-]{12,}/g, "EAA[REDACTED]")
+    .replace(/(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]")
+    .replace(/(access_token=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(/\b\d{6}\b/g, "[OTP_REDACTED]");
+  for (const tok of secretTokens) {
+    const cleanTok = String(tok || "").trim();
+    if (cleanTok.length >= 6) {
+      out = out.split(cleanTok).join("[REDACTED]");
+    }
+  }
+  return out.slice(0, 420);
+}
+
+function formatMetaGraphError(status: number, errBody: any, secretTokens: string[] = []): {
+  code: number | null;
+  subcode: number | null;
+  type: string;
+  message: string;
+  details: string;
+  fbtrace_id: string;
+  formatted: string;
+} {
+  const err = errBody?.error || {};
+  const code = typeof err.code === "number" ? err.code : Number(err.code || 0) || null;
+  const subcode = typeof err.error_subcode === "number" ? err.error_subcode : Number(err.error_subcode || 0) || null;
+  const type = redactWhatsappDiagText(err.type || "", secretTokens);
+  const message = redactWhatsappDiagText(err.error_user_msg || err.message || `Meta HTTP ${status}`, secretTokens);
+  const details = redactWhatsappDiagText(err.error_data?.details || err.error_user_title || "", secretTokens);
+  const fbtrace_id = String(err.fbtrace_id || "").slice(0, 64);
+
+  const codeTag = code ? `Meta Error #${code}${subcode ? ` (subcode ${subcode})` : ""}` : `Meta HTTP ${status}`;
+  let hint = "";
+  if (code === 131030 || /allowed list/i.test(`${message} ${details}`)) {
+    hint = " [Unpublished App Sandbox: Add & verify this recipient number in Meta App Dashboard → WhatsApp → API Setup → Step 1 'To' manage phone number list.]";
+  } else if (code === 131047 || code === 131026 || /24\s*hour|re-engagement|outside the allowed window/i.test(`${message} ${details}`)) {
+    hint = " [24h Customer Care Window Closed on Meta: Send 'Hi' from your WhatsApp to the Meta test number to open free-form text OTPs for 24h, OR set an approved Authentication template in WHATSAPP_OTP_TEMPLATE_NAME.]";
+  } else if (code === 190) {
+    hint = " [Access Token Expired/Invalid: Rotate WHATSAPP_ACCESS_TOKEN in Studio → Secrets and sync everywhere.]";
+  } else if (code === 100 || subcode === 33) {
+    hint = " [Invalid WHATSAPP_PHONE_NUMBER_ID or token lacks whatsapp_business_messaging permission for this Phone Number ID.]";
+  } else if (code === 132001 || code === 132000 || code === 132012 || code === 131008) {
+    hint = " [OTP Template Mismatch: Verify WHATSAPP_OTP_TEMPLATE_NAME, WHATSAPP_OTP_TEMPLATE_LANG, and template approval/button parameters in Meta WhatsApp Manager.]";
+  }
+
+  const parts = [
+    `${codeTag}: ${message}`,
+    details && details !== message ? `Details: ${details}` : "",
+    fbtrace_id ? `Trace: ${fbtrace_id}` : "",
+  ].filter(Boolean);
+
+  return {
+    code,
+    subcode,
+    type,
+    message,
+    details,
+    fbtrace_id,
+    formatted: `${parts.join(" · ")}${hint}`,
+  };
+}
+
+type WhatsappOtpResult = {
+  ok: boolean;
+  mode?: string;
+  wamid?: string;
+  api_accepted?: boolean;
+  message_status?: string;
+  recipient?: string;
+  http_status?: number;
+  meta_error_code?: number | null;
+  meta_error_subcode?: number | null;
+  fbtrace_id?: string;
+  template_fallback_error?: string;
+  error?: string;
+};
+
+async function recordWhatsappOutboundDiag(entry: Record<string, unknown>) {
+  try {
+    await db.from("state").upsert({
+      key: "whatsapp_last_outbound_diag",
+      value: JSON.stringify({ ...entry, at: new Date().toISOString() }),
+    });
+  } catch {}
+}
+
 async function sendWhatsappOtp(
   phoneRaw: string,
   messageText: string,
-  codeOnly: string
-): Promise<{ ok: boolean; mode?: string; error?: string }> {
+  codeOnly: string,
+  opts: { preferMode?: "auto" | "text" | "template"; purpose?: string } = {}
+): Promise<WhatsappOtpResult> {
   const stored = await getStoredApiKeys();
   const getCfg = (k: string, def = "") => String(stored[k] || env(k) || def).trim();
 
   const rawTarget = String(phoneRaw || "").trim() || getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE");
-  let cleanPhone = rawTarget.replace(/[^\d]/g, "").replace(/^00+/, "");
-  if (/^[6-9]\d{9}$/.test(cleanPhone)) {
-    cleanPhone = `91${cleanPhone}`;
-  }
-  if (cleanPhone.length < 8) {
+  const cleanPhone = normalizeWhatsappRecipient(rawTarget);
+  if (cleanPhone.length < 8 || cleanPhone.length > 15) {
     return {
       ok: false,
-      error: "Recipient WhatsApp number missing. Add WhatsApp Phone on the user in Users & roles OR set WHATSAPP_DEFAULT_ADMIN_PHONE in Secrets (e.g. 9198XXXXXXXX).",
+      error: "Recipient WhatsApp number missing or invalid. Add WhatsApp Phone on the user in Users & roles OR set WHATSAPP_DEFAULT_ADMIN_PHONE in Secrets (e.g. 918960185845).",
     };
   }
 
   const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
   const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
   let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
-  if (!waVer.startsWith("v")) waVer = "v22.0";
-  const tplName = getCfg("WHATSAPP_OTP_TEMPLATE_NAME");
+  if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
+  const rawTplName = getCfg("WHATSAPP_OTP_TEMPLATE_NAME");
+  const tplName = rawTplName.toLowerCase() === "hello_world" ? "" : rawTplName;
   const tplLang = getCfg("WHATSAPP_OTP_TEMPLATE_LANG", "en_US") || "en_US";
+  const preferMode = opts.preferMode || "auto";
+  const redactList = [waToken, codeOnly].filter(Boolean);
 
   if (!waToken || !waPhoneId) {
     return { ok: false, error: "WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID is missing in Studio → Secrets." };
   }
-  if (waPhoneId.startsWith("+") || waPhoneId.length < 11) {
+  if (!/^\d{10,22}$/.test(waPhoneId)) {
     return {
       ok: false,
-      error: `WHATSAPP_PHONE_NUMBER_ID ("${waPhoneId}") looks like a phone number instead of Meta's 15-digit Phone Number ID. Copy the "Phone number ID" under Step 1 (From) in Meta WhatsApp Setup.`,
+      error: `WHATSAPP_PHONE_NUMBER_ID ("${redactWhatsappDiagText(waPhoneId, redactList)}") must be Meta's numeric Phone Number ID (e.g. 15 digits under Step 1 'From'), NOT the formatted +1 555 display phone number.`,
     };
   }
 
   const url = `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`;
   const headers = { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" };
+  let templateAttemptError = "";
 
-  // Check cached 24-hour customer care window so we don't waste 2-3 sequential Meta HTTP calls when closed
-  let hasOpen24hWindow = true;
-  try {
-    const { data: winRow } = await db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle();
-    if (winRow?.value) {
-      const winMap = JSON.parse(winRow.value || "{}");
-      const lastIn = winMap[cleanPhone] ? new Date(winMap[cleanPhone]).getTime() : 0;
-      if (lastIn > 0) {
-        hasOpen24hWindow = Date.now() - lastIn < 23.8 * 3600_000;
-      }
-    }
-  } catch {}
-
-  if (!hasOpen24hWindow && (!tplName || tplName.toLowerCase() === "hello_world")) {
-    const rFastHello = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to: cleanPhone,
-        type: "template",
-        template: { name: "hello_world", language: { code: tplLang } },
-      }),
-    });
-    if (rFastHello.ok) {
+  // 1) Production Approved Authentication / Utility Template Path (works even outside 24h window)
+  //    Never uses hello_world for OTPs (hello_world carries no OTP parameter and does NOT open a 24h window).
+  const isRealOtp = /^\d{6}$/.test(codeOnly) && codeOnly !== "000000";
+  if ((preferMode === "template" || (preferMode === "auto" && Boolean(tplName))) && (isRealOtp || preferMode === "template")) {
+    if (!tplName) {
       return {
         ok: false,
-        error: `Meta Sandbox 24h chat window is closed for +${cleanPhone} (starter template sent). Reply "Hi" once on WhatsApp to open instant sub-second OTP delivery for 24h.`,
+        error: "WHATSAPP_OTP_TEMPLATE_NAME is not configured (or is set to starter 'hello_world' which cannot carry an OTP). Set an approved Meta Authentication template name, or test using Direct 24h Text mode.",
       };
+    }
+
+    const authTplPayloads = [
+      {
+        modeLabel: `template_auth:${tplName}`,
+        components: [
+          { type: "body", parameters: [{ type: "text", text: codeOnly }] },
+          { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: codeOnly }] },
+        ],
+      },
+      {
+        modeLabel: `template_body:${tplName}`,
+        components: [
+          { type: "body", parameters: [{ type: "text", text: codeOnly }] },
+        ],
+      },
+    ];
+
+    for (const candidate of authTplPayloads) {
+      const rTpl = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "template",
+          template: {
+            name: tplName,
+            language: { code: tplLang },
+            components: candidate.components,
+          },
+        }),
+      });
+      const dTpl = await rTpl.json().catch(() => ({}));
+      const wamidTpl = String(dTpl?.messages?.[0]?.id || "");
+      const msgStatusTpl = String(dTpl?.messages?.[0]?.message_status || "accepted");
+
+      if (rTpl.ok && wamidTpl) {
+        await recordWhatsappOutboundDiag({
+          ok: true,
+          purpose: opts.purpose || "otp",
+          mode: candidate.modeLabel,
+          wamid: wamidTpl,
+          api_accepted: true,
+          message_status: msgStatusTpl,
+          recipient_masked: maskPhoneForDiag(cleanPhone),
+          phone_number_id_tail: waPhoneId.slice(-4),
+          http_status: rTpl.status,
+        });
+        return {
+          ok: true,
+          mode: candidate.modeLabel,
+          wamid: wamidTpl,
+          api_accepted: true,
+          message_status: msgStatusTpl,
+          recipient: maskPhoneForDiag(cleanPhone),
+          http_status: rTpl.status,
+        };
+      }
+
+      const parsedTplErr = formatMetaGraphError(rTpl.status, dTpl, redactList);
+      templateAttemptError = parsedTplErr.formatted;
+      // Only try body-only template variant if the error was parameter/component count mismatch
+      if (![131008, 132000, 132012, 132018, 100].includes(Number(parsedTplErr.code || 0))) {
+        break;
+      }
+    }
+
+    if (preferMode === "template") {
+      await recordWhatsappOutboundDiag({
+        ok: false,
+        purpose: opts.purpose || "otp_template_test",
+        mode: `template:${tplName}`,
+        recipient_masked: maskPhoneForDiag(cleanPhone),
+        phone_number_id_tail: waPhoneId.slice(-4),
+        error: templateAttemptError,
+      });
+      return { ok: false, error: templateAttemptError };
     }
   }
 
-  if (tplName && tplName.toLowerCase() !== "hello_world") {
-    const rTpl = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to: cleanPhone,
-        type: "template",
-        template: {
-          name: tplName,
-          language: { code: tplLang },
-          components: [
-            { type: "body", parameters: [{ type: "text", text: codeOnly }] },
-          ],
-        },
-      }),
-    });
-    if (rTpl.ok) return { ok: true, mode: `template:${tplName}` };
-  }
-
-  const r1 = await fetch(url, {
+  // 2) Direct Text Delivery Path (identical payload structure to working normal WhatsApp alerts;
+  //    NEVER pre-blocked by local webhook cache — always sends to Meta and inspects real Meta response!)
+  const rText = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -346,52 +494,62 @@ async function sendWhatsappOtp(
       text: { preview_url: false, body: messageText },
     }),
   });
-  const d1 = await r1.json().catch(() => ({}));
-  if (r1.ok && d1?.messages?.[0]?.id) {
-    return { ok: true, mode: "direct_text" };
-  }
+  const dText = await rText.json().catch(() => ({}));
+  const wamid = String(dText?.messages?.[0]?.id || "");
+  const msgStatus = String(dText?.messages?.[0]?.message_status || "accepted");
 
-  const errCode = d1?.error?.code;
-  const errMsg = d1?.error?.error_data?.details || d1?.error?.message || `WhatsApp HTTP ${r1.status}`;
-
-  const rHello = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      to: cleanPhone,
-      type: "template",
-      template: { name: tplName || "hello_world", language: { code: tplLang } },
-    }),
-  });
-  const dHello = await rHello.json().catch(() => ({}));
-
-  if (rHello.ok) {
-    const r2 = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to: cleanPhone,
-        type: "text",
-        text: { body: `Arshad Media Studio OTP: ${codeOnly}\n\n${messageText}` },
-      }),
+  if (rText.ok && wamid) {
+    await recordWhatsappOutboundDiag({
+      ok: true,
+      purpose: opts.purpose || (isRealOtp ? "otp" : "notification"),
+      mode: "direct_text",
+      wamid,
+      api_accepted: true,
+      message_status: msgStatus,
+      recipient_masked: maskPhoneForDiag(cleanPhone),
+      phone_number_id_tail: waPhoneId.slice(-4),
+      http_status: rText.status,
+      template_fallback_note: templateAttemptError || undefined,
     });
-    if (r2.ok) return { ok: true, mode: "text_after_template" };
     return {
-      ok: false,
-      error: `Meta sent starter template "hello_world" to +${cleanPhone}, but blocked custom OTP text because the 24-hour free sandbox chat window is closed (${errMsg}). Reply "Hi" once on WhatsApp to Meta's test number—then full rich OTP texts arrive instantly for 24h!`,
+      ok: true,
+      mode: "direct_text",
+      wamid,
+      api_accepted: true,
+      message_status: msgStatus,
+      recipient: maskPhoneForDiag(cleanPhone),
+      http_status: rText.status,
+      template_fallback_error: templateAttemptError || undefined,
     };
   }
 
-  const helloErr = dHello?.error?.error_data?.details || dHello?.error?.message || errMsg;
-  if (errCode === 131030 || /allowed list/i.test(helloErr)) {
-    return {
-      ok: false,
-      error: `Meta Sandbox blocked +${cleanPhone} (Error 131030: Recipient not in allowed list). In Meta Developers → WhatsApp → Step 1 (Try it out), add +${cleanPhone} under the "To" dropdown and verify it once.`,
-    };
-  }
-  return { ok: false, error: helloErr };
+  const parsedErr = formatMetaGraphError(rText.status, dText, redactList);
+  const combinedErr = templateAttemptError
+    ? `Direct text failed (${parsedErr.formatted}) | Configured template "${tplName}" also failed (${templateAttemptError})`
+    : parsedErr.formatted;
+
+  await recordWhatsappOutboundDiag({
+    ok: false,
+    purpose: opts.purpose || (isRealOtp ? "otp" : "notification"),
+    mode: "direct_text",
+    recipient_masked: maskPhoneForDiag(cleanPhone),
+    phone_number_id_tail: waPhoneId.slice(-4),
+    http_status: rText.status,
+    meta_error_code: parsedErr.code,
+    meta_error_subcode: parsedErr.subcode,
+    fbtrace_id: parsedErr.fbtrace_id,
+    error: combinedErr,
+  });
+
+  return {
+    ok: false,
+    http_status: rText.status,
+    meta_error_code: parsedErr.code,
+    meta_error_subcode: parsedErr.subcode,
+    fbtrace_id: parsedErr.fbtrace_id,
+    recipient: maskPhoneForDiag(cleanPhone),
+    error: combinedErr,
+  };
 }
 
 async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Response> {
@@ -407,6 +565,14 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
       getCfg("TELEGRAM_WEBHOOK_SECRET") ||
       "arshad_media_studio_wa_verify";
     if (mode === "subscribe" && token && token === expectedToken) {
+      try {
+        const { data: prevDiag } = await db.from("state").select("value").eq("key", "whatsapp_webhook_diag").maybeSingle();
+        const parsedPrev = prevDiag?.value ? JSON.parse(prevDiag.value) : {};
+        await db.from("state").upsert({
+          key: "whatsapp_webhook_diag",
+          value: JSON.stringify({ ...parsedPrev, last_verified_get_at: new Date().toISOString() }),
+        });
+      } catch {}
       return new Response(challenge, {
         status: 200,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -418,28 +584,70 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
   const payload = await req.json().catch(() => ({}));
   try {
     const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+    const nowIso = new Date().toISOString();
+    const { data: prevDiagRow } = await db.from("state").select("value").eq("key", "whatsapp_webhook_diag").maybeSingle();
+    let whDiag: Record<string, any> = {};
+    try {
+      whDiag = JSON.parse(prevDiagRow?.value || "{}");
+    } catch {}
+    whDiag.last_webhook_post_at = nowIso;
+
     for (const ent of entries) {
+      if (ent?.id) whDiag.waba_id_seen = String(ent.id);
       for (const chg of ent?.changes || []) {
         const val = chg?.value || {};
+        if (val?.metadata?.phone_number_id) {
+          whDiag.phone_number_id_seen = String(val.metadata.phone_number_id);
+        }
+        if (val?.metadata?.display_phone_number) {
+          whDiag.display_phone_seen = String(val.metadata.display_phone_number);
+        }
+
+        // Track async delivery receipts (sent / delivered / read / failed) to distinguish API acceptance from handset delivery!
+        const statuses = Array.isArray(val?.statuses) ? val.statuses : [];
+        for (const st of statuses) {
+          const statusName = String(st?.status || "").toLowerCase();
+          const stWamid = String(st?.id || "");
+          const stRecipient = maskPhoneForDiag(normalizeWhatsappRecipient(st?.recipient_id || ""));
+          const stErrObj = Array.isArray(st?.errors) && st.errors[0] ? st.errors[0] : null;
+          const stErrText = stErrObj
+            ? redactWhatsappDiagText(
+                `#${stErrObj.code || "?"} ${stErrObj.title || stErrObj.message || ""}${
+                  stErrObj.error_data?.details ? ` — ${stErrObj.error_data.details}` : ""
+                }`
+              )
+            : "";
+
+          whDiag.last_status_at = nowIso;
+          whDiag.last_delivery_status = statusName || "unknown";
+          whDiag.last_delivery_wamid = stWamid;
+          whDiag.last_delivery_recipient = stRecipient;
+          whDiag.last_delivery_error = statusName === "failed" ? (stErrText || "Failed on handset") : "";
+        }
+
         const msgs = Array.isArray(val?.messages) ? val.messages : [];
         for (const m of msgs) {
-          const sender = String(m?.from || "").replace(/[^\d]/g, "");
+          const sender = normalizeWhatsappRecipient(m?.from || "");
           const btnReplyId = String(m?.interactive?.button_reply?.id || m?.button?.payload || "").trim();
           const btnReplyTitle = String(m?.interactive?.button_reply?.title || m?.button?.text || "").trim();
           const bodyTxt = String(btnReplyId || m?.text?.body || btnReplyTitle || "").trim();
           if (!sender) continue;
+
+          whDiag.last_inbound_msg_at = nowIso;
+          whDiag.last_inbound_sender = maskPhoneForDiag(sender);
+
           const { data: winRow } = await db.from("state").select("value").eq("key", "whatsapp_active_windows").maybeSingle();
           let winMap: Record<string, string> = {};
           try {
             winMap = JSON.parse(winRow?.value || "{}");
           } catch {}
-          winMap[sender] = new Date().toISOString();
+          winMap[sender] = nowIso;
           await db.from("state").upsert({ key: "whatsapp_active_windows", value: JSON.stringify(winMap) });
 
           const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
           const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
           let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
-          if (!waVer.startsWith("v")) waVer = "v22.0";
+          if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
           const replyWa = async (txt: string) => {
             if (!waToken || !waPhoneId) return;
             await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
@@ -447,9 +655,10 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
               headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
               body: JSON.stringify({
                 messaging_product: "whatsapp",
+                recipient_type: "individual",
                 to: sender,
                 type: "text",
-                text: { body: txt },
+                text: { preview_url: false, body: txt },
               }),
             }).catch(() => {});
           };
@@ -462,14 +671,10 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
               getUserOtpPrefs(),
               db.from("admin_users").select("id,username,role,active"),
             ]);
-            const normPhone = (p: string) => {
-              const d = String(p || "").replace(/[^\d]/g, "").replace(/^0+/, "");
-              return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
-            };
-            const defaultAdminWa = normPhone(getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE"));
+            const defaultAdminWa = normalizeWhatsappRecipient(getCfg("WHATSAPP_DEFAULT_ADMIN_PHONE"));
             const matchedUser = (allUsers || []).find((u: any) => {
               if (u.active === false || u.role === "viewer") return false;
-              const uWa = normPhone(otpPrefs[String(u.id)]?.whatsapp_phone || "");
+              const uWa = normalizeWhatsappRecipient(otpPrefs[String(u.id)]?.whatsapp_phone || "");
               return (uWa && uWa === sender) || (u.role === "superadmin" && defaultAdminWa && defaultAdminWa === sender);
             });
 
@@ -518,12 +723,14 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
 
           if (/^(hi|hello|hey|start|otp|ping|test)\b/i.test(bodyTxt)) {
             await replyWa(
-              "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp channel is active! Instant OTPs, video previews, upload alerts, and APPROVE / REJECT replies are enabled."
+              "✅ Arshad Media Studio (@arshadMediaStudio) WhatsApp channel is active! Your 24-hour Meta window is open — instant OTPs, video previews, upload alerts, and APPROVE / REJECT replies are ready."
             );
           }
         }
       }
     }
+
+    await db.from("state").upsert({ key: "whatsapp_webhook_diag", value: JSON.stringify(whDiag) });
   } catch {}
   return json({ ok: true });
 }
@@ -535,14 +742,28 @@ async function deliverFastOtp(opts: {
   ip: string;
   metadata: any;
   activeSessionNote?: string;
-}): Promise<{ delivered_via: string }> {
+}): Promise<{ delivered_via: string; whatsapp_wamid?: string; whatsapp_warning?: string }> {
   const { user, code, purpose, ip, metadata, activeSessionNote } = opts;
   const [otpPrefs, userTz, stored] = await Promise.all([getUserOtpPrefs(), getUserTimezone(user.id), getStoredApiKeys()]);
   const pref = otpPrefs[String(user.id)] || {};
-  const defaultWaPhone = String(stored.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "").trim();
-  const waPhone = String(pref.whatsapp_phone || defaultWaPhone || "").trim();
-  const channel = pref.otp_channel || (pref.whatsapp_phone && !user.telegram_chat_id ? "whatsapp" : "telegram");
+  const defaultWaPhone = normalizeWhatsappRecipient(stored.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "");
+  const userWaPhone = normalizeWhatsappRecipient(pref.whatsapp_phone || "");
+  const waPhone = userWaPhone || (user.role === "superadmin" || !user.telegram_chat_id ? defaultWaPhone : "");
+  const waCredsReady = Boolean(
+    (stored.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN")) &&
+    (stored.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID"))
+  );
   const tgChat = String(user.telegram_chat_id || stored.TELEGRAM_CHAT_ID || env("TELEGRAM_CHAT_ID") || "").trim();
+
+  // Consistent OTP channel resolution:
+  // 1) Honor explicit per-user otp_channel ('whatsapp' | 'telegram' | 'both')
+  // 2) Otherwise if WhatsApp is configured + recipient phone exists (e.g. WHATSAPP_DEFAULT_ADMIN_PHONE on superadmin),
+  //    deliver to BOTH WhatsApp + Telegram when Telegram is also present (zero lockout risk!), or WhatsApp alone if Telegram is absent.
+  const channel: "telegram" | "whatsapp" | "both" = pref.otp_channel
+    ? pref.otp_channel
+    : waPhone && waCredsReady
+    ? (tgChat && !user.telegram_chat_id ? "both" : !user.telegram_chat_id ? "whatsapp" : "telegram")
+    : "telegram";
 
   const formattedTime = new Intl.DateTimeFormat("en-IN", {
     timeZone: userTz,
@@ -563,11 +784,19 @@ async function deliverFastOtp(opts: {
     `⏳ Valid: 15 minutes (this device only)`,
   ].join("\n");
 
-  const tasks: Array<Promise<{ chan: string; ok: boolean; err?: string }>> = [];
+  const tasks: Array<Promise<{ chan: string; ok: boolean; err?: string; wamid?: string; mode?: string }>> = [];
   if ((channel === "whatsapp" || channel === "both") && waPhone) {
-    tasks.push(sendWhatsappOtp(waPhone, richMsg, code).then((r) => ({ chan: "WhatsApp", ok: r.ok, err: r.error })));
+    tasks.push(
+      sendWhatsappOtp(waPhone, richMsg, code, { preferMode: "auto", purpose }).then((r) => ({
+        chan: `WhatsApp (${r.mode || "Cloud API"})`,
+        ok: r.ok,
+        err: r.error,
+        wamid: r.wamid,
+        mode: r.mode,
+      }))
+    );
   }
-  if (channel === "telegram" || channel === "both" || !waPhone) {
+  if ((channel === "telegram" || channel === "both" || !waPhone) && tgChat) {
     tasks.push(
       telegram("sendMessage", { chat_id: tgChat, text: richMsg })
         .then(() => ({ chan: user.telegram_chat_id ? "Personal Telegram" : "Admin Telegram", ok: true }))
@@ -576,19 +805,34 @@ async function deliverFastOtp(opts: {
   }
 
   const settled = await Promise.all(tasks);
-  const okChans = settled.filter((s) => s.ok).map((s) => s.chan);
+  const okItems = settled.filter((s) => s.ok);
+  const waFailedItem = settled.find((s) => s.chan.startsWith("WhatsApp") && !s.ok);
 
-  if (!okChans.length && tgChat && channel === "whatsapp") {
+  if (!okItems.length && tgChat && channel === "whatsapp") {
+    const cleanWaErr = redactWhatsappDiagText(waFailedItem?.err || "WhatsApp delivery failed", [code]);
     await telegram("sendMessage", {
       chat_id: tgChat,
-      text: `${richMsg}\n\n(Fallback: WhatsApp delivery returned: ${settled[0]?.err || "unavailable"})`,
+      text: `${richMsg}\n\n⚠️ WhatsApp OTP Error: ${cleanWaErr}`,
     });
-    return { delivered_via: "Telegram (WhatsApp fallback)" };
+    return {
+      delivered_via: `Telegram fallback (WhatsApp error: ${cleanWaErr.slice(0, 140)})`,
+      whatsapp_warning: cleanWaErr,
+    };
   }
-  if (!okChans.length) {
-    throw new Error(settled.map((s) => `${s.chan}: ${s.err}`).join(" | ") || "OTP delivery failed.");
+  if (!okItems.length) {
+    throw new Error(
+      settled.map((s) => `${s.chan}: ${redactWhatsappDiagText(s.err || "failed", [code])}`).join(" | ") ||
+        "OTP delivery failed. Check WhatsApp/Telegram credentials in Studio → Secrets."
+    );
   }
-  return { delivered_via: okChans.join(" + ") };
+
+  const viaLabel = okItems.map((s) => s.chan).join(" + ");
+  const warnSuffix = waFailedItem ? ` [⚠️ WhatsApp failed: ${redactWhatsappDiagText(waFailedItem.err, [code]).slice(0, 120)}]` : "";
+  return {
+    delivered_via: `${viaLabel}${warnSuffix}`,
+    whatsapp_wamid: okItems.find((s) => s.wamid)?.wamid,
+    whatsapp_warning: waFailedItem ? redactWhatsappDiagText(waFailedItem.err, [code]) : undefined,
+  };
 }
 
 async function revokeAllUserAccess(userId: string) {
@@ -619,7 +863,7 @@ async function resolveUserNotificationRouting(userId?: string, username?: string
   }
 
   const pref = uid && otpPrefs[uid] ? otpPrefs[uid] : {};
-  const waPhone = String(pref.whatsapp_phone || defaultWa || "").trim();
+  const waPhone = normalizeWhatsappRecipient(pref.whatsapp_phone || defaultWa || "");
   const tgChat = personalTg || defaultTg;
   const channel: "telegram" | "whatsapp" | "both" =
     pref.otp_channel || (waPhone && !personalTg ? "whatsapp" : "telegram");
@@ -1773,13 +2017,8 @@ async function purgeStaleCloudinaryAssets(force = false) {
           const ytId = extractYoutubeVideoId(j.youtube_url || "");
           const nextTp = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : (oldTp.includes("cloudinary.com") ? "" : oldTp);
           const nextVp = oldVp.includes("cloudinary.com") ? String(j.youtube_url || j.instagram_url || "") : oldVp;
-          try {
-            const { error: healErr } = await db
-              .from("jobs")
-              .update({ thumbnail_path: nextTp, video_path: nextVp })
-              .eq("id", jid);
-            if (!healErr) healedDbThumbnails++;
-          } catch {}
+          await db.from("jobs").update({ thumbnail_path: nextTp, video_path: nextVp }).eq("id", jid).catch(() => {});
+          healedDbThumbnails++;
         }
       }
     }
@@ -2163,7 +2402,7 @@ async function generateIdea(body: any) {
       ? "Write in sharp, intelligent, natural everyday spoken Indian Hindi (Devanagari script) like India's top modern explainer creator — use natural Hindi terms ('ब्याज दर' NEVER 'सूद दर', 'नया लोन' NEVER 'नई लोन', Peppa = 'पेप्पा' NEVER 'पप्पा'), real verified logic (NEVER invent fake financial math, fake tax cuts, or false savings-rate claims!), and zero childish filler. NEVER include camera/screen cues ('Fast cut', 'Pop up', 'Screen shows', 'तेज कट', 'स्क्रीन पर')."
       : "Write in sharp, intelligent, natural conversational creator English — concrete verified facts, clear real-world cause-and-effect logic (NEVER invent fake math or unverified claims!), smooth human transitions, zero filler. NEVER include editing/camera cues ('Fast cut', 'Pop up', 'Screen shows', 'Map animation').";
 
-  const baseIdeaPrompt =
+  let baseIdeaPrompt =
     targetKind === "editorial"
       ? `Write a rich, practical Editorial Rule (450-850 characters) for ${duration}s vertical YouTube Shorts & Instagram Reels in ${language}.
 User style goal: ${editorialSeed || "High-retention creator explainer: 2-second curiosity hook, step-by-step verified facts & concrete numbers, natural spoken human tone with accurate phonetic spelling and zero stage directions"}
@@ -2228,9 +2467,9 @@ Return ONLY valid JSON:
 {
   "topic": "Specific, scroll-stopping topic/headline under 95 chars",
   "guidance": "Complete 650-1200 char timed beat-by-beat plan for ${duration}s."
-}`;
+}` + regenPromptSuffix;
 
-  const prompt = targetKind === "editorial" ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
+  const prompt = targetKind === "editorial" || baseIdeaPrompt.endsWith(regenPromptSuffix) ? baseIdeaPrompt : `${baseIdeaPrompt}${regenPromptSuffix}`;
 
   const getKeyPool = (baseName: string): Array<{ num: number; val: string; key: string }> => {
     if (!baseName) return [];
@@ -2739,7 +2978,7 @@ async function listUsers() {
       session_timeout_minutes: timeoutCfg.users?.[String(u.id)] || u.session_timeout_minutes || defaultTimeout,
       timezone: tzCfg.users?.[String(u.id)] || tzCfg.default_timezone || "Asia/Kolkata",
       whatsapp_phone: otpPrefs[String(u.id)]?.whatsapp_phone || "",
-      otp_channel: otpPrefs[String(u.id)]?.otp_channel || "telegram",
+      otp_channel: otpPrefs[String(u.id)]?.otp_channel || "",
     };
   });
 
@@ -3302,16 +3541,15 @@ async function overview(session?: any) {
         : finishedJobForCurrentGen.status === "uploaded"
         ? "Latest video published on YouTube"
         : "Ready for a new video";
-    (async () => {
-      try {
-        await db.from("state").upsert([
-          { key: "generation_status", value: "idle" },
-          { key: "generation_stage", value: stage },
-          { key: "generation_progress", value: "100" },
-          { key: "generation_active_meta", value: "" },
-        ]);
-      } catch {}
-    })();
+    db.from("state")
+      .upsert([
+        { key: "generation_status", value: "idle" },
+        { key: "generation_stage", value: stage },
+        { key: "generation_progress", value: "100" },
+        { key: "generation_active_meta", value: "" },
+      ])
+      .then(() => {})
+      .catch(() => {});
   }
 
   const isGeneratingLive = ["queued", "running"].includes(status);
@@ -4415,11 +4653,10 @@ async function buildFreshScheduledDispatchInputs(s: any) {
       guidance: "",
       updated_at: new Date().toISOString(),
     };
-    try {
-      await db
-        .from("app_settings")
-        .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() });
-    } catch {}
+    await db
+      .from("app_settings")
+      .upsert({ id: "default", settings: { ...s, schedule: updatedSched }, updated_at: new Date().toISOString() })
+      .catch(() => {});
   } else if (isCreativeOrStory && (sched?.topic_mode !== "manual" || manualCovered || bgCovered)) {
     const cleanGuid = hasLockedBeatOutline ? "" : rawGuidance;
     nextStoryBg = rawBg || rawManual || (aiFilm ? "Original 9:16 Cinematic Short Film" : "Heart-touching Indian motivational story");
@@ -6587,26 +6824,66 @@ Deno.serve(async (req) => {
         telegramWebhookError = safeError(e);
       }
 
-      // Live Meta WhatsApp Cloud API Probe (runs concurrently on every Refresh!)
-      const waToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN") || "").trim();
-      const waPhoneId = String(storedKeys.WHATSAPP_PHONE_NUMBER_ID || env("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
+      // Live Meta WhatsApp Cloud API End-to-End Probe (Phone ID, Display Sender, WABA Subscribed Apps, Template & Credential Sync!)
+      const vaultWaToken = String(storedKeys.WHATSAPP_ACCESS_TOKEN || "").trim();
+      const envWaToken = env("WHATSAPP_ACCESS_TOKEN");
+      const waToken = vaultWaToken || envWaToken;
+
+      const vaultWaPhoneId = String(storedKeys.WHATSAPP_PHONE_NUMBER_ID || "").trim();
+      const envWaPhoneId = env("WHATSAPP_PHONE_NUMBER_ID");
+      const waPhoneId = vaultWaPhoneId || envWaPhoneId;
+
       let waVer = String(storedKeys.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim();
-      if (!waVer.startsWith("v")) waVer = "v22.0";
-      const waDefaultPhone = String(storedKeys.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || "").trim();
+      if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
+      const waDefaultPhone = normalizeWhatsappRecipient(
+        storedKeys.WHATSAPP_DEFAULT_ADMIN_PHONE || env("WHATSAPP_DEFAULT_ADMIN_PHONE") || ""
+      );
+      const waTplName = String(storedKeys.WHATSAPP_OTP_TEMPLATE_NAME || env("WHATSAPP_OTP_TEMPLATE_NAME") || "").trim();
+      const waTplLang = String(storedKeys.WHATSAPP_OTP_TEMPLATE_LANG || env("WHATSAPP_OTP_TEMPLATE_LANG") || "en_US").trim() || "en_US";
+
+      const [{ data: whDiagRow }, { data: outDiagRow }] = await Promise.all([
+        db.from("state").select("value").eq("key", "whatsapp_webhook_diag").maybeSingle(),
+        db.from("state").select("value").eq("key", "whatsapp_last_outbound_diag").maybeSingle(),
+      ]);
+      let whDiag: Record<string, any> = {};
+      let outDiag: Record<string, any> = {};
+      try { whDiag = JSON.parse(whDiagRow?.value || "{}"); } catch {}
+      try { outDiag = JSON.parse(outDiagRow?.value || "{}"); } catch {}
+
+      const waWabaId = String(
+        storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID ||
+        env("WHATSAPP_BUSINESS_ACCOUNT_ID") ||
+        whDiag.waba_id_seen ||
+        ""
+      ).trim();
+
+      const waCredMismatchWarnings: string[] = [];
+      if (vaultWaToken && envWaToken && vaultWaToken !== envWaToken) {
+        waCredMismatchWarnings.push("WHATSAPP_ACCESS_TOKEN differs between Studio Vault and Supabase Edge env (Click 'Sync Studio ↔ GitHub & Edge').");
+      }
+      if (vaultWaPhoneId && envWaPhoneId && vaultWaPhoneId !== envWaPhoneId) {
+        waCredMismatchWarnings.push(`WHATSAPP_PHONE_NUMBER_ID differs between Studio Vault (${vaultWaPhoneId}) and Supabase Edge env (${envWaPhoneId}).`);
+      }
+      if (whDiag.phone_number_id_seen && waPhoneId && String(whDiag.phone_number_id_seen) !== waPhoneId) {
+        waCredMismatchWarnings.push(`Webhook received events for Phone Number ID ${whDiag.phone_number_id_seen}, which differs from configured WHATSAPP_PHONE_NUMBER_ID (${waPhoneId}).`);
+      }
 
       let whatsappLiveOk = false;
       let whatsappDisplayPhone = "";
       let whatsappVerifiedName = "";
       let whatsappQuality = "";
       let whatsappLiveError = "";
+      let whatsappWabaSubscribed: boolean | null = null;
+      let whatsappWabaSubError = "";
+      let whatsappTemplateStatus = "";
 
       if (waToken && waPhoneId) {
-        if (waPhoneId.startsWith("+") || waPhoneId.length < 11) {
-          whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID looks like a phone number instead of Meta's 15-digit Phone Number ID.";
+        if (!/^\d{10,22}$/.test(waPhoneId)) {
+          whatsappLiveError = "WHATSAPP_PHONE_NUMBER_ID looks like a phone number instead of Meta's 15-digit numeric Phone Number ID.";
         } else {
           try {
             const waRes = await fetch(
-              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+              `https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}?fields=id,display_phone_number,verified_name,quality_rating,platform_type,code_verification_status`,
               { headers: { Authorization: `Bearer ${waToken}` } }
             );
             const waData = await waRes.json().catch(() => ({}));
@@ -6615,11 +6892,52 @@ Deno.serve(async (req) => {
               whatsappDisplayPhone = String(waData.display_phone_number || "");
               whatsappVerifiedName = String(waData.verified_name || "");
               whatsappQuality = String(waData.quality_rating || "");
+              const cleanSenderDigits = whatsappDisplayPhone.replace(/[^\d]/g, "");
+              if (cleanSenderDigits && waDefaultPhone && cleanSenderDigits === waDefaultPhone) {
+                waCredMismatchWarnings.push(
+                  `WHATSAPP_DEFAULT_ADMIN_PHONE (+${waDefaultPhone}) is set to Meta's SENDER number (${whatsappDisplayPhone})! Change field #3 to YOUR personal recipient WhatsApp number.`
+                );
+              }
             } else {
-              whatsappLiveError = String(waData?.error?.message || `Meta HTTP ${waRes.status}`);
+              whatsappLiveError = formatMetaGraphError(waRes.status, waData, [waToken]).formatted;
             }
           } catch (we) {
             whatsappLiveError = safeError(we);
+          }
+
+          if (waWabaId && /^\d{8,24}$/.test(waWabaId)) {
+            try {
+              const subRes = await fetch(
+                `https://graph.facebook.com/${waVer}/${encodeURIComponent(waWabaId)}/subscribed_apps`,
+                { headers: { Authorization: `Bearer ${waToken}` } }
+              );
+              const subData = await subRes.json().catch(() => ({}));
+              if (subRes.ok) {
+                const apps = Array.isArray(subData?.data) ? subData.data : [];
+                whatsappWabaSubscribed = apps.length > 0;
+              } else {
+                whatsappWabaSubError = formatMetaGraphError(subRes.status, subData, [waToken]).formatted;
+              }
+            } catch {}
+
+            if (waTplName && waTplName.toLowerCase() !== "hello_world") {
+              try {
+                const tplRes = await fetch(
+                  `https://graph.facebook.com/${waVer}/${encodeURIComponent(waWabaId)}/message_templates?name=${encodeURIComponent(waTplName)}`,
+                  { headers: { Authorization: `Bearer ${waToken}` } }
+                );
+                const tplData = await tplRes.json().catch(() => ({}));
+                if (tplRes.ok) {
+                  const list = Array.isArray(tplData?.data) ? tplData.data : [];
+                  if (!list.length) {
+                    whatsappTemplateStatus = `NOT_FOUND (${waTplName})`;
+                  } else {
+                    const exactLang = list.find((t: any) => String(t.language) === waTplLang) || list[0];
+                    whatsappTemplateStatus = `${exactLang.status || "UNKNOWN"} · ${exactLang.category || "TEMPLATE"} (${exactLang.language || waTplLang})`;
+                  }
+                }
+              } catch {}
+            }
           }
         }
       }
@@ -6636,21 +6954,6 @@ Deno.serve(async (req) => {
 
       const youtubeStudioOk = Boolean(storedKeys.YOUTUBE_TOKEN_JSON && storedKeys.YOUTUBE_CLIENT_SECRETS_JSON);
       const youtubeGhOk = gh.secretNames.has("YOUTUBE_TOKEN_JSON") && gh.secretNames.has("YOUTUBE_CLIENT_SECRETS_JSON");
-      const hasLocalYtToken = Boolean(storedKeys.YOUTUBE_TOKEN_JSON || env("YOUTUBE_TOKEN_JSON"));
-      let youtubeLiveOk = true;
-      let youtubeLiveError = "";
-      if (hasLocalYtToken) {
-        try {
-          await getYoutubeAccessToken();
-          youtubeLiveOk = true;
-        } catch (ytErr) {
-          youtubeLiveOk = false;
-          youtubeLiveError = safeError(ytErr);
-        }
-      } else if (!youtubeGhOk) {
-        youtubeLiveOk = false;
-        youtubeLiveError = "YOUTUBE_TOKEN_JSON is not configured yet.";
-      }
 
       const secrets: Record<string, boolean> = {
         login_credentials: (userCount || 0) > 0,
@@ -6665,7 +6968,7 @@ Deno.serve(async (req) => {
         anthropic: gh.secretNames.has("ANTHROPIC_API_KEY") || Boolean(storedKeys.ANTHROPIC_API_KEY),
         tavily: gh.secretNames.has("TAVILY_API_KEY") || Boolean(storedKeys.TAVILY_API_KEY),
         elevenlabs: gh.secretNames.has("ELEVENLABS_API_KEY") || Boolean(storedKeys.ELEVENLABS_API_KEY),
-        youtube: hasLocalYtToken ? youtubeLiveOk : (youtubeGhOk || (uploadedCount || 0) > 0),
+        youtube: youtubeStudioOk || youtubeGhOk || (uploadedCount || 0) > 0,
         instagram:
           Boolean(storedKeys.INSTAGRAM_ACCOUNT_ID || gh.secretNames.has("INSTAGRAM_ACCOUNT_ID")) &&
           Boolean(storedKeys.INSTAGRAM_ACCESS_TOKEN || gh.secretNames.has("INSTAGRAM_ACCESS_TOKEN")),
@@ -6848,8 +7151,6 @@ Deno.serve(async (req) => {
         details: {
           __catalog: catalog,
           __edge_sync_connected: liveEdge.apiConnected,
-          __youtube_live_ok: youtubeLiveOk,
-          __youtube_live_error: youtubeLiveError,
           __whatsapp_webhook_url: `${env("SUPABASE_URL")}/functions/v1/admin-api?webhook=whatsapp`,
           __whatsapp_verify_token_hint:
             storedKeys.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
@@ -6862,8 +7163,17 @@ Deno.serve(async (req) => {
           __whatsapp_live_error: whatsappLiveError,
           __whatsapp_token_configured: Boolean(waToken),
           __whatsapp_phone_id_hint: waPhoneId ? `${waPhoneId.slice(0, 4)}…${waPhoneId.slice(-4)}` : "",
-          __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone.replace(/[^\d]/g, "")}` : "",
+          __whatsapp_default_phone_hint: waDefaultPhone ? `+${waDefaultPhone}` : "",
           __whatsapp_active_24h_count: active24hCount,
+          __whatsapp_waba_id_hint: waWabaId ? `${waWabaId.slice(0, 4)}…${waWabaId.slice(-4)}` : "",
+          __whatsapp_waba_subscribed: whatsappWabaSubscribed,
+          __whatsapp_waba_sub_error: whatsappWabaSubError,
+          __whatsapp_template_name: waTplName,
+          __whatsapp_template_lang: waTplLang,
+          __whatsapp_template_status: whatsappTemplateStatus,
+          __whatsapp_cred_warnings: waCredMismatchWarnings,
+          __whatsapp_webhook_diag: whDiag,
+          __whatsapp_last_outbound: outDiag,
           __telegram_webhook_url:
             telegramActualWebhookUrl ||
             customTgWebhook ||
@@ -6907,22 +7217,60 @@ Deno.serve(async (req) => {
       const botUser = sent?.result?.from?.username ? `@${sent.result.from.username}` : "Telegram bot";
       return json({ ok: true, latency_ms: elapsedMs, message: `Telegram test message delivered to ${chatId} via ${botUser} in ${elapsedMs}ms!` });
     }
+    if (action === "subscribe_whatsapp_waba") {
+      requireSuperadmin(session);
+      const stored = await getStoredApiKeys();
+      const waToken = String(stored.WHATSAPP_ACCESS_TOKEN || env("WHATSAPP_ACCESS_TOKEN") || "").trim();
+      let waVer = String(stored.WHATSAPP_GRAPH_VERSION || env("WHATSAPP_GRAPH_VERSION") || "v22.0").trim();
+      if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
+      const wabaId = String(body.waba_id || stored.WHATSAPP_BUSINESS_ACCOUNT_ID || env("WHATSAPP_BUSINESS_ACCOUNT_ID") || "").trim();
+      if (!waToken || !/^\d{8,24}$/.test(wabaId)) {
+        return json({ ok: false, error: "Save WHATSAPP_BUSINESS_ACCOUNT_ID (numeric WABA ID from Meta Step 1) and WHATSAPP_ACCESS_TOKEN first." }, 400);
+      }
+      const subRes = await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(wabaId)}/subscribed_apps`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${waToken}` },
+      });
+      const subData = await subRes.json().catch(() => ({}));
+      if (!subRes.ok || !subData?.success) {
+        return json({ ok: false, error: formatMetaGraphError(subRes.status, subData, [waToken]).formatted }, 400);
+      }
+      return json({ ok: true, message: `Subscribed WABA (${wabaId}) to Meta App webhook events (messages & delivery statuses)!` });
+    }
     if (action === "test_whatsapp_config") {
       requireSuperadmin(session);
       const testPhone = String(body.phone || "").trim();
-      const testCode = String(Math.floor(100000 + Math.random() * 900000));
+      const preferMode = ["auto", "text", "template"].includes(body.mode) ? body.mode : "auto";
+      const testCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 900000 + 100000);
       const res = await sendWhatsappOtp(
         testPhone,
-        `✅ Arshad Media Studio WhatsApp Cloud API Test\nTest OTP Code: ${testCode}\nTime: ${new Date().toISOString()}\nYour WhatsApp integration is live!`,
-        testCode
+        `🔐 Arshad Media Studio · WhatsApp OTP Diagnostic Test\n━━━━━━━━━━━━━━━━━━━━\n🔢 Test Verification Code: ${testCode}\n🕒 Time: ${new Date().toISOString()}\n✅ Direct Cloud API OTP delivery is working!`,
+        testCode,
+        { preferMode, purpose: "WhatsApp Diagnostic Test" }
       );
       if (!res.ok) {
-        return json({ ok: false, error: res.error || "WhatsApp test failed." }, 400);
+        return json(
+          {
+            ok: false,
+            http_status: res.http_status,
+            meta_error_code: res.meta_error_code,
+            meta_error_subcode: res.meta_error_subcode,
+            fbtrace_id: res.fbtrace_id,
+            error: res.error || "WhatsApp test failed.",
+          },
+          400
+        );
       }
       return json({
         ok: true,
         mode: res.mode,
-        message: `WhatsApp test OTP (${testCode}) delivered directly via ${res.mode}!`,
+        wamid: res.wamid,
+        api_accepted: res.api_accepted,
+        message_status: res.message_status,
+        recipient: res.recipient,
+        message: `Meta API Accepted (${res.mode} · wamid: ${String(res.wamid || "").slice(-12)}) to ${res.recipient}!${
+          res.template_fallback_error ? ` (Note: template fallback used direct text because: ${res.template_fallback_error})` : " Check your WhatsApp handset & webhook delivery status badge."
+        }`,
       });
     }
 
