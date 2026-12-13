@@ -2428,6 +2428,11 @@ const demo = {
   user: { username: "superadmin", display_name: "Super Administrator", role: "superadmin" },
 };
 
+const genBrowserHex = (bytesLen) => {
+  const arr = crypto.getRandomValues(new Uint8Array(bytesLen));
+  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+
 async function callApi(action, payload = {}, session = "") {
   if (PREVIEW) {
     if (action === "history") return { jobs: demo.jobs, schedule_history: demo.scheduleHistory };
@@ -2449,12 +2454,14 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary"].includes(action)
+  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary", "test_logicmonitor_traces"].includes(action)
     ? 45000
     : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "subscribe_whatsapp_waba", "create_whatsapp_otp_template", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
     : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const traceparent = `00-${genBrowserHex(16)}-${genBrowserHex(8)}-01`;
 
   try {
     const response = await fetch(API_URL, {
@@ -2463,6 +2470,7 @@ async function callApi(action, payload = {}, session = "") {
       headers: {
         "Content-Type": "application/json",
         apikey: PUBLIC_KEY,
+        traceparent,
         ...(session ? { Authorization: `Bearer ${session}` } : {}),
       },
       body: JSON.stringify({ action, device: deviceMeta(), ...payload }),
@@ -10598,6 +10606,25 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
             {user?.role === "superadmin" && (
               <>
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  disabled={busyAction === "lm_trace_test"}
+                  title="Send a live OpenTelemetry test trace & span to LogicMonitor and verify HTTP 200 acceptance"
+                  onClick={async () => {
+                    setBusyAction("lm_trace_test");
+                    try {
+                      const res = await callApi("test_logicmonitor_traces", {}, session);
+                      notify(res.message || "Test trace accepted by LogicMonitor!");
+                    } catch (e) {
+                      notify(e.message, "error");
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
+                >
+                  {busyAction === "lm_trace_test" ? "Tracing…" : "📡 Test LM Trace"}
+                </button>
                 <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
                   {syncingBoth ? "Syncing…" : "⇄ Sync All"}
                 </button>
