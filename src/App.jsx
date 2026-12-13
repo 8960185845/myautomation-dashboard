@@ -1094,6 +1094,243 @@ const MOBILE_AND_ENHANCEMENT_CSS = `
   .panel { padding: 14px !important; border-radius: 12px !important; max-width: 100% !important; overflow-x: hidden !important; }
   .table-scroll { width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
 }
+
+/* v22: Static viewport shell (fixed Header + scrollable inner .page-content) & LogicMonitor left icon rail */
+html:has(.app-shell),
+body:has(.app-shell) {
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+.app-shell {
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+.workspace {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+}
+.workspace > .page-header {
+  flex: 0 0 auto !important;
+  margin: 0 !important;
+  padding: 15px 26px 13px !important;
+  border-bottom: 1px solid var(--line, #e2e8f0) !important;
+  background: var(--bg, var(--surface, #f8fafc)) !important;
+  z-index: 45 !important;
+}
+.workspace > .global-error {
+  flex: 0 0 auto !important;
+  margin: 10px 26px 0 !important;
+}
+.workspace > .page-content {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding: 20px 26px 28px !important;
+  overscroll-behavior: contain;
+  box-sizing: border-box !important;
+}
+@media (min-width: 821px) {
+  .app-shell {
+    display: grid !important;
+    grid-template-columns: 96px minmax(0, 1fr) !important;
+  }
+  .app-shell.rail-expanded {
+    grid-template-columns: 224px minmax(0, 1fr) !important;
+  }
+  .sidebar.lm-rail {
+    width: 96px !important;
+    min-width: 96px !important;
+    max-width: 96px !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    padding: 10px 6px !important;
+    background: linear-gradient(180deg, #040e38 0%, #051244 55%, #030a28 100%) !important;
+    border-right: 1px solid rgba(96, 165, 250, 0.16) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+  }
+  .app-shell.rail-expanded .sidebar.lm-rail {
+    width: 224px !important;
+    min-width: 224px !important;
+    max-width: 224px !important;
+    align-items: stretch !important;
+    padding: 12px 10px !important;
+  }
+}
+.lm-rail-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  padding: 4px;
+  flex-shrink: 0;
+}
+.lm-rail-brand .brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 0.86rem;
+  background: linear-gradient(135deg, #0866ff, #38bdf8);
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(8, 102, 255, 0.38);
+}
+.lm-rail-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+  align-items: stretch;
+}
+.lm-rail-nav::-webkit-scrollbar { display: none; }
+.lm-rail-item,
+.lm-rail-item:link,
+.lm-rail-item:visited {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  width: 100% !important;
+  padding: 8px 4px !important;
+  border-radius: 10px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: #b5c3de !important;
+  text-decoration: none !important;
+  font-size: 0.69rem !important;
+  font-weight: 500 !important;
+  line-height: 1.18 !important;
+  text-align: center !important;
+  cursor: pointer !important;
+  box-sizing: border-box !important;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
+}
+.app-shell.rail-expanded .lm-rail-item,
+.sidebar.open .lm-rail-item {
+  flex-direction: row !important;
+  justify-content: flex-start !important;
+  text-align: left !important;
+  gap: 10px !important;
+  padding: 9px 12px !important;
+  font-size: 0.86rem !important;
+}
+.lm-rail-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+.lm-rail-item.active {
+  background: #0866ff !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-color: rgba(147, 197, 253, 0.32) !important;
+  box-shadow: 0 6px 16px rgba(8, 102, 255, 0.36) !important;
+}
+.lm-rail-pills {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.app-shell.rail-expanded .lm-rail-pills {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.lm-stat-capsule {
+  width: 100%;
+  height: 19px;
+  border-radius: 999px;
+  border: none;
+  font-size: 0.71rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0 8px;
+  box-sizing: border-box;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+.app-shell.rail-expanded .lm-stat-capsule { width: auto; min-width: 36px; }
+.lm-stat-capsule:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.lm-more-flyout {
+  position: fixed;
+  left: 104px;
+  bottom: 72px;
+  z-index: 9850;
+  min-width: 215px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #061445;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  box-shadow: 0 20px 48px rgba(2, 6, 23, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-shell.rail-expanded .lm-more-flyout { left: 232px; }
+.lm-more-flyout button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #dbeafe;
+  font-size: 0.83rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.lm-more-flyout button:hover { background: rgba(255, 255, 255, 0.10); color: #fff; }
+.lm-more-flyout button.active { background: #0866ff; color: #fff; font-weight: 600; }
+@media (max-width: 820px) {
+  .app-shell { display: block !important; }
+  .sidebar.lm-rail {
+    background: linear-gradient(180deg, #040e38 0%, #051244 60%, #030a28 100%) !important;
+    padding: 14px 12px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+  .workspace { padding: 0 !important; height: 100dvh !important; overflow: hidden !important; }
+  .workspace > .page-header { padding: 12px 14px !important; }
+  .workspace > .page-content { padding: 14px !important; }
+  .lm-more-flyout { left: 16px !important; right: 16px !important; bottom: 80px !important; }
+}
 `;
 
 const ACTIVE_RUNS_STORAGE_KEY = "studio_concurrent_runs_v1";
@@ -1116,6 +1353,321 @@ const readTrackedRuns = () => {
     return [];
   }
 };
+
+
+function LmRailIcon({ name }) {
+  const props = { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round" };
+  switch (name) {
+    case "Overview":
+      return (
+        <svg {...props}>
+          <rect x="3" y="3" width="8" height="9" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+          <rect x="13" y="3" width="8" height="5" rx="1.8" />
+          <rect x="13" y="10" width="8" height="11" rx="1.8" fill="currentColor" fillOpacity="0.22" />
+          <rect x="3" y="14" width="8" height="7" rx="1.8" />
+        </svg>
+      );
+    case "Generate":
+      return (
+        <svg {...props}>
+          <rect x="3" y="5" width="18" height="15" rx="2.5" />
+          <path d="M10 10l5 3-5 3v-6z" fill="currentColor" fillOpacity="0.25" />
+          <path d="M7 5l2 3M14 5l2 3" />
+        </svg>
+      );
+    case "Schedule":
+      return (
+        <svg {...props}>
+          <rect x="3" y="4" width="18" height="17" rx="2.5" />
+          <path d="M8 2v4M16 2v4M3 9h18" />
+          <path d="M12 13v3l2.2 1.3" />
+        </svg>
+      );
+    case "Manual upload":
+      return (
+        <svg {...props}>
+          <path d="M7 18a4.5 4.5 0 0 1-.8-8.92A6 6 0 0 1 17.8 8a4 4 0 0 1 .7 7.94" />
+          <path d="M12 12v8M9 15l3-3 3 3" />
+        </svg>
+      );
+    case "History":
+      return (
+        <svg {...props}>
+          <line x1="4" y1="6" x2="14" y2="6" />
+          <line x1="8" y1="10" x2="20" y2="10" />
+          <line x1="4" y1="14" x2="16" y2="14" />
+          <line x1="8" y1="18" x2="20" y2="18" />
+        </svg>
+      );
+    case "Analytics":
+      return (
+        <svg {...props}>
+          <polyline points="2 13 7 13 10 5 14 19 17 11 22 11" />
+        </svg>
+      );
+    case "Voice profiles":
+      return (
+        <svg {...props}>
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" />
+        </svg>
+      );
+    case "Secrets":
+      return (
+        <svg {...props}>
+          <path d="M12 2l7 3v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V5l7-3z" />
+          <circle cx="12" cy="10" r="2" />
+          <path d="M12 12v3" />
+        </svg>
+      );
+    case "Users & roles":
+      return (
+        <svg {...props}>
+          <circle cx="9" cy="8" r="3.5" />
+          <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5" />
+          <circle cx="17" cy="9" r="2.5" />
+          <path d="M17.5 14c2.1.3 3.5 1.9 3.5 4.2" />
+        </svg>
+      );
+    case "Security audit":
+      return (
+        <svg {...props}>
+          <path d="M12 3c2.8 2.8 5 5.2 5 8.5a5 5 0 1 1-10 0c0-2.2 1.2-4.2 3-6.2.4 1.6 1.4 2.4 2 2.4 0-1.6.2-3.2 0-4.7z" />
+        </svg>
+      );
+    case "More":
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="5" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="19" r="1.5" fill="currentColor" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+  }
+}
+
+function LogicMonitorSidebar({
+  menu,
+  page,
+  navItems,
+  prefs,
+  overview,
+  settings,
+  railExpanded,
+  onToggleRail,
+  onNavigate,
+  onOpenPrefs,
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDoc = (ev) => {
+      if (moreRef.current && !moreRef.current.contains(ev.target)) setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", onDoc);
+    return () => document.removeEventListener("pointerdown", onDoc);
+  }, [moreOpen]);
+
+  const shortLabels = {
+    Overview: "Overview",
+    Generate: "Generate",
+    Schedule: "Schedule",
+    "Manual upload": "Upload",
+    History: "History",
+    Analytics: "Analytics",
+    "Voice profiles": "Voices",
+    Secrets: "Secrets",
+    Customization: "Settings",
+    "Users & roles": "Users",
+    "Security audit": "Audit",
+  };
+
+  const overflowPages = navItems.filter((x) => ["Users & roles", "Security audit"].includes(x));
+  const hasCustomization = navItems.includes("Customization");
+  const primaryItems = railExpanded
+    ? navItems.filter((x) => x !== "Customization")
+    : navItems.filter((x) => !["Customization", "Users & roles", "Security audit"].includes(x));
+
+  const failedCnt = Number(overview?.failed || 0);
+  const pendingCnt = Number(overview?.pending || 0);
+  const runningCnt = Array.isArray(overview?.active_runs)
+    ? overview.active_runs.filter((r) => ["queued", "running", "approved", "uploading"].includes(r?.status)).length
+    : (["queued", "running", "approved", "uploading"].includes(overview?.status) ? 1 : 0);
+  const uploadedCnt = Number(overview?.uploaded || 0);
+  const schedDaysCnt = settings?.schedule?.enabled ? (settings?.schedule?.days?.length || 7) : 0;
+
+  const isOverflowActive = !railExpanded && ["Users & roles", "Security audit"].includes(page);
+
+  return (
+    <aside className={`sidebar lm-rail ${menu ? "open" : ""}`}>
+      <div
+        className="lm-rail-brand"
+        onClick={() => onNavigate(navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview")}
+        title={`Arshad Media Studio — Go to ${navItems.includes(prefs?.landingPage) ? prefs.landingPage : "Overview"}`}
+      >
+        <span className="brand-mark">AM</span>
+        {(railExpanded || menu) && (
+          <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.15 }}>
+            <strong style={{ color: "#fff", fontSize: "0.86rem", letterSpacing: "0.03em" }}>ARSHAD MEDIA</strong>
+            <small style={{ color: "#93c5fd", fontSize: "0.68rem", fontWeight: 600 }}>STUDIO</small>
+          </div>
+        )}
+      </div>
+
+      <nav className="lm-rail-nav">
+        {primaryItems.map((item) => {
+          const isActive = page === item;
+          return (
+            <a
+              key={item}
+              href={buildPageHref(item)}
+              className={`lm-rail-item ${isActive ? "active" : ""}`}
+              title={item}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+                e.preventDefault();
+                setMoreOpen(false);
+                onNavigate(item);
+              }}
+            >
+              <LmRailIcon name={item} />
+              <span>{railExpanded || menu ? item : (shortLabels[item] || item)}</span>
+            </a>
+          );
+        })}
+      </nav>
+
+      <div className="lm-rail-pills" aria-label="Live Studio Status Counters">
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#d9381e", color: "#ffffff" }}
+          title={`Failed / Needs attention: ${failedCnt} (click to open Failed jobs)`}
+          onClick={() => onNavigate("History", "failed")}
+        >
+          {failedCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#ea710b", color: "#ffffff" }}
+          title={`Awaiting approval: ${pendingCnt} (click to review drafts)`}
+          onClick={() => onNavigate("History", "adhoc")}
+        >
+          {pendingCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#e0c21f", color: "#0f172a" }}
+          title={`Active / Running jobs: ${runningCnt} (click to open Overview)`}
+          onClick={() => onNavigate("Overview")}
+        >
+          {runningCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#6ed0e0", color: "#0f172a" }}
+          title={`Uploaded / Published videos: ${uploadedCnt} (click to open History)`}
+          onClick={() => onNavigate("History", "youtube")}
+        >
+          {uploadedCnt}
+        </button>
+        <button
+          type="button"
+          className="lm-stat-capsule"
+          style={{ background: "#9f3cc9", color: "#ffffff" }}
+          title={`Scheduled active days/week: ${schedDaysCnt}`}
+          onClick={() => onNavigate(navItems.includes("Schedule") ? "Schedule" : "Overview")}
+        >
+          {schedDaysCnt}
+        </button>
+      </div>
+
+      <div ref={moreRef} style={{ width: "100%", display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 }}>
+        <button
+          type="button"
+          className={`lm-rail-item ${isOverflowActive || moreOpen ? "active" : ""}`}
+          onClick={() => setMoreOpen((v) => !v)}
+          title="More pages & sidebar layout"
+        >
+          <LmRailIcon name="More" />
+          <span>{isOverflowActive ? (shortLabels[page] || "More") : "More"}</span>
+        </button>
+
+        {moreOpen && (
+          <div className="lm-more-flyout">
+            {overflowPages.map((op) => (
+              <button
+                key={op}
+                type="button"
+                className={page === op ? "active" : ""}
+                onClick={() => {
+                  setMoreOpen(false);
+                  onNavigate(op);
+                }}
+              >
+                <LmRailIcon name={op} />
+                <span>{op}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                onOpenPrefs();
+              }}
+            >
+              <LmRailIcon name="Customization" />
+              <span>Preferences</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                onToggleRail();
+              }}
+            >
+              <span style={{ fontSize: "1rem", width: 22, textAlign: "center" }}>↔</span>
+              <span>{railExpanded ? "Compact Icon Rail" : "Expand Sidebar Labels"}</span>
+            </button>
+          </div>
+        )}
+
+        <a
+          href={hasCustomization ? buildPageHref("Customization") : "#preferences"}
+          className={`lm-rail-item ${page === "Customization" ? "active" : ""}`}
+          style={
+            page === "Customization"
+              ? undefined
+              : { background: "rgba(8, 102, 255, 0.18)", borderColor: "rgba(96, 165, 250, 0.25)", color: "#e2e8f0" }
+          }
+          title={hasCustomization ? "Customization & Defaults" : "Dashboard Preferences"}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+            e.preventDefault();
+            setMoreOpen(false);
+            if (hasCustomization) onNavigate("Customization");
+            else onOpenPrefs();
+          }}
+        >
+          <LmRailIcon name="Customization" />
+          <span>{railExpanded || menu ? (hasCustomization ? "Customization" : "Settings") : "Settings"}</span>
+        </a>
+      </div>
+    </aside>
+  );
+}
 
 const openRegenerateModal = (jobObj) => {
   if (!jobObj?.id) return;
@@ -4942,11 +5494,30 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
     return saved && validTabs.includes(saved) ? saved : "adhoc";
   });
   const [query, setQuery] = useState("");
+  const [timeRange, setTimeRange] = useState("all");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const [status, setStatus] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [ytSourceFilter, setYtSourceFilter] = useState("all");
   const [igStatusFilter, setIgStatusFilter] = useState("all");
   const [igSourceFilter, setIgSourceFilter] = useState("all");
+
+  const matchesHistoryTime = useCallback((isoStr) => {
+    if (timeRange === "all") return true;
+    if (!isoStr) return false;
+    const ts = new Date(isoStr).getTime();
+    if (!Number.isFinite(ts)) return false;
+    if (timeRange === "custom") {
+      const sMs = customStart ? new Date(customStart).getTime() : null;
+      const eMs = customEnd ? new Date(customEnd).getTime() : null;
+      if (sMs !== null && Number.isFinite(sMs) && ts < sMs) return false;
+      if (eMs !== null && Number.isFinite(eMs) && ts > eMs) return false;
+      return true;
+    }
+    const hrs = { "1h": 1, "2h": 2, "6h": 6, "12h": 12, "24h": 24, "2d": 48, "7d": 168, "30d": 720 }[timeRange];
+    return hrs ? ts >= Date.now() - hrs * 3600_000 : true;
+  }, [timeRange, customStart, customEnd]);
   const [working, setWorking] = useState("");
   const [syncingYt, setSyncingYt] = useState(false);
   const [showYtTokenModal, setShowYtTokenModal] = useState(false);
@@ -5069,12 +5640,14 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
 
   const visibleStudio = studioJobs.filter(
     (j) =>
+      matchesHistoryTime(j.created_at) &&
       (status === "all" || j.status === status) &&
       (sourceFilter === "all" || getJobSource(j) === sourceFilter) &&
       `${j.title || ""} ${j.topic || ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
   const visibleYoutube = youtubeChannelJobs.filter((j) => {
+    if (!matchesHistoryTime(j.created_at)) return false;
     const isExt = getJobSource(j) === "youtube_sync";
     const matchSrc =
       ytSourceFilter === "all" ||
@@ -5085,6 +5658,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
   });
 
   const visibleInstagram = instagramJobs.filter((j) => {
+    if (!matchesHistoryTime(j.created_at)) return false;
     const isSync = getJobSource(j) === "instagram_sync";
     const effStatus = j.instagram_status || (j.instagram_media_id ? "published" : "pending");
     const matchStatus = igStatusFilter === "all" || effStatus === igStatusFilter;
@@ -5097,6 +5671,15 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
       .includes(query.toLowerCase());
     return matchStatus && matchSrc && matchQ;
   });
+
+  const visibleFailed = failedList.filter(
+    (j) =>
+      matchesHistoryTime(j.created_at) &&
+      (status === "all" || j.status === status) &&
+      `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const visibleSchedule = scheduleHistory.filter((item) => matchesHistoryTime(item.created_at));
 
   const testInstagramToken = async () => {
     setWorking("test_ig_token");
@@ -5697,6 +6280,111 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
         </div>
       </div>
 
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          padding: "9px 12px",
+          marginBottom: "12px",
+          borderRadius: "11px",
+          border: "1px solid var(--line, #e2e8f0)",
+          background: "var(--surface-subtle, rgba(148,163,184,0.06))",
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "5px" }}>
+          <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--muted, #64748b)", marginRight: "4px" }}>
+            ⏱ Time window:
+          </span>
+          {[
+            ["all", "All"],
+            ["1h", "Last 1h"],
+            ["2h", "Last 2h"],
+            ["6h", "Last 6h"],
+            ["12h", "Last 12h"],
+            ["24h", "Last 24h"],
+            ["2d", "2d"],
+            ["7d", "7d"],
+            ["30d", "30d"],
+            ["custom", "Custom"],
+          ].map(([k, lbl]) => {
+            const act = timeRange === k;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTimeRange(k)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  fontSize: "0.76rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border: act ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
+                  background: act ? "rgba(37, 99, 235, 0.14)" : "var(--surface, transparent)",
+                  color: act ? "#1d4ed8" : "inherit",
+                }}
+              >
+                {lbl}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+          <select
+            value={timeRange}
+            onChange={(e) => setTimeRange(e.target.value)}
+            aria-label="History time window"
+            style={{ height: "34px", fontSize: "0.81rem", padding: "4px 10px", borderRadius: "8px" }}
+          >
+            <option value="all">All time</option>
+            <option value="1h">Last 1 hour</option>
+            <option value="2h">Last 2 hours</option>
+            <option value="6h">Last 6 hours</option>
+            <option value="12h">Last 12 hours</option>
+            <option value="24h">Last 24 hours</option>
+            <option value="2d">2 days (48h)</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Month (30 days)</option>
+            <option value="custom">Custom date &amp; time</option>
+          </select>
+          {timeRange === "custom" && (
+            <>
+              <input
+                type="datetime-local"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                aria-label="From date and time"
+                style={{ height: "34px", fontSize: "0.8rem", padding: "4px 8px", borderRadius: "8px" }}
+              />
+              <span className="muted" style={{ fontSize: "0.78rem" }}>to</span>
+              <input
+                type="datetime-local"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                aria-label="To date and time"
+                style={{ height: "34px", fontSize: "0.8rem", padding: "4px 8px", borderRadius: "8px" }}
+              />
+            </>
+          )}
+          {timeRange !== "all" && (
+            <button
+              type="button"
+              className="secondary compact-btn"
+              onClick={() => {
+                setTimeRange("all");
+                setCustomStart("");
+                setCustomEnd("");
+              }}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      </div>
+
       {tab === "adhoc" ? (
         <>
           <div className="toolbar">
@@ -5884,13 +6572,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             </select>
           </div>
           <div className="history-list">
-            {failedList
-              .filter(
-                (j) =>
-                  (status === "all" || j.status === status) &&
-                  `${j.title || ""} ${j.topic || ""} ${j.error || ""}`.toLowerCase().includes(query.toLowerCase())
-              )
-              .map((job) => {
+            {visibleFailed.map((job) => {
                 const badge = sourceBadge(getJobSource(job));
                 return (
                   <article className="history-row" key={job.id}>
@@ -5953,7 +6635,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   </article>
                 );
               })}
-            {!failedList.length && (
+            {!visibleFailed.length && (
               <div className="empty-state">
                 <h3>No failed jobs</h3>
                 <p>Failed, rejected, or expired runs will appear here.</p>
@@ -5995,7 +6677,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             )}
           </div>
 
-          {scheduleHistory.length ? (
+          {visibleSchedule.length ? (
             <div className="table-scroll">
               <table className="lm-table">
                 <thead>
@@ -6010,7 +6692,7 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
                   </tr>
                 </thead>
                 <tbody>
-                  {scheduleHistory.map((item, idx) => {
+                  {visibleSchedule.map((item, idx) => {
                     const isRun = item.kind === "run";
                     const st = item.status || (idx === 0 && item.enabled ? "active" : item.enabled ? "superseded" : "disabled");
                     const pillKind = isRun
@@ -6095,8 +6777,8 @@ function History({ jobs, scheduleHistory = [], settings, user, session, reload, 
             : tab === "instagram"
             ? `Showing ${visibleInstagram.length} of ${instagramJobs.length} Instagram Reels & posts`
             : tab === "failed"
-            ? `Showing ${failedList.length} failed job log(s)`
-            : `Showing ${scheduleHistory.length} schedule event(s)`}
+            ? `Showing ${visibleFailed.length} of ${failedList.length} failed job log(s)`
+            : `Showing ${visibleSchedule.length} of ${scheduleHistory.length} schedule event(s)`}
         </span>
         <span>@arshadMediaStudio · History</span>
       </div>
@@ -9928,7 +10610,14 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
           )}
         </div>
 
-        {(catFilter === "essential_api" || catFilter === "all") && user?.role === "superadmin" && (
+        {(catFilter === "essential_api" || catFilter === "all") &&
+          user?.role === "superadmin" &&
+          (ytOauthOpen ||
+            details?.__youtube_live_ok === false ||
+            Boolean(details?.__youtube_live_error) ||
+            (Array.isArray(details?.__catalog) &&
+              details.__catalog.length > 0 &&
+              !details.__catalog.find((c) => c.keyName === "YOUTUBE_TOKEN_JSON")?.ok)) && (
           <div
             style={{
               marginBottom: "14px",
@@ -12234,7 +12923,7 @@ function StudioAppInner() {
     const touch = () => {
       deadlineRef.current = Date.now() + timeoutMs;
     };
-    ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true }));
+    ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => addEventListener(x, touch, { passive: true, capture: true }));
     const tick = setInterval(() => {
       const left = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
       setRemainingSec(left);
@@ -12254,7 +12943,7 @@ function StudioAppInner() {
     return () => {
       clearInterval(tick);
       document.removeEventListener("visibilitychange", onVis);
-      ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch));
+      ["mousemove", "keydown", "pointerdown", "scroll"].forEach((x) => removeEventListener(x, touch, true));
     };
   }, [session, sessionTimeoutMinutes, logout]);
 
@@ -12282,6 +12971,20 @@ function StudioAppInner() {
       localStorage.setItem("studio_prefs", JSON.stringify(fixedPrefs));
     }
   }, [session, effectiveRole, page, prefs?.landingPage, activeUserObj?.username]);
+
+  const [railExpanded, setRailExpanded] = useState(() => localStorage.getItem("studio_rail_expanded") === "1");
+  const toggleRailExpanded = useCallback(() => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      localStorage.setItem("studio_rail_expanded", next ? "1" : "0");
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = document.getElementById("studio-page-scroll");
+    if (el) el.scrollTop = 0;
+  }, [safeActivePage]);
 
   if (!session) {
     return (
@@ -12426,7 +13129,7 @@ function StudioAppInner() {
           />
         </div>
       )}
-      <div className="app-shell">
+      <div className={`app-shell ${railExpanded ? "rail-expanded" : ""}`}>
       <style>{MOBILE_AND_ENHANCEMENT_CSS}</style>
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
       <PasswordModal open={passwordModal} onClose={() => setPasswordModal(false)} session={session} notify={notify} />
@@ -12527,62 +13230,18 @@ function StudioAppInner() {
 
       <RegenerateJobModal session={session} settings={store.settings} jobs={store.jobs} notify={notify} onDone={() => load({}, false, true)} />
 
-      <aside className={`sidebar ${menu ? "open" : ""}`}>
-        <div
-          className="brand"
-          style={{ cursor: "pointer" }}
-          onClick={() => navigateTo(navItems.includes(prefs.landingPage) ? prefs.landingPage : "Overview")}
-          title={`Go to default landing page (${navItems.includes(prefs.landingPage) ? prefs.landingPage : "Overview"})`}
-        >
-          <span className="brand-mark">AM</span>
-          <div>
-            <strong>ARSHAD MEDIA</strong>
-            <small>STUDIO</small>
-          </div>
-        </div>
-        <nav style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          {navItems.map((item) => {
-            const isActive = page === item;
-            return (
-              <a
-                key={item}
-                href={buildPageHref(item)}
-                className={`nav-link-item ${isActive ? "active" : ""}`}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  width: "100%",
-                  textAlign: "left",
-                  textDecoration: "none",
-                  padding: "10px 14px",
-                  borderRadius: "10px",
-                  fontSize: "0.92rem",
-                  fontWeight: isActive ? 600 : 500,
-                  lineHeight: 1.35,
-                  color: isActive ? "#ffffff" : "rgba(226, 232, 240, 0.84)",
-                  background: isActive ? "rgba(37, 99, 235, 0.28)" : "transparent",
-                  border: isActive ? "1px solid rgba(96, 165, 250, 0.35)" : "1px solid transparent",
-                  boxSizing: "border-box",
-                  cursor: "pointer",
-                }}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-                  e.preventDefault();
-                  navigateTo(item);
-                }}
-              >
-                {item}
-              </a>
-            );
-          })}
-        </nav>
-        <div className="sidebar-foot">
-          <span>{store.user?.display_name || "Administrator"}</span>
-          <small>
-            @{store.user?.username || "admin"} · {store.user?.role || "secure session"}
-          </small>
-        </div>
-      </aside>
+      <LogicMonitorSidebar
+        menu={menu}
+        page={safeActivePage}
+        navItems={navItems}
+        prefs={prefs}
+        overview={store.overview}
+        settings={store.settings}
+        railExpanded={railExpanded}
+        onToggleRail={toggleRailExpanded}
+        onNavigate={navigateTo}
+        onOpenPrefs={() => setPrefsModal(true)}
+      />
 
       <main className="workspace">
         <Header
@@ -12602,26 +13261,26 @@ function StudioAppInner() {
           onNavigate={navigateTo}
         />
         {error && <p className="notice error global-error">{error}</p>}
-        <div className="page-content">
+        <div id="studio-page-scroll" className="page-content">
           {showMasterSkeleton ? <PageStructureSkeleton page={safeActivePage} /> : content}
+          <footer
+            style={{
+              marginTop: "28px",
+              padding: "14px 4px 4px",
+              borderTop: "1px solid var(--line, #e2e8f0)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+              fontSize: "0.8rem",
+              color: "var(--muted, #64748b)",
+            }}
+          >
+            <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
+            <span>YouTube Shorts &amp; Instagram Reels Automation · {safeActivePage}</span>
+          </footer>
         </div>
-        <footer
-          style={{
-            marginTop: "24px",
-            padding: "14px 4px 8px",
-            borderTop: "1px solid var(--line, #e2e8f0)",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-            fontSize: "0.8rem",
-            color: "var(--muted, #64748b)",
-          }}
-        >
-          <span>© {new Date().getFullYear()} Arshad Media Studio · <strong>@arshadMediaStudio</strong></span>
-          <span>YouTube Shorts &amp; Instagram Reels Automation · {safeActivePage}</span>
-        </footer>
       </main>
       {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
       </div>
