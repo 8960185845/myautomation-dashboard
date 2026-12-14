@@ -10619,25 +10619,6 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
             {checkedAt && <small className="muted">Checked {formatDate(checkedAt)}</small>}
             {user?.role === "superadmin" && (
               <>
-                <button
-                  type="button"
-                  className="secondary compact-btn"
-                  disabled={busyAction === "lm_trace_test"}
-                  title="Send a live OpenTelemetry test trace & span to LogicMonitor and verify HTTP 200 acceptance"
-                  onClick={async () => {
-                    setBusyAction("lm_trace_test");
-                    try {
-                      const res = await callApi("test_logicmonitor_traces", {}, session);
-                      notify(res.message || "Test trace accepted by LogicMonitor!");
-                    } catch (e) {
-                      notify(e.message, "error");
-                    } finally {
-                      setBusyAction("");
-                    }
-                  }}
-                >
-                  {busyAction === "lm_trace_test" ? "Tracing…" : "📡 Test LM Trace"}
-                </button>
                 <button type="button" className="secondary compact-btn" disabled={syncingBoth} onClick={handleSyncBothWays}>
                   {syncingBoth ? "Syncing…" : "⇄ Sync All"}
                 </button>
