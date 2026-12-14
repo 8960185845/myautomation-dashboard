@@ -1,14 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
-import {
-  EdgeTraceSession,
-  getActiveTraceSession,
-  handleTracingAdminAction,
-  initEdgeTracingModule,
-  invalidateTracingConfigCache,
-  traceSpan,
-  withEdgeTracing,
-} from "./otel_lm.ts";
 
 const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallback;
 const configuredOrigins = env("ALLOWED_ORIGIN", "https://8960185845.github.io")
@@ -996,16 +988,9 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
           await db.from("state").upsert({ key: "whatsapp_active_windows", value: JSON.stringify(winMap) });
 
           const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
-          const waPhoneId = String(val?.metadata?.phone_number_id || getCfg("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
+          const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
           let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
           if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
-          if (waToken && waPhoneId && m?.id) {
-            fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
-              method: "POST",
-              headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: String(m.id) }),
-            }).catch(() => {});
-          }
           const replyWa = async (txt: string) => {
             if (!waToken || !waPhoneId) return;
             await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
@@ -1298,7 +1283,7 @@ const ghHeaders = () => ({
 });
 
 async function githubDispatch(workflow: string, inputs: Record<string, string>) {
-  const traceSess = getActiveTraceSession();
+  const traceSess = edgeTraceStorage.getStore() || null;
   const runCall = async (tp: string) => {
     const withTp = tp ? { ...inputs, traceparent: tp } : inputs;
     let response = await fetch(
@@ -6552,16 +6537,301 @@ async function completeManualUpload(body: any, actorUser?: any) {
 }
 
 
-// Initialize standalone OpenTelemetry & LogicMonitor APM module (`./otel_lm.ts`)
-initEdgeTracingModule({
-  db,
-  env,
-  getStoredApiKeys,
-  saveProviderKeys,
-  fetchGithubPublicKey,
-  syncGithubSecret,
-  safeError,
-});
+// ==============================================================================
+// LIGHTWEIGHT SPAN COLLECTOR -> FORWARDS TO SEPARATE `otel_lm-ts` EDGE FUNCTION
+// Zero LogicMonitor exporter code in `admin-api/index.ts`; all OTLP formatting,
+// custom service/namespace naming, noise filtering & LM auth live in `otel_lm.ts`
+// (`https://<project>.supabase.co/functions/v1/otel_lm-ts`).
+// ==============================================================================
+type OtelSpanRecord = {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  kind: number;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: Array<{ key: string; value: Record<string, unknown> }>;
+  status: { code: number; message?: string };
+};
+
+const OTEL_MICROSERVICE_URL = env(
+  "OTEL_EDGE_FUNCTION_URL",
+  `${env("SUPABASE_URL").replace(/\/+$/, "")}/functions/v1/otel_lm-ts`
+);
+const OTEL_READ_POLLS = new Set(["overview", "me", "voices", "settings", "history"]);
+const _rawGlobalFetch = globalThis.fetch.bind(globalThis);
+const edgeTraceStorage = new AsyncLocalStorage<EdgeTraceSession>();
+const _localPollSampleMap: Record<string, number> = {};
+let _otelUiSummary = { enabled: true, edge_enabled: true, poll_sample_seconds: 180 };
+
+function gatewayJwtForInternalFn(): string {
+  for (const k of ["SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"]) {
+    const v = env(k);
+    if (v.startsWith("eyJ")) return v;
+  }
+  return env("SUPABASE_ANON_KEY") || serviceKey();
+}
+
+async function callOtelMicroservice(
+  action: string,
+  payload: Record<string, unknown> = {},
+  actorUsername = "superadmin",
+  timeoutMs = 12000
+): Promise<any> {
+  const internalSecret = await digest(serviceKey());
+  const gwJwt = gatewayJwtForInternalFn();
+  const res = await _rawGlobalFetch(OTEL_MICROSERVICE_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${gwJwt}`,
+      apikey: gwJwt,
+      "x-internal-otel-secret": internalSecret,
+    },
+    body: JSON.stringify({ action, actor_username: actorUsername, ...payload }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const rawMsg = String(data?.error || data?.message || `otel_lm-ts HTTP ${res.status}`);
+    if (res.status === 401 && /jwt|authorization/i.test(rawMsg)) {
+      throw new Error(
+        "In Supabase Dashboard -> Edge Functions -> otel_lm.ts -> Details, turn OFF 'Verify JWT with legacy secret', then retry."
+      );
+    }
+    throw new Error(rawMsg);
+  }
+  if (data?.ui_summary) {
+    _otelUiSummary = { ..._otelUiSummary, ...data.ui_summary };
+  } else if (data?.config) {
+    _otelUiSummary = {
+      enabled: data.config.enabled !== false,
+      edge_enabled: data.config.edge_enabled !== false,
+      poll_sample_seconds: Number.isFinite(Number(data.config.poll_sample_seconds))
+        ? Number(data.config.poll_sample_seconds)
+        : 180,
+    };
+  }
+  return data;
+}
+
+function genHexId(bytesLen: number): string {
+  const arr = crypto.getRandomValues(new Uint8Array(bytesLen));
+  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function parseTraceparentHeader(tp: string | null | undefined): { traceId: string; parentSpanId: string } {
+  const parts = String(tp || "").trim().toLowerCase().split("-");
+  if (parts.length >= 3 && /^[0-9a-f]{32}$/.test(parts[1]) && /^[0-9a-f]{16}$/.test(parts[2])) {
+    return { traceId: parts[1], parentSpanId: parts[2] };
+  }
+  return { traceId: "", parentSpanId: "" };
+}
+
+function toOtlpAttr(key: string, val: unknown): { key: string; value: Record<string, unknown> } {
+  if (typeof val === "boolean") return { key, value: { boolValue: val } };
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return Number.isInteger(val) ? { key, value: { intValue: String(val) } } : { key, value: { doubleValue: val } };
+  }
+  return { key, value: { stringValue: String(val ?? "").slice(0, 500) } };
+}
+
+function classifyEdgeFetchCall(method: string, rawUrl: string): { spanName: string; peer: string; dbTable?: string; skip?: boolean } {
+  let host = "";
+  let path = "/";
+  try {
+    const u = new URL(rawUrl);
+    host = u.hostname.toLowerCase();
+    path = u.pathname || "/";
+  } catch {
+    return { spanName: `http.${method.toLowerCase()}`, peer: "external" };
+  }
+
+  if (path.includes("/functions/v1/otel_lm") || (host.includes("logicmonitor.com") && path.includes("/traces"))) {
+    return { spanName: "lm.export", peer: "logicmonitor", skip: true };
+  }
+  if (host.endsWith(".supabase.co") && path.startsWith("/rest/v1/")) {
+    const tbl = path.replace("/rest/v1/", "").split("/")[0] || "query";
+    if (tbl === "state" && rawUrl.includes("lm_trace_export_log")) {
+      return { spanName: "lm.log", peer: "supabase-postgres", skip: true };
+    }
+    const verb =
+      method === "GET" || method === "HEAD"
+        ? "select"
+        : method === "POST"
+        ? "insert_or_upsert"
+        : method === "PATCH"
+        ? "update"
+        : method === "DELETE"
+        ? "delete"
+        : method.toLowerCase();
+    return { spanName: `db.postgres.${verb}.${tbl}`, peer: "supabase-postgres", dbTable: tbl };
+  }
+  if (host === "api.supabase.com") return { spanName: `supabase.mgmt_api.${method.toLowerCase()}`, peer: "supabase-mgmt" };
+  if (host === "api.github.com") {
+    if (path.includes("/dispatches")) return { spanName: "github.api.workflow_dispatch", peer: "github" };
+    if (path.includes("/secrets")) return { spanName: `github.api.secrets_${method.toLowerCase()}`, peer: "github" };
+    if (path.includes("/runs")) return { spanName: "github.api.workflow_runs", peer: "github" };
+    return { spanName: `github.api.${method.toLowerCase()}`, peer: "github" };
+  }
+  if (host === "api.groq.com") return { spanName: "llm.groq.chat_completions", peer: "groq" };
+  if (host.includes("generativelanguage.googleapis.com")) return { spanName: "llm.gemini.generate_content", peer: "gemini" };
+  if (host.includes("openrouter.ai")) return { spanName: "llm.openrouter.chat_completions", peer: "openrouter" };
+  if (host === "api.openai.com") return { spanName: "llm.openai.chat_completions", peer: "openai" };
+  if (host === "api.anthropic.com") return { spanName: "llm.anthropic.messages", peer: "anthropic" };
+  if (host === "api.tavily.com") return { spanName: "search.tavily", peer: "tavily" };
+  if (host === "news.google.com") return { spanName: "search.google_news_rss", peer: "google-news" };
+  if (host === "api.elevenlabs.io") return { spanName: "tts.elevenlabs", peer: "elevenlabs" };
+  if (host === "api.telegram.org") {
+    const seg = path.split("/").filter(Boolean).pop() || "call";
+    return { spanName: `notify.telegram.${seg.startsWith("bot") ? "api" : seg}`, peer: "telegram" };
+  }
+  if (host === "graph.facebook.com" || host === "graph.instagram.com") {
+    if (path.includes("/messages") || path.includes("/subscribed_apps") || path.includes("/message_templates")) {
+      return { spanName: `social.whatsapp_graph.${method.toLowerCase()}`, peer: "whatsapp-cloud-api" };
+    }
+    return { spanName: `social.instagram_graph.${method.toLowerCase()}`, peer: "instagram-graph-api" };
+  }
+  if (host === "oauth2.googleapis.com") return { spanName: "auth.youtube_oauth_token", peer: "google-oauth" };
+  if (host.includes("googleapis.com") && path.includes("/youtube/")) {
+    const resName = path.split("/youtube/v3/")[1]?.split("/")[0] || "api";
+    return { spanName: `youtube.api.${resName}`, peer: "youtube-data-api" };
+  }
+  if (host.includes("cloudinary.com")) return { spanName: `storage.cloudinary.${method.toLowerCase()}`, peer: "cloudinary" };
+  return { spanName: `http.${host.split(".")[0] || "external"}.${method.toLowerCase()}`, peer: host };
+}
+
+globalThis.fetch = async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+  const sess = edgeTraceStorage.getStore();
+  if (!sess || sess.inFlush) {
+    return await _rawGlobalFetch(input as any, init);
+  }
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const method = (init?.method || (typeof input === "object" && "method" in input ? input.method : "GET") || "GET").toUpperCase();
+  const info = classifyEdgeFetchCall(method, rawUrl);
+  if (info.skip) {
+    return await _rawGlobalFetch(input as any, init);
+  }
+  const cleanUrl = rawUrl.split("?")[0].replace(/\/bot[^/]+\//i, "/bot[REDACTED]/");
+  return await sess.span(
+    info.spanName,
+    {
+      "http.method": method,
+      "http.url": cleanUrl.slice(0, 200),
+      "peer.service": info.peer,
+      ...(info.dbTable ? { "db.system": "postgresql", "db.sql.table": info.dbTable } : {}),
+    },
+    async (setAttr) => {
+      const resp = await _rawGlobalFetch(input as any, init);
+      setAttr("http.status_code", resp.status);
+      return resp;
+    },
+    undefined,
+    3
+  );
+};
+
+class EdgeTraceSession {
+  traceId: string;
+  rootSpanId: string;
+  browserTriggerSpanId: string;
+  activeParentSpanId: string;
+  actionName = "http.post";
+  username = "";
+  userRole = "";
+  flushedManually = false;
+  inFlush = false;
+  spans: OtelSpanRecord[] = [];
+
+  constructor(incomingTraceparent: string | null) {
+    const parsed = parseTraceparentHeader(incomingTraceparent);
+    this.traceId = parsed.traceId || genHexId(16);
+    this.browserTriggerSpanId = parsed.parentSpanId || "";
+    this.rootSpanId = genHexId(8);
+    this.activeParentSpanId = this.rootSpanId;
+  }
+
+  traceparentFor(spanId?: string): string {
+    return `00-${this.traceId}-${spanId || this.activeParentSpanId || this.rootSpanId}-01`;
+  }
+
+  async span<T>(
+    name: string,
+    attrs: Record<string, unknown>,
+    fn: (setAttr: (k: string, v: unknown) => void, spanId: string) => Promise<T>,
+    parentSpanId?: string,
+    kind = 1
+  ): Promise<T> {
+    const spanId = genHexId(8);
+    const parentId = parentSpanId || this.activeParentSpanId || this.rootSpanId;
+    const prevActive = this.activeParentSpanId;
+    if (kind !== 3) this.activeParentSpanId = spanId;
+    const startMs = Date.now();
+    const attrMap: Record<string, unknown> = { ...attrs };
+    let status: { code: number; message?: string } = { code: 1 };
+    try {
+      return await fn((k, v) => {
+        if (v !== undefined && v !== null) attrMap[k] = v;
+      }, spanId);
+    } catch (err) {
+      status = { code: 2, message: safeError(err) };
+      throw err;
+    } finally {
+      this.activeParentSpanId = prevActive;
+      const endMs = Math.max(Date.now(), startMs + 1);
+      this.spans.push({
+        traceId: this.traceId,
+        spanId,
+        parentSpanId: parentId,
+        name,
+        kind,
+        startTimeUnixNano: `${startMs}000000`,
+        endTimeUnixNano: `${endMs}000000`,
+        attributes: Object.entries(attrMap).map(([k, v]) => toOtlpAttr(k, v)),
+        status,
+      });
+    }
+  }
+
+  recordRootSpan(name: string, startMs: number, attrs: Record<string, unknown>, statusCode: number, errMsg = "") {
+    const endMs = Math.max(Date.now(), startMs + 1);
+    const mergedAttrs: Record<string, unknown> = {
+      ...attrs,
+      "studio.child_spans_count": this.spans.length,
+      ...(this.browserTriggerSpanId ? { "ui.client_span_id": this.browserTriggerSpanId } : {}),
+    };
+    this.spans.unshift({
+      traceId: this.traceId,
+      spanId: this.rootSpanId,
+      name,
+      kind: 2,
+      startTimeUnixNano: `${startMs}000000`,
+      endTimeUnixNano: `${endMs}000000`,
+      attributes: Object.entries(mergedAttrs).map(([k, v]) => toOtlpAttr(k, v)),
+      status: statusCode >= 400 ? { code: 2, message: errMsg || `HTTP ${statusCode}` } : { code: 1 },
+    });
+  }
+
+  async flush(statusCode = 200): Promise<void> {
+    if (!this.spans.length) return;
+    this.inFlush = true;
+    try {
+      const batch = [...this.spans];
+      this.spans = [];
+      await callOtelMicroservice(
+        "ingest_edge_spans",
+        { action_name: this.actionName, status_code: statusCode, spans: batch },
+        this.username || "system",
+        6500
+      );
+    } catch {
+      // Fail-open: never break `admin-api` if `otel_lm-ts` is unreachable
+    } finally {
+      this.inFlush = false;
+    }
+  }
+}
 
 async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession): Promise<Response> {
   const incomingOrigin = req.headers.get("origin");
@@ -6714,7 +6984,11 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
-    if (action === "save_provider_keys") { const r = await saveProviderKeys(body, session, req); invalidateTracingConfigCache(); return json(r); }
+    if (action === "save_provider_keys") {
+      const r = await saveProviderKeys(body, session, req);
+      callOtelMicroservice("invalidate_cache", {}, session.user?.username).catch(() => {});
+      return json(r);
+    }
     if (action === "delete_secret") {
       return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
     }
@@ -7268,6 +7542,15 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
 
       const { error } = await db.from("app_settings").upsert({ id: "default", settings: clean, updated_at: new Date().toISOString() });
       if (error) throw error;
+      if (clean?.lm_tracing_config) {
+        try {
+          await db.from("state").upsert({
+            key: "lm_tracing_config",
+            value: JSON.stringify({ ...clean.lm_tracing_config, updated_at: new Date().toISOString() }),
+          });
+        } catch {}
+        callOtelMicroservice("invalidate_cache", {}, session.user?.username).catch(() => {});
+      }
       return json({ ok: true });
     }
 
@@ -7452,7 +7735,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
                 }
                 if (resolvedWabaId && !storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID) {
                   storedKeys.WHATSAPP_BUSINESS_ACCOUNT_ID = resolvedWabaId;
-                  db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(storedKeys) }).catch(() => {});
+                  try { await db.from("state").upsert({ key: "admin_provider_keys", value: JSON.stringify(storedKeys) }); } catch {}
                 }
               }
             }
@@ -7762,9 +8045,62 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       });
     }
 
-    const tracingAdminRes = await handleTracingAdminAction(action, body, session, req);
-    if (tracingAdminRes !== null) {
-      return json(tracingAdminRes);
+    if (
+      [
+        "get_tracing_config",
+        "save_tracing_config",
+        "clear_trace_export_log",
+        "sync_lm_secrets_now",
+        "test_logicmonitor_traces",
+      ].includes(action)
+    ) {
+      requireSuperadmin(session);
+      const extraPayload: Record<string, unknown> = { ...body };
+      if (action === "test_logicmonitor_traces") {
+        const nowMs = Date.now();
+        await traceSess.span(
+          "lm.healthcheck_db_and_vault",
+          { "studio.actor": session.user?.username || "superadmin" },
+          async () => {
+            await getSettings();
+          }
+        );
+        traceSess.recordRootSpan(
+          "edge.test_logicmonitor_traces",
+          nowMs - 35,
+          {
+            "http.method": "POST",
+            "http.status_code": 200,
+            "studio.action": "test_logicmonitor_traces",
+            "studio.user": session.user?.username || "superadmin",
+          },
+          200
+        );
+        traceSess.flushedManually = true;
+        extraPayload.trace_id = traceSess.traceId;
+        extraPayload.edge_spans = [...traceSess.spans];
+        traceSess.spans = [];
+      }
+
+      const otelRes = await callOtelMicroservice(action, extraPayload, session.user?.username || "superadmin", 25000);
+      if (
+        otelRes?.keys_to_sync &&
+        typeof otelRes.keys_to_sync === "object" &&
+        Object.keys(otelRes.keys_to_sync).length > 0 &&
+        body.sync_secrets !== false
+      ) {
+        await saveProviderKeys(
+          {
+            keys: otelRes.keys_to_sync,
+            sync_github_secrets: true,
+            update_github_secrets: true,
+          },
+          session,
+          req
+        );
+        await callOtelMicroservice("invalidate_cache", {}, session.user?.username || "superadmin", 5000).catch(() => {});
+      }
+      return json(otelRes);
     }
     if (action === "configure_telegram_webhook") {
       requireSuperadmin(session);
@@ -7999,5 +8335,57 @@ Deno.serve(async (req) => {
       : primaryOrigin;
     return new Response(null, { status: 204, headers: getCorsHeaders() });
   }
-  return await withEdgeTracing(req, (traceSess) => handleAdminApiRequest(req, traceSess));
+
+  const reqStartMs = Date.now();
+  const reqUrl = new URL(req.url);
+  const traceSess = new EdgeTraceSession(req.headers.get("traceparent"));
+  if (reqUrl.searchParams.get("webhook")) {
+    traceSess.actionName = `webhook.${reqUrl.searchParams.get("webhook")}`;
+  }
+
+  return await edgeTraceStorage.run(traceSess, async () => {
+    const res = await handleAdminApiRequest(req, traceSess);
+    if (!traceSess.flushedManually) {
+      const actLow = String(traceSess.actionName || "").toLowerCase();
+      const isSelfConfigRead = actLow === "get_tracing_config" && res.status < 400;
+      const isReadPoll = OTEL_READ_POLLS.has(actLow) && res.status < 400;
+
+      let shouldForward = !isSelfConfigRead && _otelUiSummary.enabled && _otelUiSummary.edge_enabled;
+      if (shouldForward && isReadPoll) {
+        const pollSec = Number(_otelUiSummary.poll_sample_seconds ?? 180);
+        if (pollSec < 0) {
+          shouldForward = false;
+        } else if (pollSec > 0) {
+          const nowTs = Date.now();
+          const lastTs = _localPollSampleMap[actLow] || 0;
+          shouldForward = nowTs - lastTs >= pollSec * 1000;
+          if (shouldForward) _localPollSampleMap[actLow] = nowTs;
+        }
+      }
+
+      if (shouldForward) {
+        traceSess.recordRootSpan(
+          `edge.${traceSess.actionName}`,
+          reqStartMs,
+          {
+            "http.method": req.method,
+            "http.status_code": res.status,
+            "http.origin": req.headers.get("origin") || "",
+            "studio.action": traceSess.actionName,
+            ...(traceSess.username ? { "studio.user": traceSess.username } : {}),
+            ...(traceSess.userRole ? { "studio.role": traceSess.userRole } : {}),
+          },
+          res.status
+        );
+        if (!isReadPoll) {
+          await traceSess.flush(res.status);
+        } else if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
+          (globalThis as any).EdgeRuntime.waitUntil(traceSess.flush(res.status));
+        } else {
+          await traceSess.flush(res.status);
+        }
+      }
+    }
+    return res;
+  });
 });
