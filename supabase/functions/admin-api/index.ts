@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
 
@@ -1282,6 +1283,7 @@ const ghHeaders = () => ({
 });
 
 async function githubDispatch(workflow: string, inputs: Record<string, string>) {
+  const traceSess = edgeTraceStorage.getStore() || null;
   const runCall = async (tp: string) => {
     const withTp = tp ? { ...inputs, traceparent: tp } : inputs;
     let response = await fetch(
@@ -1308,12 +1310,20 @@ async function githubDispatch(workflow: string, inputs: Record<string, string>) 
     }
   };
 
-  if (activeEdgeTrace) {
-    const tp = activeEdgeTrace.traceparentFor();
-    await activeEdgeTrace.span(
+  if (traceSess) {
+    await traceSess.span(
       `github.dispatch.${workflow}`,
-      { "github.workflow": workflow, "github.branch": env("GITHUB_BRANCH", "main") },
-      async () => await runCall(tp),
+      {
+        "github.workflow": workflow,
+        "github.branch": env("GITHUB_BRANCH", "main"),
+        "studio.manual_topic": String(inputs.manual_topic || "").slice(0, 120),
+        "studio.duration": String(inputs.duration || ""),
+        "studio.llm_provider": String(inputs.llm_provider || ""),
+      },
+      async (_setAttr, thisSpanId) => {
+        const tp = traceSess.traceparentFor(thisSpanId);
+        await runCall(tp);
+      },
       undefined,
       3
     );
@@ -6528,10 +6538,11 @@ async function completeManualUpload(body: any, actorUser?: any) {
 
 
 // ==============================================================================
-// OPENTELEMETRY OTLP/HTTP BINARY PROTOBUF (`http/protobuf`) EXPORTER FOR LOGICMONITOR
-// Matches LogicMonitor's official collectorless specification:
-//   protocol = http/protobuf (`Content-Type: application/x-protobuf`)
-//   endpoint = https://<company>.logicmonitor.com/rest/api/v1/traces
+// DEEP AUTO-INSTRUMENTING OPENTELEMETRY EXPORTER FOR LOGICMONITOR (v28)
+// - Makes `edge.<action>` the true ROOT span (real latency in LM Traces table!)
+// - Auto-instruments EVERY Supabase Postgres query (`db.postgres.<verb>.<table>`)
+// - Auto-instruments EVERY external HTTP call (Groq, Gemini, OpenRouter, Tavily,
+//   ElevenLabs, YouTube, Instagram, WhatsApp, Telegram, Cloudinary, GitHub)
 // ==============================================================================
 type OtelSpanRecord = {
   traceId: string;
@@ -6539,139 +6550,18 @@ type OtelSpanRecord = {
   parentSpanId?: string;
   name: string;
   kind: number;
-  startTimeMs: number;
-  endTimeMs: number;
-  rawAttrs: Record<string, unknown>;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: Array<{ key: string; value: Record<string, unknown> }>;
   status: { code: number; message?: string };
 };
+
+const _rawGlobalFetch = globalThis.fetch.bind(globalThis);
+const edgeTraceStorage = new AsyncLocalStorage<EdgeTraceSession>();
 
 function genHexId(bytesLen: number): string {
   const arr = crypto.getRandomValues(new Uint8Array(bytesLen));
   return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.trim();
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
-  }
-  return out;
-}
-
-function concatBytes(chunks: Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const c of chunks) total += c.length;
-  const res = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    res.set(c, off);
-    off += c.length;
-  }
-  return res;
-}
-
-function pbVarint(valInput: bigint | number): Uint8Array {
-  let v = typeof valInput === "bigint" ? valInput : BigInt(Math.trunc(valInput));
-  if (v < 0n) v = (1n << 64n) + v;
-  const out: number[] = [];
-  while (v > 0x7fn) {
-    out.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  out.push(Number(v & 0x7fn));
-  return new Uint8Array(out);
-}
-
-function pbTag(fieldNum: number, wireType: number): Uint8Array {
-  return pbVarint((fieldNum << 3) | wireType);
-}
-
-function pbMsg(fieldNum: number, payload: Uint8Array): Uint8Array {
-  return concatBytes([pbTag(fieldNum, 2), pbVarint(payload.length), payload]);
-}
-
-function pbBytes(fieldNum: number, raw: Uint8Array): Uint8Array {
-  if (!raw.length) return new Uint8Array(0);
-  return concatBytes([pbTag(fieldNum, 2), pbVarint(raw.length), raw]);
-}
-
-function pbStr(fieldNum: number, text: string): Uint8Array {
-  if (!text) return new Uint8Array(0);
-  const b = new TextEncoder().encode(text);
-  return concatBytes([pbTag(fieldNum, 2), pbVarint(b.length), b]);
-}
-
-function pbFixed64NsFromMs(fieldNum: number, timeMs: number): Uint8Array {
-  const ns = BigInt(Math.max(0, Math.trunc(timeMs))) * 1_000_000n;
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setBigUint64(0, ns, true);
-  return concatBytes([pbTag(fieldNum, 1), new Uint8Array(buf)]);
-}
-
-function pbVarintField(fieldNum: number, val: number): Uint8Array {
-  if (!val) return new Uint8Array(0);
-  return concatBytes([pbTag(fieldNum, 0), pbVarint(val)]);
-}
-
-function pbAnyValue(val: unknown): Uint8Array {
-  if (typeof val === "boolean") {
-    return concatBytes([pbTag(2, 0), new Uint8Array([val ? 1 : 0])]);
-  }
-  if (typeof val === "number" && Number.isFinite(val)) {
-    if (Number.isInteger(val)) {
-      return concatBytes([pbTag(3, 0), pbVarint(val)]);
-    }
-    const buf = new ArrayBuffer(8);
-    new DataView(buf).setFloat64(0, val, true);
-    return concatBytes([pbTag(4, 1), new Uint8Array(buf)]);
-  }
-  const b = new TextEncoder().encode(String(val ?? "").slice(0, 500));
-  return concatBytes([pbTag(1, 2), pbVarint(b.length), b]);
-}
-
-function pbKeyValue(key: string, val: unknown): Uint8Array {
-  return concatBytes([pbStr(1, key), pbMsg(2, pbAnyValue(val))]);
-}
-
-function encodeOtlpTracesProtobuf(
-  resourceAttrs: Record<string, unknown>,
-  scopeName: string,
-  scopeVer: string,
-  spans: OtelSpanRecord[]
-): Uint8Array {
-  const resAttrChunks: Uint8Array[] = [];
-  for (const [k, v] of Object.entries(resourceAttrs)) {
-    if (v !== undefined && v !== null) resAttrChunks.push(pbMsg(1, pbKeyValue(k, v)));
-  }
-  const resourceBytes = concatBytes(resAttrChunks);
-  const scopeBytes = concatBytes([pbStr(1, scopeName), pbStr(2, scopeVer)]);
-
-  const spanChunks: Uint8Array[] = [];
-  for (const sp of spans) {
-    const parts: Uint8Array[] = [
-      pbBytes(1, hexToBytes(sp.traceId)),
-      pbBytes(2, hexToBytes(sp.spanId)),
-    ];
-    if (sp.parentSpanId) parts.push(pbBytes(4, hexToBytes(sp.parentSpanId)));
-    parts.push(pbStr(5, sp.name));
-    parts.push(pbVarintField(6, sp.kind || 1));
-    parts.push(pbFixed64NsFromMs(7, sp.startTimeMs));
-    parts.push(pbFixed64NsFromMs(8, sp.endTimeMs));
-    for (const [ak, av] of Object.entries(sp.rawAttrs || {})) {
-      if (av !== undefined && av !== null) parts.push(pbMsg(9, pbKeyValue(ak, av)));
-    }
-    const stBytes = concatBytes([
-      pbStr(2, sp.status?.message || ""),
-      pbVarintField(3, sp.status?.code || 1),
-    ]);
-    parts.push(pbMsg(15, stBytes));
-    spanChunks.push(pbMsg(2, concatBytes(parts)));
-  }
-
-  const scopeSpansBytes = concatBytes([pbMsg(1, scopeBytes), ...spanChunks]);
-  const resourceSpansBytes = concatBytes([pbMsg(1, resourceBytes), pbMsg(2, scopeSpansBytes)]);
-  return pbMsg(1, resourceSpansBytes);
 }
 
 function parseTraceparentHeader(tp: string | null | undefined): { traceId: string; parentSpanId: string } {
@@ -6682,35 +6572,131 @@ function parseTraceparentHeader(tp: string | null | undefined): { traceId: strin
   return { traceId: "", parentSpanId: "" };
 }
 
-async function signLmV1BinaryHeader(
-  accessId: string,
-  accessKey: string,
-  method: string,
-  resourcePath: string,
-  bodyBytes: Uint8Array
-): Promise<string> {
+function toOtlpAttr(key: string, val: unknown): { key: string; value: Record<string, unknown> } {
+  if (typeof val === "boolean") return { key, value: { boolValue: val } };
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return Number.isInteger(val) ? { key, value: { intValue: String(val) } } : { key, value: { doubleValue: val } };
+  }
+  return { key, value: { stringValue: String(val ?? "").slice(0, 500) } };
+}
+
+function classifyEdgeFetchCall(method: string, rawUrl: string): { spanName: string; peer: string; dbTable?: string; skip?: boolean } {
+  let host = "";
+  let path = "/";
+  try {
+    const u = new URL(rawUrl);
+    host = u.hostname.toLowerCase();
+    path = u.pathname || "/";
+  } catch {
+    return { spanName: `http.${method.toLowerCase()}`, peer: "external" };
+  }
+
+  if (host.includes("logicmonitor.com") && path.includes("/traces")) {
+    return { spanName: "lm.export", peer: "logicmonitor", skip: true };
+  }
+  if (host.endsWith(".supabase.co") && path.startsWith("/rest/v1/")) {
+    const tbl = path.replace("/rest/v1/", "").split("/")[0] || "query";
+    const verb =
+      method === "GET" || method === "HEAD"
+        ? "select"
+        : method === "POST"
+        ? "insert_or_upsert"
+        : method === "PATCH"
+        ? "update"
+        : method === "DELETE"
+        ? "delete"
+        : method.toLowerCase();
+    return { spanName: `db.postgres.${verb}.${tbl}`, peer: "supabase-postgres", dbTable: tbl };
+  }
+  if (host === "api.supabase.com") {
+    return { spanName: `supabase.mgmt_api.${method.toLowerCase()}`, peer: "supabase-mgmt" };
+  }
+  if (host === "api.github.com") {
+    if (path.includes("/dispatches")) return { spanName: "github.api.workflow_dispatch", peer: "github" };
+    if (path.includes("/secrets")) return { spanName: `github.api.secrets_${method.toLowerCase()}`, peer: "github" };
+    if (path.includes("/runs")) return { spanName: "github.api.workflow_runs", peer: "github" };
+    return { spanName: `github.api.${method.toLowerCase()}`, peer: "github" };
+  }
+  if (host === "api.groq.com") return { spanName: "llm.groq.chat_completions", peer: "groq" };
+  if (host.includes("generativelanguage.googleapis.com")) return { spanName: "llm.gemini.generate_content", peer: "gemini" };
+  if (host.includes("openrouter.ai")) return { spanName: "llm.openrouter.chat_completions", peer: "openrouter" };
+  if (host === "api.openai.com") return { spanName: "llm.openai.chat_completions", peer: "openai" };
+  if (host === "api.anthropic.com") return { spanName: "llm.anthropic.messages", peer: "anthropic" };
+  if (host === "api.tavily.com") return { spanName: "search.tavily", peer: "tavily" };
+  if (host === "news.google.com") return { spanName: "search.google_news_rss", peer: "google-news" };
+  if (host === "api.elevenlabs.io") return { spanName: "tts.elevenlabs", peer: "elevenlabs" };
+  if (host === "api.telegram.org") {
+    const seg = path.split("/").filter(Boolean).pop() || "call";
+    const cleanMethod = seg.startsWith("bot") ? "api" : seg;
+    return { spanName: `notify.telegram.${cleanMethod}`, peer: "telegram" };
+  }
+  if (host === "graph.facebook.com" || host === "graph.instagram.com") {
+    if (path.includes("/messages") || path.includes("/subscribed_apps") || path.includes("/message_templates")) {
+      return { spanName: `social.whatsapp_graph.${method.toLowerCase()}`, peer: "whatsapp-cloud-api" };
+    }
+    return { spanName: `social.instagram_graph.${method.toLowerCase()}`, peer: "instagram-graph-api" };
+  }
+  if (host === "oauth2.googleapis.com") return { spanName: "auth.youtube_oauth_token", peer: "google-oauth" };
+  if (host.includes("googleapis.com") && path.includes("/youtube/")) {
+    const resName = path.split("/youtube/v3/")[1]?.split("/")[0] || "api";
+    return { spanName: `youtube.api.${resName}`, peer: "youtube-data-api" };
+  }
+  if (host.includes("cloudinary.com")) {
+    return { spanName: `storage.cloudinary.${method.toLowerCase()}`, peer: "cloudinary" };
+  }
+  return { spanName: `http.${host.split(".")[0] || "external"}.${method.toLowerCase()}`, peer: host };
+}
+
+// Install global fetch auto-instrumentation once
+globalThis.fetch = async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+  const sess = edgeTraceStorage.getStore();
+  if (!sess || sess.inFlush) {
+    return await _rawGlobalFetch(input as any, init);
+  }
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const method = (init?.method || (typeof input === "object" && "method" in input ? input.method : "GET") || "GET").toUpperCase();
+  const info = classifyEdgeFetchCall(method, rawUrl);
+  if (info.skip) {
+    return await _rawGlobalFetch(input as any, init);
+  }
+  let cleanUrl = rawUrl.split("?")[0];
+  cleanUrl = cleanUrl.replace(/\/bot[^/]+\//i, "/bot[REDACTED]/");
+
+  return await sess.span(
+    info.spanName,
+    {
+      "http.method": method,
+      "http.url": cleanUrl.slice(0, 200),
+      "peer.service": info.peer,
+      ...(info.dbTable ? { "db.system": "postgresql", "db.sql.table": info.dbTable } : {}),
+    },
+    async (setAttr) => {
+      const resp = await _rawGlobalFetch(input as any, init);
+      setAttr("http.status_code", resp.status);
+      return resp;
+    },
+    undefined,
+    3
+  );
+};
+
+async function signLmV1Header(accessId: string, accessKey: string, method: string, resourcePath: string, bodyStr: string): Promise<string> {
   const epochMs = String(Date.now());
-  const enc = new TextEncoder();
-  const msgBytes = concatBytes([
-    enc.encode(method.toUpperCase()),
-    enc.encode(epochMs),
-    bodyBytes,
-    enc.encode(resourcePath),
-  ]);
+  const requestVars = `${method.toUpperCase()}${epochMs}${bodyStr}${resourcePath}`;
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(accessKey),
+    new TextEncoder().encode(accessKey),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
   );
-  const sigBuf = await crypto.subtle.sign("HMAC", key, msgBytes);
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(requestVars));
   const hexSig = [...new Uint8Array(sigBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const b64Sig = btoa(hexSig);
   return `LMv1 ${accessId}:${b64Sig}:${epochMs}`;
 }
 
-function normalizeLmEndpoint(rawEp: string, rawAcc: string): { endpoint: string; portalHost: string } {
+function normalizeLmEndpoint(rawEp: string, rawAcc: string): string {
   let ep = String(rawEp || "").trim().replace(/\/+$/, "");
   let acc = String(rawAcc || "").trim();
   if (acc) {
@@ -6732,25 +6718,14 @@ function normalizeLmEndpoint(rawEp: string, rawAcc: string): { endpoint: string;
       ep = `${ep}/rest/api/v1/traces`;
     } else if (/\.logicmonitor\.com\/rest$/i.test(ep)) {
       ep = `${ep}/api/v1/traces`;
-    } else if (/\.logicmonitor\.com\/rest\/api$/i.test(ep)) {
-      ep = `${ep}/v1/traces`;
     } else if (/\.logicmonitor\.com/i.test(ep) && ep.includes("/v1/traces") && !ep.includes("/rest/api/v1/traces")) {
       const host = ep.split(/\.logicmonitor\.com/i)[0] + ".logicmonitor.com";
       ep = `${host}/rest/api/v1/traces`;
     }
-    let portalHost = "";
-    try {
-      portalHost = new URL(ep).origin;
-    } catch {}
-    return { endpoint: ep, portalHost };
+    return ep;
   }
-  if (acc) {
-    return {
-      endpoint: `https://${acc}.logicmonitor.com/rest/api/v1/traces`,
-      portalHost: `https://${acc}.logicmonitor.com`,
-    };
-  }
-  return { endpoint: "", portalHost: "" };
+  if (acc) return `https://${acc}.logicmonitor.com/rest/api/v1/traces`;
+  return "";
 }
 
 async function resolveLogicMonitorOtlpConfig() {
@@ -6798,10 +6773,9 @@ async function resolveLogicMonitorOtlpConfig() {
   ]);
   if (/^bearer\s+/i.test(bearer)) bearer = bearer.replace(/^bearer\s+/i, "").trim();
 
-  const { endpoint, portalHost } = normalizeLmEndpoint(rawEndpoint, rawAccount);
+  const endpoint = normalizeLmEndpoint(rawEndpoint, rawAccount);
   return {
     endpoint,
-    portalHost,
     account: rawAccount,
     bearer,
     accessId: pick(["LOGICMONITOR_ACCESS_ID", "LM_ACCESS_ID", "LMACCESSID"]),
@@ -6811,79 +6785,65 @@ async function resolveLogicMonitorOtlpConfig() {
   };
 }
 
-async function diagnoseLogicMonitor403(cfg: Awaited<ReturnType<typeof resolveLogicMonitorOtlpConfig>>): Promise<string> {
-  if (!cfg.portalHost || !cfg.bearer) return "";
-  const tail = cfg.bearer.length >= 6 ? `...${cfg.bearer.slice(-4)}` : "";
-  try {
-    const btRes = await fetch(`${cfg.portalHost}/santaba/rest/setting/admins/apitokens?type=bearer&size=50`, {
-      headers: { Authorization: `Bearer ${cfg.bearer}`, "X-Version": "3" },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (btRes.status === 401) {
-      return ` [Diagnostic: Bearer token (${tail}) is invalid/revoked on ${cfg.portalHost} (REST v3 returned 401). Update LOGICMONITOR_BEARER_TOKEN in Studio → Secrets.]`;
-    }
-    if (btRes.ok) {
-      const btJson = await btRes.json().catch(() => ({}));
-      const tokens = btJson?.items || btJson?.data?.items || [];
-      const match = tokens.find((t: any) => String(t?.accessKey || "").slice(-4) === cfg.bearer.slice(-4));
-      if (match) {
-        const roles = Array.isArray(match.roles) ? match.roles.join(", ") : String(match.adminName || "");
-        return ` [Token (${tail}) belongs to LM user "${match.adminName || "?"}" with roles [${roles || "check role"}]. If role already has Settings → Data Ingestion → Traces (Manage), Installed Modules (Manage), and Resources (Manage), check Settings → Usage → APM Traces in LogicMonitor to confirm APM Traces ingestion SKU is enabled on ${cfg.portalHost}.]`;
-      }
-    }
-  } catch {}
-  return ` [Token (${tail}): Verify in LogicMonitor (1) Studio → Secrets has the newest token saved, (2) token user's custom role has Manage on Data Ingestion → Traces + Installed Modules + Resources (without built-in administrator role), and (3) APM Traces SKU is active under Settings → Usage.]`;
-}
-
 class EdgeTraceSession {
   traceId: string;
   rootSpanId: string;
-  parentSpanId: string;
+  browserTriggerSpanId: string;
+  activeParentSpanId: string;
   actionName = "http.post";
   username = "";
+  userRole = "";
   flushedManually = false;
+  inFlush = false;
   spans: OtelSpanRecord[] = [];
 
   constructor(incomingTraceparent: string | null) {
     const parsed = parseTraceparentHeader(incomingTraceparent);
     this.traceId = parsed.traceId || genHexId(16);
-    this.parentSpanId = parsed.parentSpanId || "";
+    this.browserTriggerSpanId = parsed.parentSpanId || "";
     this.rootSpanId = genHexId(8);
+    this.activeParentSpanId = this.rootSpanId;
   }
 
   traceparentFor(spanId?: string): string {
-    return `00-${this.traceId}-${spanId || this.rootSpanId}-01`;
+    return `00-${this.traceId}-${spanId || this.activeParentSpanId || this.rootSpanId}-01`;
   }
 
   async span<T>(
     name: string,
     attrs: Record<string, unknown>,
-    fn: (setAttr: (k: string, v: unknown) => void) => Promise<T>,
+    fn: (setAttr: (k: string, v: unknown) => void, spanId: string) => Promise<T>,
     parentSpanId?: string,
     kind = 1
   ): Promise<T> {
     const spanId = genHexId(8);
+    const parentId = parentSpanId || this.activeParentSpanId || this.rootSpanId;
+    const prevActive = this.activeParentSpanId;
+    if (kind !== 3) {
+      this.activeParentSpanId = spanId;
+    }
     const startMs = Date.now();
     const attrMap: Record<string, unknown> = { ...attrs };
     let status: { code: number; message?: string } = { code: 1 };
     try {
       return await fn((k, v) => {
         if (v !== undefined && v !== null) attrMap[k] = v;
-      });
+      }, spanId);
     } catch (err) {
       status = { code: 2, message: safeError(err) };
       throw err;
     } finally {
+      this.activeParentSpanId = prevActive;
       const endMs = Math.max(Date.now(), startMs + 1);
       this.spans.push({
         traceId: this.traceId,
         spanId,
-        parentSpanId: parentSpanId || this.rootSpanId,
+        parentSpanId: parentId,
         name,
         kind,
-        startTimeMs: startMs,
-        endTimeMs: endMs,
-        rawAttrs: attrMap,
+        startTimeUnixNano: `${startMs}000000`,
+        endTimeUnixNano: `${endMs}000000`,
+        attributes: Object.entries(attrMap).map(([k, v]) => toOtlpAttr(k, v)),
         status,
       });
     }
@@ -6891,86 +6851,88 @@ class EdgeTraceSession {
 
   recordRootSpan(name: string, startMs: number, attrs: Record<string, unknown>, statusCode: number, errMsg = "") {
     const endMs = Math.max(Date.now(), startMs + 1);
-    this.spans.push({
+    const mergedAttrs: Record<string, unknown> = {
+      ...attrs,
+      "studio.child_spans_count": this.spans.length,
+      ...(this.browserTriggerSpanId ? { "ui.client_span_id": this.browserTriggerSpanId } : {}),
+    };
+    // Root span has NO parentSpanId so LogicMonitor's Root Spans view shows the REAL operation name (`edge.generate`, `edge.history`, etc.) & REAL duration!
+    this.spans.unshift({
       traceId: this.traceId,
       spanId: this.rootSpanId,
-      ...(this.parentSpanId ? { parentSpanId: this.parentSpanId } : {}),
       name,
       kind: 2,
-      startTimeMs: startMs,
-      endTimeMs: endMs,
-      rawAttrs: attrs,
+      startTimeUnixNano: `${startMs}000000`,
+      endTimeUnixNano: `${endMs}000000`,
+      attributes: Object.entries(mergedAttrs).map(([k, v]) => toOtlpAttr(k, v)),
       status: statusCode >= 400 ? { code: 2, message: errMsg || `HTTP ${statusCode}` } : { code: 1 },
     });
   }
 
-  async flush(diagnoseOnError = false): Promise<{ ok: boolean; status?: number; error?: string }> {
+  async flush(): Promise<{ ok: boolean; status?: number; error?: string }> {
     if (!this.spans.length) return { ok: true };
-    const cfg = await resolveLogicMonitorOtlpConfig();
-    if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
-      return { ok: false, error: "LogicMonitor account/endpoint or Bearer token is missing in Secrets." };
-    }
-
-    const batch = [...this.spans];
-    this.spans = [];
-
-    const protoBytes = encodeOtlpTracesProtobuf(
-      {
-        "service.name": cfg.serviceName,
-        "service.namespace": cfg.serviceNamespace,
-        "host.name": `${cfg.serviceNamespace}-supabase-edge`,
-        "cloud.provider": "supabase-edge",
-        "telemetry.sdk.name": "opentelemetry",
-        "telemetry.sdk.language": "webjs",
-      },
-      "arshad.media.studio.edge",
-      "1.0.0",
-      batch
-    );
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/x-protobuf",
-      "User-Agent": "OTel-OTLP-Exporter-JavaScript/0.54.0",
-    };
-
-    const tryPost = async (authHeader: string) => {
-      return await fetch(cfg.endpoint, {
-        method: "POST",
-        headers: { ...headers, Authorization: authHeader },
-        body: protoBytes,
-        signal: AbortSignal.timeout(5000),
-      });
-    };
-
+    this.inFlush = true;
     try {
-      const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
-      let res: Response;
-      if (cfg.bearer) {
-        res = await tryPost(`Bearer ${cfg.bearer}`);
-        // Automatic fallback to LMv1 signature if both Bearer & LMv1 keys are stored and Bearer got 403!
-        if (res.status === 403 && cfg.accessId && cfg.accessKey) {
-          const lmv1 = await signLmV1BinaryHeader(cfg.accessId, cfg.accessKey, "POST", resPath, protoBytes);
-          const res2 = await tryPost(lmv1);
-          if (res2.ok) return { ok: true, status: res2.status };
-        }
-      } else {
-        const lmv1 = await signLmV1BinaryHeader(cfg.accessId, cfg.accessKey, "POST", resPath, protoBytes);
-        res = await tryPost(lmv1);
+      const cfg = await resolveLogicMonitorOtlpConfig();
+      if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
+        return { ok: false, error: "LogicMonitor account/endpoint or Bearer token is missing in Secrets." };
       }
 
+      const batch = [...this.spans];
+      this.spans = [];
+
+      const payload = {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [
+                toOtlpAttr("service.name", cfg.serviceName),
+                toOtlpAttr("service.namespace", cfg.serviceNamespace),
+                toOtlpAttr("host.name", `${cfg.serviceNamespace}-supabase-edge`),
+                toOtlpAttr("cloud.provider", "supabase-edge"),
+                toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
+                toOtlpAttr("telemetry.sdk.language", "typescript"),
+              ],
+            },
+            scopeSpans: [
+              {
+                scope: { name: "arshad.media.studio.edge", version: "2.0.0" },
+                spans: batch,
+              },
+            ],
+          },
+        ],
+      };
+      const bodyStr = JSON.stringify(payload);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "User-Agent": "ArshadMediaStudio-OTel/2.0",
+      };
+      if (cfg.bearer) {
+        headers["Authorization"] = `Bearer ${cfg.bearer}`;
+      } else {
+        const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
+        headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
+      }
+
+      const res = await _rawGlobalFetch(cfg.endpoint, {
+        method: "POST",
+        headers,
+        body: bodyStr,
+        signal: AbortSignal.timeout(5000),
+      });
       if (!res.ok) {
         const errTxt = await res.text().catch(() => "");
-        const extraDiag = diagnoseOnError && res.status === 403 ? await diagnoseLogicMonitor403(cfg) : "";
-        return { ok: false, status: res.status, error: `HTTP ${res.status}: ${errTxt.slice(0, 180)}${extraDiag}` };
+        return { ok: false, status: res.status, error: `HTTP ${res.status}: ${errTxt.slice(0, 200)}` };
       }
       return { ok: true, status: res.status };
     } catch (e) {
       return { ok: false, error: safeError(e) };
+    } finally {
+      this.inFlush = false;
     }
   }
 }
-
-let activeEdgeTrace: EdgeTraceSession | null = null;
 
 async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession): Promise<Response> {
   const incomingOrigin = req.headers.get("origin");
@@ -7015,10 +6977,20 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
     if (action === "verify_otp") return verifyOtp(body, req);
 
-    const session: any = await authenticate(req, body.device || {});
+    const session: any = await traceSess.span(
+      "auth.verify_session",
+      { "studio.action": action || "unknown" },
+      async (setAttr) => {
+        const s = await authenticate(req, body.device || {});
+        if (s?.user?.username) setAttr("studio.user", String(s.user.username));
+        if (s?.user?.role) setAttr("studio.role", String(s.user.role));
+        return s;
+      }
+    );
     if (!session) return json({ error: "Session expired or signed in elsewhere. Login again.", force_logout: true }, 401);
     if (session.__suspended) return json({ error: session.reason || "Account suspended.", force_logout: true }, 403);
     traceSess.username = String(session.user?.username || "");
+    traceSess.userRole = String(session.user?.role || "");
 
     if (action === "logout") {
       await db.from("admin_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", session.id);
@@ -8159,19 +8131,19 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       }
       const nowMs = Date.now();
       await traceSess.span(
-        "logicmonitor.synthetic_trace_verification",
+        "lm.healthcheck_db_and_vault",
         {
           "studio.actor": session.user?.username || "superadmin",
           "lm.endpoint": cfg.endpoint,
-          "lm.protocol": "http/protobuf",
+          "lm.account": cfg.account || "configured",
         },
         async () => {
-          await new Promise((r) => setTimeout(r, 25));
+          await getSettings();
         }
       );
       traceSess.recordRootSpan(
         "edge.test_logicmonitor_traces",
-        nowMs - 30,
+        nowMs - 35,
         {
           "http.method": "POST",
           "http.status_code": 200,
@@ -8181,12 +8153,12 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         200
       );
       traceSess.flushedManually = true;
-      const exportRes = await traceSess.flush(true);
+      const exportRes = await traceSess.flush();
       if (!exportRes.ok) {
         return json(
           {
             ok: false,
-            error: `LogicMonitor rejected OTLP protobuf trace at ${cfg.endpoint}: ${exportRes.error}`,
+            error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${exportRes.error}`,
           },
           400
         );
@@ -8195,7 +8167,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         ok: true,
         trace_id: traceSess.traceId,
         endpoint: cfg.endpoint,
-        message: `✅ LogicMonitor accepted live OTLP http/protobuf trace & spans (${cfg.endpoint})! Trace ID: ${traceSess.traceId}`,
+        message: `✅ LogicMonitor accepted granular OTLP trace & DB child spans (${cfg.endpoint})! Trace ID: ${traceSess.traceId}`,
       });
     }
     if (action === "configure_telegram_webhook") {
@@ -8438,24 +8410,8 @@ Deno.serve(async (req) => {
   if (reqUrl.searchParams.get("webhook")) {
     traceSess.actionName = `webhook.${reqUrl.searchParams.get("webhook")}`;
   }
-  if (traceSess.parentSpanId) {
-    traceSess.spans.push({
-      traceId: traceSess.traceId,
-      spanId: traceSess.parentSpanId,
-      name: "ui.dashboard_request",
-      kind: 3,
-      startTimeMs: Math.max(0, reqStartMs - 10),
-      endTimeMs: reqStartMs,
-      rawAttrs: {
-        component: "arshad-studio-dashboard-ui",
-        "http.url": reqUrl.pathname,
-      },
-      status: { code: 1 },
-    });
-  }
 
-  activeEdgeTrace = traceSess;
-  try {
+  return await edgeTraceStorage.run(traceSess, async () => {
     const res = await handleAdminApiRequest(req, traceSess);
     if (!traceSess.flushedManually) {
       traceSess.recordRootSpan(
@@ -8464,12 +8420,14 @@ Deno.serve(async (req) => {
         {
           "http.method": req.method,
           "http.status_code": res.status,
+          "http.origin": req.headers.get("origin") || "",
           "studio.action": traceSess.actionName,
           ...(traceSess.username ? { "studio.user": traceSess.username } : {}),
+          ...(traceSess.userRole ? { "studio.role": traceSess.userRole } : {}),
         },
         res.status
       );
-      const flushPromise = traceSess.flush(false);
+      const flushPromise = traceSess.flush();
       if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
         (globalThis as any).EdgeRuntime.waitUntil(flushPromise);
       } else {
@@ -8477,7 +8435,5 @@ Deno.serve(async (req) => {
       }
     }
     return res;
-  } finally {
-    if (activeEdgeTrace === traceSess) activeEdgeTrace = null;
-  }
+  });
 });
