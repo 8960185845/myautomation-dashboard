@@ -6728,7 +6728,13 @@ function normalizeLmEndpoint(rawEp: string, rawAcc: string): string {
   return "";
 }
 
-async function resolveLogicMonitorOtlpConfig() {
+let _lmCfgCache: { ts: number; cfg: any } = { ts: 0, cfg: null };
+const _lmPollSampleMap: Record<string, number> = {};
+
+async function resolveLogicMonitorOtlpConfig(forceRefresh = false) {
+  if (!forceRefresh && _lmCfgCache.cfg && Date.now() - _lmCfgCache.ts < 60_000) {
+    return _lmCfgCache.cfg;
+  }
   const stored = await getStoredApiKeys().catch(() => ({} as Record<string, string>));
   const upperMap: Record<string, string> = {};
   for (const [k, v] of Object.entries(stored || {})) {
@@ -6774,7 +6780,7 @@ async function resolveLogicMonitorOtlpConfig() {
   if (/^bearer\s+/i.test(bearer)) bearer = bearer.replace(/^bearer\s+/i, "").trim();
 
   const endpoint = normalizeLmEndpoint(rawEndpoint, rawAccount);
-  return {
+  const resolved = {
     endpoint,
     account: rawAccount,
     bearer,
@@ -6783,6 +6789,10 @@ async function resolveLogicMonitorOtlpConfig() {
     serviceName: pick(["OTEL_SERVICE_NAME"]) || "arshad-studio-edge-api",
     serviceNamespace: pick(["OTEL_SERVICE_NAMESPACE"]) || "arshad-media-studio",
   };
+  if (resolved.endpoint && (resolved.bearer || (resolved.accessId && resolved.accessKey))) {
+    _lmCfgCache = { ts: Date.now(), cfg: resolved };
+  }
+  return resolved;
 }
 
 class EdgeTraceSession {
@@ -7014,7 +7024,24 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     }
     if (action === "generate_idea") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
-      return json(await generateIdea(body));
+      const ideaRes = await traceSess.span(
+        "studio.ai_idea_director",
+        {
+          "studio.llm_provider": String(body.llm_provider || ""),
+          "studio.llm_model": String(body.llm_model || ""),
+          "studio.ai_film_mode": Boolean(body.ai_film_mode),
+          "studio.audio_language": String(body.audio_language || ""),
+          "studio.duration": String(body.duration || ""),
+        },
+        async (setAttr) => {
+          const out = await generateIdea(body);
+          if (out?.provider) setAttr("studio.used_provider", String(out.provider));
+          if (out?.model) setAttr("studio.used_model", String(out.model));
+          if (out?.topic) setAttr("studio.generated_topic", String(out.topic).slice(0, 140));
+          return out;
+        }
+      );
+      return json(ideaRes);
     }
     if (action === "sync_youtube_channel") {
       requireSuperadmin(session);
@@ -7068,7 +7095,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
-    if (action === "save_provider_keys") return json(await saveProviderKeys(body, session, req));
+    if (action === "save_provider_keys") { const r = await saveProviderKeys(body, session, req); _lmCfgCache = { ts: 0, cfg: null }; return json(r); }
     if (action === "delete_secret") {
       return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
     }
@@ -8118,7 +8145,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
 
     if (action === "test_logicmonitor_traces") {
       requireSuperadmin(session);
-      const cfg = await resolveLogicMonitorOtlpConfig();
+      const cfg = await resolveLogicMonitorOtlpConfig(true);
       if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
         return json(
           {
@@ -8427,11 +8454,22 @@ Deno.serve(async (req) => {
         },
         res.status
       );
-      const flushPromise = traceSess.flush();
-      if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
-        (globalThis as any).EdgeRuntime.waitUntil(flushPromise);
-      } else {
-        await flushPromise;
+      const actLow = String(traceSess.actionName || "").toLowerCase();
+      const isNoisyHeartbeat = (actLow === "overview" || actLow === "me") && res.status < 400;
+      const nowTs = Date.now();
+      const lastSampleTs = _lmPollSampleMap[actLow] || 0;
+      const shouldExport = !isNoisyHeartbeat || nowTs - lastSampleTs >= 180_000;
+
+      if (shouldExport) {
+        if (isNoisyHeartbeat) _lmPollSampleMap[actLow] = nowTs;
+        // Always await flush on real user/AI/pipeline actions so Edge isolate shutdown never drops `edge.generate` or `edge.generate_idea`!
+        if (!isNoisyHeartbeat) {
+          await traceSess.flush();
+        } else if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
+          (globalThis as any).EdgeRuntime.waitUntil(traceSess.flush());
+        } else {
+          await traceSess.flush();
+        }
       }
     }
     return res;
