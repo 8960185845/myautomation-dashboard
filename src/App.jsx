@@ -13083,6 +13083,8 @@ function StudioAppInner() {
         callApi={callApi}
         notify={notify}
         formatDate={formatDate}
+        settings={store.settings}
+        secretDetails={store.secretDetails}
         refreshTick={refreshTick}
         onBusyChange={setSubPageBusy}
       />
