@@ -64,7 +64,7 @@ export default function TracesConfigPage({
       endpoint: accClean ? `https://${accClean}.logicmonitor.com/rest/api/v1/traces` : "",
       portal_url: accClean ? `https://${accClean}.logicmonitor.com/santaba/uiv4/traces` : "",
       has_bearer: Boolean(bearerEntry),
-      bearer_hint: bearerEntry ? `Saved (${bearerEntry.locationLabel || "Configured"})` : "",
+      bearer_hint: bearerEntry ? (bearerEntry.locationLabel || "Saved") : "",
       has_lmv1: Boolean(lmv1Entry),
       in_vault: Boolean(bearerEntry?.inStudio && bearerEntry?.inGithub),
       in_edge_env: Boolean(bearerEntry?.inSupabaseEnv || accEntry?.inSupabaseEnv),
@@ -171,7 +171,16 @@ export default function TracesConfigPage({
           { settings: { ...settings, lm_tracing_config: { ...cfg, account: cleanAccount } } },
           session
         );
-        const keysToSave = {};
+        const cleanNs = String(cfg.service_namespace || "arshad-media-studio").trim();
+        const cleanEdgeSvc = String(cfg.edge_service_name || "arshad-studio-edge-api").trim();
+        const cleanWorkerSvc = String(cfg.worker_service_name || "arshad-studio-worker").trim();
+        const cleanEnv = String(cfg.environment || "production").trim();
+        const keysToSave = {
+          OTEL_SERVICE_NAMESPACE: cleanNs,
+          OTEL_SERVICE_NAME: cleanEdgeSvc,
+          OTEL_WORKER_SERVICE_NAME: cleanWorkerSvc,
+          DEPLOYMENT_ENVIRONMENT: cleanEnv,
+        };
         if (cleanAccount) keysToSave.LOGICMONITOR_ACCOUNT = cleanAccount;
         if (computedEndpoint) keysToSave.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = computedEndpoint;
         if (creds.bearer_token.trim()) keysToSave.LOGICMONITOR_BEARER_TOKEN = creds.bearer_token.trim();
