@@ -1,6 +1,14 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import sodium from "npm:libsodium-wrappers";
+import {
+  EdgeTraceSession,
+  getActiveTraceSession,
+  handleTracingAdminAction,
+  initEdgeTracingModule,
+  invalidateTracingConfigCache,
+  traceSpan,
+  withEdgeTracing,
+} from "./otel_lm.ts";
 
 const env = (name: string, fallback = "") => Deno.env.get(name)?.trim() || fallback;
 const configuredOrigins = env("ALLOWED_ORIGIN", "https://8960185845.github.io")
@@ -988,9 +996,16 @@ async function handleWhatsappWebhook(req: Request, reqUrl: URL): Promise<Respons
           await db.from("state").upsert({ key: "whatsapp_active_windows", value: JSON.stringify(winMap) });
 
           const waToken = getCfg("WHATSAPP_ACCESS_TOKEN");
-          const waPhoneId = getCfg("WHATSAPP_PHONE_NUMBER_ID");
+          const waPhoneId = String(val?.metadata?.phone_number_id || getCfg("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
           let waVer = getCfg("WHATSAPP_GRAPH_VERSION", "v22.0");
           if (!/^v\d+\.\d+$/i.test(waVer)) waVer = "v22.0";
+          if (waToken && waPhoneId && m?.id) {
+            fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: String(m.id) }),
+            }).catch(() => {});
+          }
           const replyWa = async (txt: string) => {
             if (!waToken || !waPhoneId) return;
             await fetch(`https://graph.facebook.com/${waVer}/${encodeURIComponent(waPhoneId)}/messages`, {
@@ -1283,7 +1298,7 @@ const ghHeaders = () => ({
 });
 
 async function githubDispatch(workflow: string, inputs: Record<string, string>) {
-  const traceSess = edgeTraceStorage.getStore() || null;
+  const traceSess = getActiveTraceSession();
   const runCall = async (tp: string) => {
     const withTp = tp ? { ...inputs, traceparent: tp } : inputs;
     let response = await fetch(
@@ -6537,412 +6552,16 @@ async function completeManualUpload(body: any, actorUser?: any) {
 }
 
 
-// ==============================================================================
-// DEEP AUTO-INSTRUMENTING OPENTELEMETRY EXPORTER FOR LOGICMONITOR (v28)
-// - Makes `edge.<action>` the true ROOT span (real latency in LM Traces table!)
-// - Auto-instruments EVERY Supabase Postgres query (`db.postgres.<verb>.<table>`)
-// - Auto-instruments EVERY external HTTP call (Groq, Gemini, OpenRouter, Tavily,
-//   ElevenLabs, YouTube, Instagram, WhatsApp, Telegram, Cloudinary, GitHub)
-// ==============================================================================
-type OtelSpanRecord = {
-  traceId: string;
-  spanId: string;
-  parentSpanId?: string;
-  name: string;
-  kind: number;
-  startTimeUnixNano: string;
-  endTimeUnixNano: string;
-  attributes: Array<{ key: string; value: Record<string, unknown> }>;
-  status: { code: number; message?: string };
-};
-
-const _rawGlobalFetch = globalThis.fetch.bind(globalThis);
-const edgeTraceStorage = new AsyncLocalStorage<EdgeTraceSession>();
-
-function genHexId(bytesLen: number): string {
-  const arr = crypto.getRandomValues(new Uint8Array(bytesLen));
-  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function parseTraceparentHeader(tp: string | null | undefined): { traceId: string; parentSpanId: string } {
-  const parts = String(tp || "").trim().toLowerCase().split("-");
-  if (parts.length >= 3 && /^[0-9a-f]{32}$/.test(parts[1]) && /^[0-9a-f]{16}$/.test(parts[2])) {
-    return { traceId: parts[1], parentSpanId: parts[2] };
-  }
-  return { traceId: "", parentSpanId: "" };
-}
-
-function toOtlpAttr(key: string, val: unknown): { key: string; value: Record<string, unknown> } {
-  if (typeof val === "boolean") return { key, value: { boolValue: val } };
-  if (typeof val === "number" && Number.isFinite(val)) {
-    return Number.isInteger(val) ? { key, value: { intValue: String(val) } } : { key, value: { doubleValue: val } };
-  }
-  return { key, value: { stringValue: String(val ?? "").slice(0, 500) } };
-}
-
-function classifyEdgeFetchCall(method: string, rawUrl: string): { spanName: string; peer: string; dbTable?: string; skip?: boolean } {
-  let host = "";
-  let path = "/";
-  try {
-    const u = new URL(rawUrl);
-    host = u.hostname.toLowerCase();
-    path = u.pathname || "/";
-  } catch {
-    return { spanName: `http.${method.toLowerCase()}`, peer: "external" };
-  }
-
-  if (host.includes("logicmonitor.com") && path.includes("/traces")) {
-    return { spanName: "lm.export", peer: "logicmonitor", skip: true };
-  }
-  if (host.endsWith(".supabase.co") && path.startsWith("/rest/v1/")) {
-    const tbl = path.replace("/rest/v1/", "").split("/")[0] || "query";
-    const verb =
-      method === "GET" || method === "HEAD"
-        ? "select"
-        : method === "POST"
-        ? "insert_or_upsert"
-        : method === "PATCH"
-        ? "update"
-        : method === "DELETE"
-        ? "delete"
-        : method.toLowerCase();
-    return { spanName: `db.postgres.${verb}.${tbl}`, peer: "supabase-postgres", dbTable: tbl };
-  }
-  if (host === "api.supabase.com") {
-    return { spanName: `supabase.mgmt_api.${method.toLowerCase()}`, peer: "supabase-mgmt" };
-  }
-  if (host === "api.github.com") {
-    if (path.includes("/dispatches")) return { spanName: "github.api.workflow_dispatch", peer: "github" };
-    if (path.includes("/secrets")) return { spanName: `github.api.secrets_${method.toLowerCase()}`, peer: "github" };
-    if (path.includes("/runs")) return { spanName: "github.api.workflow_runs", peer: "github" };
-    return { spanName: `github.api.${method.toLowerCase()}`, peer: "github" };
-  }
-  if (host === "api.groq.com") return { spanName: "llm.groq.chat_completions", peer: "groq" };
-  if (host.includes("generativelanguage.googleapis.com")) return { spanName: "llm.gemini.generate_content", peer: "gemini" };
-  if (host.includes("openrouter.ai")) return { spanName: "llm.openrouter.chat_completions", peer: "openrouter" };
-  if (host === "api.openai.com") return { spanName: "llm.openai.chat_completions", peer: "openai" };
-  if (host === "api.anthropic.com") return { spanName: "llm.anthropic.messages", peer: "anthropic" };
-  if (host === "api.tavily.com") return { spanName: "search.tavily", peer: "tavily" };
-  if (host === "news.google.com") return { spanName: "search.google_news_rss", peer: "google-news" };
-  if (host === "api.elevenlabs.io") return { spanName: "tts.elevenlabs", peer: "elevenlabs" };
-  if (host === "api.telegram.org") {
-    const seg = path.split("/").filter(Boolean).pop() || "call";
-    const cleanMethod = seg.startsWith("bot") ? "api" : seg;
-    return { spanName: `notify.telegram.${cleanMethod}`, peer: "telegram" };
-  }
-  if (host === "graph.facebook.com" || host === "graph.instagram.com") {
-    if (path.includes("/messages") || path.includes("/subscribed_apps") || path.includes("/message_templates")) {
-      return { spanName: `social.whatsapp_graph.${method.toLowerCase()}`, peer: "whatsapp-cloud-api" };
-    }
-    return { spanName: `social.instagram_graph.${method.toLowerCase()}`, peer: "instagram-graph-api" };
-  }
-  if (host === "oauth2.googleapis.com") return { spanName: "auth.youtube_oauth_token", peer: "google-oauth" };
-  if (host.includes("googleapis.com") && path.includes("/youtube/")) {
-    const resName = path.split("/youtube/v3/")[1]?.split("/")[0] || "api";
-    return { spanName: `youtube.api.${resName}`, peer: "youtube-data-api" };
-  }
-  if (host.includes("cloudinary.com")) {
-    return { spanName: `storage.cloudinary.${method.toLowerCase()}`, peer: "cloudinary" };
-  }
-  return { spanName: `http.${host.split(".")[0] || "external"}.${method.toLowerCase()}`, peer: host };
-}
-
-// Install global fetch auto-instrumentation once
-globalThis.fetch = async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
-  const sess = edgeTraceStorage.getStore();
-  if (!sess || sess.inFlush) {
-    return await _rawGlobalFetch(input as any, init);
-  }
-  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  const method = (init?.method || (typeof input === "object" && "method" in input ? input.method : "GET") || "GET").toUpperCase();
-  const info = classifyEdgeFetchCall(method, rawUrl);
-  if (info.skip) {
-    return await _rawGlobalFetch(input as any, init);
-  }
-  let cleanUrl = rawUrl.split("?")[0];
-  cleanUrl = cleanUrl.replace(/\/bot[^/]+\//i, "/bot[REDACTED]/");
-
-  return await sess.span(
-    info.spanName,
-    {
-      "http.method": method,
-      "http.url": cleanUrl.slice(0, 200),
-      "peer.service": info.peer,
-      ...(info.dbTable ? { "db.system": "postgresql", "db.sql.table": info.dbTable } : {}),
-    },
-    async (setAttr) => {
-      const resp = await _rawGlobalFetch(input as any, init);
-      setAttr("http.status_code", resp.status);
-      return resp;
-    },
-    undefined,
-    3
-  );
-};
-
-async function signLmV1Header(accessId: string, accessKey: string, method: string, resourcePath: string, bodyStr: string): Promise<string> {
-  const epochMs = String(Date.now());
-  const requestVars = `${method.toUpperCase()}${epochMs}${bodyStr}${resourcePath}`;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(accessKey),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(requestVars));
-  const hexSig = [...new Uint8Array(sigBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const b64Sig = btoa(hexSig);
-  return `LMv1 ${accessId}:${b64Sig}:${epochMs}`;
-}
-
-function normalizeLmEndpoint(rawEp: string, rawAcc: string): string {
-  let ep = String(rawEp || "").trim().replace(/\/+$/, "");
-  let acc = String(rawAcc || "").trim();
-  if (acc) {
-    acc = acc.replace(/^https?:\/\//i, "").split("/")[0].trim();
-    if (acc.toLowerCase().endsWith(".logicmonitor.com")) {
-      acc = acc.slice(0, -".logicmonitor.com".length).trim();
-    }
-  }
-  if (ep) {
-    if (!/^https?:\/\//i.test(ep)) ep = `https://${ep}`;
-    if (ep.includes("<") && acc) {
-      ep = ep
-        .replace(/<company>/gi, acc)
-        .replace(/<account>/gi, acc)
-        .replace(/<your_portal>/gi, acc)
-        .replace(/<portal>/gi, acc);
-    }
-    if (/\.logicmonitor\.com$/i.test(ep)) {
-      ep = `${ep}/rest/api/v1/traces`;
-    } else if (/\.logicmonitor\.com\/rest$/i.test(ep)) {
-      ep = `${ep}/api/v1/traces`;
-    } else if (/\.logicmonitor\.com/i.test(ep) && ep.includes("/v1/traces") && !ep.includes("/rest/api/v1/traces")) {
-      const host = ep.split(/\.logicmonitor\.com/i)[0] + ".logicmonitor.com";
-      ep = `${host}/rest/api/v1/traces`;
-    }
-    return ep;
-  }
-  if (acc) return `https://${acc}.logicmonitor.com/rest/api/v1/traces`;
-  return "";
-}
-
-let _lmCfgCache: { ts: number; cfg: any } = { ts: 0, cfg: null };
-const _lmPollSampleMap: Record<string, number> = {};
-
-async function resolveLogicMonitorOtlpConfig(forceRefresh = false) {
-  if (!forceRefresh && _lmCfgCache.cfg && Date.now() - _lmCfgCache.ts < 60_000) {
-    return _lmCfgCache.cfg;
-  }
-  const stored = await getStoredApiKeys().catch(() => ({} as Record<string, string>));
-  const upperMap: Record<string, string> = {};
-  for (const [k, v] of Object.entries(stored || {})) {
-    if (v) upperMap[k.trim().toUpperCase()] = String(v).trim();
-  }
-  const pick = (cands: string[]) => {
-    for (const c of cands) {
-      const cu = c.toUpperCase();
-      if (upperMap[cu]) return upperMap[cu];
-      const ev = env(cu) || env(c);
-      if (ev) return ev;
-    }
-    return "";
-  };
-
-  const rawEndpoint = pick([
-    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-    "LOGICMONITOR_OTLP_ENDPOINT",
-    "LOGICMONITOR_ENDPOINT",
-    "LM_OTLP_ENDPOINT",
-    "LM_ENDPOINT",
-    "LMENDPOINT",
-    "ENDPOINT",
-  ]);
-  const rawAccount = pick([
-    "LOGICMONITOR_ACCOUNT",
-    "LM_ACCOUNT",
-    "LMACCOUNT",
-    "LM_COMPANY",
-    "LOGICMONITOR_COMPANY",
-  ]);
-  let bearer = pick([
-    "LOGICMONITOR_BEARER_TOKEN",
-    "LM_BEARER_TOKEN",
-    "LMBEARERTOKEN",
-    "LOGICMONITOR_BEARER",
-    "LM_BEARER",
-    "LMBEARER",
-    "LM_API_TOKEN",
-    "BEARER",
-  ]);
-  if (/^bearer\s+/i.test(bearer)) bearer = bearer.replace(/^bearer\s+/i, "").trim();
-
-  const endpoint = normalizeLmEndpoint(rawEndpoint, rawAccount);
-  const resolved = {
-    endpoint,
-    account: rawAccount,
-    bearer,
-    accessId: pick(["LOGICMONITOR_ACCESS_ID", "LM_ACCESS_ID", "LMACCESSID"]),
-    accessKey: pick(["LOGICMONITOR_ACCESS_KEY", "LM_ACCESS_KEY", "LMACCESSKEY"]),
-    serviceName: pick(["OTEL_SERVICE_NAME"]) || "arshad-studio-edge-api",
-    serviceNamespace: pick(["OTEL_SERVICE_NAMESPACE"]) || "arshad-media-studio",
-  };
-  if (resolved.endpoint && (resolved.bearer || (resolved.accessId && resolved.accessKey))) {
-    _lmCfgCache = { ts: Date.now(), cfg: resolved };
-  }
-  return resolved;
-}
-
-class EdgeTraceSession {
-  traceId: string;
-  rootSpanId: string;
-  browserTriggerSpanId: string;
-  activeParentSpanId: string;
-  actionName = "http.post";
-  username = "";
-  userRole = "";
-  flushedManually = false;
-  inFlush = false;
-  spans: OtelSpanRecord[] = [];
-
-  constructor(incomingTraceparent: string | null) {
-    const parsed = parseTraceparentHeader(incomingTraceparent);
-    this.traceId = parsed.traceId || genHexId(16);
-    this.browserTriggerSpanId = parsed.parentSpanId || "";
-    this.rootSpanId = genHexId(8);
-    this.activeParentSpanId = this.rootSpanId;
-  }
-
-  traceparentFor(spanId?: string): string {
-    return `00-${this.traceId}-${spanId || this.activeParentSpanId || this.rootSpanId}-01`;
-  }
-
-  async span<T>(
-    name: string,
-    attrs: Record<string, unknown>,
-    fn: (setAttr: (k: string, v: unknown) => void, spanId: string) => Promise<T>,
-    parentSpanId?: string,
-    kind = 1
-  ): Promise<T> {
-    const spanId = genHexId(8);
-    const parentId = parentSpanId || this.activeParentSpanId || this.rootSpanId;
-    const prevActive = this.activeParentSpanId;
-    if (kind !== 3) {
-      this.activeParentSpanId = spanId;
-    }
-    const startMs = Date.now();
-    const attrMap: Record<string, unknown> = { ...attrs };
-    let status: { code: number; message?: string } = { code: 1 };
-    try {
-      return await fn((k, v) => {
-        if (v !== undefined && v !== null) attrMap[k] = v;
-      }, spanId);
-    } catch (err) {
-      status = { code: 2, message: safeError(err) };
-      throw err;
-    } finally {
-      this.activeParentSpanId = prevActive;
-      const endMs = Math.max(Date.now(), startMs + 1);
-      this.spans.push({
-        traceId: this.traceId,
-        spanId,
-        parentSpanId: parentId,
-        name,
-        kind,
-        startTimeUnixNano: `${startMs}000000`,
-        endTimeUnixNano: `${endMs}000000`,
-        attributes: Object.entries(attrMap).map(([k, v]) => toOtlpAttr(k, v)),
-        status,
-      });
-    }
-  }
-
-  recordRootSpan(name: string, startMs: number, attrs: Record<string, unknown>, statusCode: number, errMsg = "") {
-    const endMs = Math.max(Date.now(), startMs + 1);
-    const mergedAttrs: Record<string, unknown> = {
-      ...attrs,
-      "studio.child_spans_count": this.spans.length,
-      ...(this.browserTriggerSpanId ? { "ui.client_span_id": this.browserTriggerSpanId } : {}),
-    };
-    // Root span has NO parentSpanId so LogicMonitor's Root Spans view shows the REAL operation name (`edge.generate`, `edge.history`, etc.) & REAL duration!
-    this.spans.unshift({
-      traceId: this.traceId,
-      spanId: this.rootSpanId,
-      name,
-      kind: 2,
-      startTimeUnixNano: `${startMs}000000`,
-      endTimeUnixNano: `${endMs}000000`,
-      attributes: Object.entries(mergedAttrs).map(([k, v]) => toOtlpAttr(k, v)),
-      status: statusCode >= 400 ? { code: 2, message: errMsg || `HTTP ${statusCode}` } : { code: 1 },
-    });
-  }
-
-  async flush(): Promise<{ ok: boolean; status?: number; error?: string }> {
-    if (!this.spans.length) return { ok: true };
-    this.inFlush = true;
-    try {
-      const cfg = await resolveLogicMonitorOtlpConfig();
-      if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
-        return { ok: false, error: "LogicMonitor account/endpoint or Bearer token is missing in Secrets." };
-      }
-
-      const batch = [...this.spans];
-      this.spans = [];
-
-      const payload = {
-        resourceSpans: [
-          {
-            resource: {
-              attributes: [
-                toOtlpAttr("service.name", cfg.serviceName),
-                toOtlpAttr("service.namespace", cfg.serviceNamespace),
-                toOtlpAttr("host.name", `${cfg.serviceNamespace}-supabase-edge`),
-                toOtlpAttr("cloud.provider", "supabase-edge"),
-                toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
-                toOtlpAttr("telemetry.sdk.language", "typescript"),
-              ],
-            },
-            scopeSpans: [
-              {
-                scope: { name: "arshad.media.studio.edge", version: "2.0.0" },
-                spans: batch,
-              },
-            ],
-          },
-        ],
-      };
-      const bodyStr = JSON.stringify(payload);
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        "User-Agent": "ArshadMediaStudio-OTel/2.0",
-      };
-      if (cfg.bearer) {
-        headers["Authorization"] = `Bearer ${cfg.bearer}`;
-      } else {
-        const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
-        headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
-      }
-
-      const res = await _rawGlobalFetch(cfg.endpoint, {
-        method: "POST",
-        headers,
-        body: bodyStr,
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => "");
-        return { ok: false, status: res.status, error: `HTTP ${res.status}: ${errTxt.slice(0, 200)}` };
-      }
-      return { ok: true, status: res.status };
-    } catch (e) {
-      return { ok: false, error: safeError(e) };
-    } finally {
-      this.inFlush = false;
-    }
-  }
-}
+// Initialize standalone OpenTelemetry & LogicMonitor APM module (`./otel_lm.ts`)
+initEdgeTracingModule({
+  db,
+  env,
+  getStoredApiKeys,
+  saveProviderKeys,
+  fetchGithubPublicKey,
+  syncGithubSecret,
+  safeError,
+});
 
 async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession): Promise<Response> {
   const incomingOrigin = req.headers.get("origin");
@@ -7095,7 +6714,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     if (action === "reset_user_password") return json(await resetUserPassword(body, session, req));
     if (action === "request_password_otp") return json(await requestPasswordOtp(body, session, req));
     if (action === "change_own_password") return json(await changeOwnPassword(body, session, req));
-    if (action === "save_provider_keys") { const r = await saveProviderKeys(body, session, req); _lmCfgCache = { ts: 0, cfg: null }; return json(r); }
+    if (action === "save_provider_keys") { const r = await saveProviderKeys(body, session, req); invalidateTracingConfigCache(); return json(r); }
     if (action === "delete_secret") {
       return json(await deleteEverywhereSecret(String(body.key_name || ""), session, req));
     }
@@ -8143,59 +7762,9 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       });
     }
 
-    if (action === "test_logicmonitor_traces") {
-      requireSuperadmin(session);
-      const cfg = await resolveLogicMonitorOtlpConfig(true);
-      if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
-        return json(
-          {
-            ok: false,
-            error:
-              "LogicMonitor credentials not found. Save LOGICMONITOR_ACCOUNT (e.g. lmarshadkamal) and LOGICMONITOR_BEARER_TOKEN in Studio → Secrets.",
-          },
-          400
-        );
-      }
-      const nowMs = Date.now();
-      await traceSess.span(
-        "lm.healthcheck_db_and_vault",
-        {
-          "studio.actor": session.user?.username || "superadmin",
-          "lm.endpoint": cfg.endpoint,
-          "lm.account": cfg.account || "configured",
-        },
-        async () => {
-          await getSettings();
-        }
-      );
-      traceSess.recordRootSpan(
-        "edge.test_logicmonitor_traces",
-        nowMs - 35,
-        {
-          "http.method": "POST",
-          "http.status_code": 200,
-          "studio.action": "test_logicmonitor_traces",
-          "studio.user": session.user?.username || "superadmin",
-        },
-        200
-      );
-      traceSess.flushedManually = true;
-      const exportRes = await traceSess.flush();
-      if (!exportRes.ok) {
-        return json(
-          {
-            ok: false,
-            error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${exportRes.error}`,
-          },
-          400
-        );
-      }
-      return json({
-        ok: true,
-        trace_id: traceSess.traceId,
-        endpoint: cfg.endpoint,
-        message: `✅ LogicMonitor accepted granular OTLP trace & DB child spans (${cfg.endpoint})! Trace ID: ${traceSess.traceId}`,
-      });
+    const tracingAdminRes = await handleTracingAdminAction(action, body, session, req);
+    if (tracingAdminRes !== null) {
+      return json(tracingAdminRes);
     }
     if (action === "configure_telegram_webhook") {
       requireSuperadmin(session);
@@ -8430,48 +7999,5 @@ Deno.serve(async (req) => {
       : primaryOrigin;
     return new Response(null, { status: 204, headers: getCorsHeaders() });
   }
-
-  const reqStartMs = Date.now();
-  const reqUrl = new URL(req.url);
-  const traceSess = new EdgeTraceSession(req.headers.get("traceparent"));
-  if (reqUrl.searchParams.get("webhook")) {
-    traceSess.actionName = `webhook.${reqUrl.searchParams.get("webhook")}`;
-  }
-
-  return await edgeTraceStorage.run(traceSess, async () => {
-    const res = await handleAdminApiRequest(req, traceSess);
-    if (!traceSess.flushedManually) {
-      traceSess.recordRootSpan(
-        `edge.${traceSess.actionName}`,
-        reqStartMs,
-        {
-          "http.method": req.method,
-          "http.status_code": res.status,
-          "http.origin": req.headers.get("origin") || "",
-          "studio.action": traceSess.actionName,
-          ...(traceSess.username ? { "studio.user": traceSess.username } : {}),
-          ...(traceSess.userRole ? { "studio.role": traceSess.userRole } : {}),
-        },
-        res.status
-      );
-      const actLow = String(traceSess.actionName || "").toLowerCase();
-      const isNoisyHeartbeat = (actLow === "overview" || actLow === "me") && res.status < 400;
-      const nowTs = Date.now();
-      const lastSampleTs = _lmPollSampleMap[actLow] || 0;
-      const shouldExport = !isNoisyHeartbeat || nowTs - lastSampleTs >= 180_000;
-
-      if (shouldExport) {
-        if (isNoisyHeartbeat) _lmPollSampleMap[actLow] = nowTs;
-        // Always await flush on real user/AI/pipeline actions so Edge isolate shutdown never drops `edge.generate` or `edge.generate_idea`!
-        if (!isNoisyHeartbeat) {
-          await traceSess.flush();
-        } else if (typeof (globalThis as any).EdgeRuntime?.waitUntil === "function") {
-          (globalThis as any).EdgeRuntime.waitUntil(traceSess.flush());
-        } else {
-          await traceSess.flush();
-        }
-      }
-    }
-    return res;
-  });
+  return await withEdgeTracing(req, (traceSess) => handleAdminApiRequest(req, traceSess));
 });
