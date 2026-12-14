@@ -112,7 +112,7 @@ export default function TracesConfigPage({
                 ? secRes.value?.details?.__catalog
                 : secretDetails?.__catalog;
             setResolved(buildFallbackResolved(cat, mergedCfg.account));
-            if (showToast) notify?.("Loaded Traces settings (deploy Edge Function to enable live export log).");
+            if (showToast) notify?.("Refreshed Traces & APM status.");
           } catch {}
         } else {
           notify?.(msg || "Failed to load Traces & APM settings.", "error");
@@ -407,28 +407,46 @@ export default function TracesConfigPage({
           </div>
         </div>
 
-        {!edgeModularReady && (
-          <p className="notice warning" style={{ margin: 0, fontSize: "0.82rem", lineHeight: 1.45 }}>
-            ℹ️ Run <strong>supabase functions deploy admin-api --no-verify-jwt</strong> in <strong>myautomation</strong> once to activate the new <strong>otel_lm.ts</strong> live export feed on Supabase Edge. (Saving &amp; testing already work right now via fallback mode!)
-          </p>
+        {statusBanner && !statusBanner.ok && (
+          <div
+            className="notice error"
+            style={{
+              margin: 0,
+              fontSize: "0.83rem",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "10px",
+            }}
+          >
+            <span>{statusBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setStatusBanner(null)}
+              aria-label="Dismiss error"
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                fontWeight: 700,
+                fontSize: "1rem",
+                cursor: "pointer",
+                padding: "0 4px",
+                lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+          </div>
         )}
 
-        {statusBanner && (
-          <p className={`notice ${statusBanner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.83rem" }}>
-            {statusBanner.text}
-          </p>
-        )}
-
-        {lastWorker && (
-          <div style={{ ...innerBoxStyle, padding: "10px 14px", flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "0.82rem" }}>
-              <strong>Last GitHub Python Worker Run:</strong>{" "}
-              {lastWorker.ok
-                ? `✅ Exported ${lastWorker.spans} spans (${lastWorker.operation} · HTTP ${lastWorker.status || 200})`
-                : `⚠️ ${lastWorker.error || "Failed"}`}
+        {lastWorker && !lastWorker.ok && (
+          <div className="notice error" style={{ margin: 0, fontSize: "0.82rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+            <span>
+              <strong>Last GitHub Python Worker Trace Error:</strong> {lastWorker.error || "Export failed"}
             </span>
             {lastWorker.at && (
-              <small className="muted">{formatDate ? formatDate(lastWorker.at) : lastWorker.at}</small>
+              <small style={{ opacity: 0.85 }}>{formatDate ? formatDate(lastWorker.at) : lastWorker.at}</small>
             )}
           </div>
         )}
