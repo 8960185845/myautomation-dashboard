@@ -1,4 +1,5 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import TracesConfigPage from "./TracesConfig.jsx";
 
 class StudioErrorBoundary extends Component {
   constructor(props) {
@@ -65,13 +66,14 @@ const baseNav = [
 const validPages = new Set([
   ...baseNav,
   "Schedule",
+  "Traces & APM",
   "Users & roles",
   "Security audit",
 ]);
 
 const getAllowedPagesForRole = (role) => {
   if (role === "superadmin") {
-    return [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Users & roles", "Security audit"];
+    return [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Traces & APM", "Users & roles", "Security audit"];
   }
   if (role === "operator") {
     return baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
@@ -90,6 +92,7 @@ const PAGE_TO_SLUG = {
   "Voice profiles": "voices",
   Customization: "customization",
   Secrets: "secrets",
+  "Traces & APM": "traces",
   "Users & roles": "users",
   "Security audit": "security-audit",
 };
@@ -1202,6 +1205,16 @@ function LmRailIcon({ name }) {
         <circle cx="15" cy="12" r="2.2" fill="currentColor" />
         <line x1="4" y1="18" x2="20" y2="18" />
         <circle cx="10" cy="18" r="2.2" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (key === "traces & apm" || key.includes("trace") || key.includes("apm") || key.includes("otel")) {
+    return (
+      <svg {...props}>
+        <circle cx="5" cy="6" r="2.2" fill="currentColor" fillOpacity="0.28" />
+        <circle cx="19" cy="6" r="2.2" />
+        <circle cx="12" cy="18" r="2.4" fill="currentColor" fillOpacity="0.28" />
+        <path d="M7.2 6h9.6M6.4 7.8l4.3 8.2M17.6 7.8l-4.3 8.2" />
       </svg>
     );
   }
@@ -2454,7 +2467,7 @@ async function callApi(action, payload = {}, session = "") {
   if (!PUBLIC_KEY) throw new Error("Dashboard public key is not configured yet.");
 
   const controller = new AbortController();
-  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary", "test_logicmonitor_traces"].includes(action)
+  const timeoutMs = ["sync_all_secrets", "save_provider_keys", "delete_secret", "secrets_status", "cleanup_cloudinary", "test_logicmonitor_traces", "get_tracing_config", "save_tracing_config", "sync_lm_secrets_now", "clear_trace_export_log"].includes(action)
     ? 45000
     : ["request_otp", "request_password_otp", "verify_otp", "test_whatsapp_config", "subscribe_whatsapp_waba", "create_whatsapp_otp_template", "test_telegram_config", "configure_telegram_webhook", "detect_telegram_chat_id", "generate_idea", "sync_youtube_channel", "youtube_oauth_url", "youtube_oauth_exchange", "youtube_analytics", "sync_instagram_account", "instagram_analytics", "update_instagram_media", "delete_instagram_media", "publish_instagram", "generate", "regenerate_job", "run_schedule_now"].includes(action)
     ? 25000
@@ -3724,7 +3737,7 @@ function PageStructureSkeleton({ page = "Overview" }) {
       </div>
     );
   }
-  if (page === "Secrets") {
+  if (page === "Secrets" || page === "Traces & APM") {
     return (
       <div className="loading-skeleton" aria-busy="true">
         <div className="skeleton-card" style={{ minHeight: "96px" }} />
@@ -10801,6 +10814,16 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
                       24/7 Template: {details.__whatsapp_template_status}
                     </span>
                   )}
+                  <span style={badgePill(details?.__whatsapp_window_hours_left > 0 ? "ok" : "warn")}>
+                    {details?.__whatsapp_window_hours_left > 0
+                      ? `✓ 24h Window (${details.__whatsapp_window_hours_left}h left)`
+                      : "24h Window: Reply Hi"}
+                  </span>
+                  {details?.__whatsapp_waba_subscribed !== null && details?.__whatsapp_waba_subscribed !== undefined && (
+                    <span style={badgePill(details.__whatsapp_waba_subscribed ? "ok" : "warn")}>
+                      {details.__whatsapp_waba_subscribed ? "✓ Webhook Linked" : "Webhook Unlinked"}
+                    </span>
+                  )}
                 </div>
 
                 {Array.isArray(details?.__whatsapp_cred_warnings) && details.__whatsapp_cred_warnings.map((w, wi) => (
@@ -12834,8 +12857,22 @@ function StudioAppInner() {
     if (!isBusy && !["Overview", "History"].includes(page)) return;
     const intervalMs = isBusy ? 5000 : 18000;
     const timer = setInterval(() => {
-      if (page === "History") load({}, false, true);
-      else loadOverview();
+      if (page === "History") {
+        loadOverview();
+        callApi("history", {}, session)
+          .then((hRes) => {
+            if (hRes?.jobs) {
+              setStore((x) => ({
+                ...x,
+                jobs: hRes.jobs,
+                scheduleHistory: hRes.schedule_history || x.scheduleHistory,
+              }));
+            }
+          })
+          .catch(() => {});
+      } else {
+        loadOverview();
+      }
     }, intervalMs);
     return () => clearInterval(timer);
   }, [session, page, store.overview?.status, loadOverview, load]);
@@ -12949,6 +12986,7 @@ function StudioAppInner() {
     "Voice profiles": "Free Linux voices and saved premium profiles.",
     Customization: "Defaults for duration, multi-city coverage, AI providers and output.",
     Secrets: "Click any card to add/replace secrets or add a new API.",
+    "Traces & APM": "Configure OpenTelemetry & LogicMonitor endpoints, span capture toggles, noise filters and live export logs.",
     "Users & roles": "Manage operator and viewer accounts, roles, session timeouts and OTP routing.",
     "Security audit": "Dedicated access log of logins, session takeovers and role updates.",
   };
@@ -13035,6 +13073,16 @@ function StudioAppInner() {
         session={session}
         notify={notify}
         onTimeoutUpdated={() => { setPrefs(readPrefs()); load({}, false); }}
+        refreshTick={refreshTick}
+        onBusyChange={setSubPageBusy}
+      />
+    ),
+    "Traces & APM": (
+      <TracesConfigPage
+        session={session}
+        callApi={callApi}
+        notify={notify}
+        formatDate={formatDate}
         refreshTick={refreshTick}
         onBusyChange={setSubPageBusy}
       />
