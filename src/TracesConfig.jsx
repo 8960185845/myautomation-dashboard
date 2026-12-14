@@ -4,7 +4,7 @@ const DEFAULT_CFG = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
-  account: "",
+  account: "lmarshadkamal",
   custom_endpoint: "",
   auth_mode: "bearer",
   service_namespace: "arshad-media-studio",
@@ -23,12 +23,18 @@ export default function TracesConfigPage({
   callApi,
   notify,
   formatDate,
+  settings = {},
+  secretDetails = {},
   refreshTick,
   onBusyChange,
 }) {
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState("");
-  const [cfg, setCfg] = useState(DEFAULT_CFG);
+  const [edgeModularReady, setEdgeModularReady] = useState(true);
+  const [cfg, setCfg] = useState(() => ({
+    ...DEFAULT_CFG,
+    ...(settings?.lm_tracing_config || {}),
+  }));
   const [resolved, setResolved] = useState({});
   const [lastWorker, setLastWorker] = useState(null);
   const [exportLog, setExportLog] = useState([]);
@@ -39,7 +45,31 @@ export default function TracesConfigPage({
     access_id: "",
     access_key: "",
   });
-  const [lastTestResult, setLastTestResult] = useState(null);
+  const [statusBanner, setStatusBanner] = useState(null);
+
+  // Derive fallback status from `secretDetails.__catalog` if Edge hasn't been redeployed with `otel_lm.ts` yet
+  const buildFallbackResolved = useCallback((catalogList = [], currentAcc = "") => {
+    const findKey = (names) =>
+      (Array.isArray(catalogList) ? catalogList : []).find((x) => names.includes(x.keyName) && x.ok);
+    const bearerEntry = findKey(["LOGICMONITOR_BEARER_TOKEN", "LM_BEARER_TOKEN", "BEARER"]);
+    const lmv1Entry = findKey(["LOGICMONITOR_ACCESS_KEY", "LM_ACCESS_KEY"]);
+    const accEntry = findKey(["LOGICMONITOR_ACCOUNT", "LM_ACCOUNT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]);
+    const accClean = String(currentAcc || "lmarshadkamal")
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/\.logicmonitor\.com.*$/i, "")
+      .trim();
+    return {
+      account: accClean,
+      endpoint: accClean ? `https://${accClean}.logicmonitor.com/rest/api/v1/traces` : "",
+      portal_url: accClean ? `https://${accClean}.logicmonitor.com/santaba/uiv4/traces` : "",
+      has_bearer: Boolean(bearerEntry),
+      bearer_hint: bearerEntry ? `Saved (${bearerEntry.locationLabel || "Configured"})` : "",
+      has_lmv1: Boolean(lmv1Entry),
+      in_vault: Boolean(bearerEntry?.inStudio && bearerEntry?.inGithub),
+      in_edge_env: Boolean(bearerEntry?.inSupabaseEnv || accEntry?.inSupabaseEnv),
+    };
+  }, []);
 
   const loadConfig = useCallback(
     async (showToast = false) => {
@@ -48,21 +78,51 @@ export default function TracesConfigPage({
       onBusyChange?.(true);
       try {
         const res = await callApi("get_tracing_config", {}, session);
+        setEdgeModularReady(true);
         if (res?.config) {
-          setCfg({ ...DEFAULT_CFG, ...res.config });
+          setCfg((prev) => ({
+            ...DEFAULT_CFG,
+            ...prev,
+            ...res.config,
+            account: res.config.account || res?.resolved?.account || prev.account || "lmarshadkamal",
+          }));
         }
         setResolved(res?.resolved || {});
         setLastWorker(res?.last_worker_export || null);
         setExportLog(Array.isArray(res?.export_log) ? res.export_log : []);
         if (showToast) notify?.("Refreshed Traces & APM status.");
       } catch (err) {
-        notify?.(err.message || "Failed to load Traces & APM settings.", "error");
+        const msg = String(err?.message || "");
+        if (/unknown action/i.test(msg)) {
+          // Graceful backward-compatible fallback when Edge Function hasn't been redeployed with `otel_lm.ts` yet!
+          setEdgeModularReady(false);
+          try {
+            const [secRes, setRes] = await Promise.allSettled([
+              callApi("secrets_status", { scope: "all" }, session),
+              callApi("settings", {}, session),
+            ]);
+            const savedUi =
+              setRes.status === "fulfilled" && setRes.value?.settings?.lm_tracing_config
+                ? setRes.value.settings.lm_tracing_config
+                : settings?.lm_tracing_config || {};
+            const mergedCfg = { ...DEFAULT_CFG, ...savedUi };
+            setCfg(mergedCfg);
+            const cat =
+              secRes.status === "fulfilled"
+                ? secRes.value?.details?.__catalog
+                : secretDetails?.__catalog;
+            setResolved(buildFallbackResolved(cat, mergedCfg.account));
+            if (showToast) notify?.("Loaded Traces settings (deploy Edge Function to enable live export log).");
+          } catch {}
+        } else {
+          notify?.(msg || "Failed to load Traces & APM settings.", "error");
+        }
       } finally {
         setLoading(false);
         onBusyChange?.(false);
       }
     },
-    [session, callApi, notify, onBusyChange]
+    [session, callApi, notify, onBusyChange, settings, secretDetails, buildFallbackResolved]
   );
 
   useEffect(() => {
@@ -71,52 +131,88 @@ export default function TracesConfigPage({
 
   const setField = (key, val) => setCfg((prev) => ({ ...prev, [key]: val }));
 
-  const computedEndpoint = (() => {
-    const custom = String(cfg.custom_endpoint || "").trim();
-    if (custom) return custom;
-    const acc = String(cfg.account || resolved.account || "")
-      .trim()
-      .replace(/^https?:\/\//i, "")
-      .replace(/\.logicmonitor\.com.*$/i, "")
-      .trim();
-    return acc ? `https://${acc}.logicmonitor.com/rest/api/v1/traces` : resolved.endpoint || "";
-  })();
+  const cleanAccount = String(cfg.account || resolved.account || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\.logicmonitor\.com.*$/i, "")
+    .trim();
+
+  const computedEndpoint = String(cfg.custom_endpoint || "").trim()
+    ? String(cfg.custom_endpoint).trim()
+    : cleanAccount
+    ? `https://${cleanAccount}.logicmonitor.com/rest/api/v1/traces`
+    : resolved.endpoint || "";
 
   const handleSave = async (e) => {
     e?.preventDefault?.();
     setBusyAction("save");
+    setStatusBanner(null);
     try {
-      const res = await callApi(
-        "save_tracing_config",
-        {
-          config: cfg,
-          bearer_token: creds.bearer_token.trim(),
-          access_id: creds.access_id.trim(),
-          access_key: creds.access_key.trim(),
-          sync_secrets: syncSecrets,
-        },
-        session
-      );
-      setCreds({ bearer_token: "", access_id: "", access_key: "" });
-      notify?.(res?.message || "Saved Traces & APM settings!");
-      await loadConfig(false);
+      if (edgeModularReady) {
+        const res = await callApi(
+          "save_tracing_config",
+          {
+            config: { ...cfg, account: cleanAccount },
+            bearer_token: creds.bearer_token.trim(),
+            access_id: creds.access_id.trim(),
+            access_key: creds.access_key.trim(),
+            sync_secrets: syncSecrets,
+          },
+          session
+        );
+        setCreds({ bearer_token: "", access_id: "", access_key: "" });
+        setStatusBanner({ ok: true, text: res?.message || "Saved Traces & APM configuration!" });
+        notify?.(res?.message || "Saved Traces & APM configuration!");
+        await loadConfig(false);
+      } else {
+        // Fallback save via existing `save_settings` + `save_provider_keys` so it NEVER fails with Unknown action!
+        await callApi(
+          "save_settings",
+          { settings: { ...settings, lm_tracing_config: { ...cfg, account: cleanAccount } } },
+          session
+        );
+        const keysToSave = {};
+        if (cleanAccount) keysToSave.LOGICMONITOR_ACCOUNT = cleanAccount;
+        if (computedEndpoint) keysToSave.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = computedEndpoint;
+        if (creds.bearer_token.trim()) keysToSave.LOGICMONITOR_BEARER_TOKEN = creds.bearer_token.trim();
+        if (creds.access_id.trim()) keysToSave.LOGICMONITOR_ACCESS_ID = creds.access_id.trim();
+        if (creds.access_key.trim()) keysToSave.LOGICMONITOR_ACCESS_KEY = creds.access_key.trim();
+        if (Object.keys(keysToSave).length > 0) {
+          await callApi(
+            "save_provider_keys",
+            {
+              keys: keysToSave,
+              sync_github_secrets: syncSecrets,
+              update_github_secrets: syncSecrets,
+            },
+            session
+          );
+        }
+        setCreds({ bearer_token: "", access_id: "", access_key: "" });
+        const okText = "Saved LogicMonitor configuration & synced secrets!";
+        setStatusBanner({ ok: true, text: okText });
+        notify?.(okText);
+        await loadConfig(false);
+      }
     } catch (err) {
+      setStatusBanner({ ok: false, text: err.message });
       notify?.(err.message, "error");
     } finally {
       setBusyAction("");
     }
   };
 
-  const handleTestTraces = async (scope = "both") => {
-    setBusyAction(`test_${scope}`);
-    setLastTestResult(null);
+  const handleTestTraces = async () => {
+    setBusyAction("test");
+    setStatusBanner(null);
     try {
-      const res = await callApi("test_logicmonitor_traces", { scope }, session);
-      setLastTestResult({ ok: true, text: res?.message || "Test trace accepted by LogicMonitor!" });
-      notify?.(res?.message || "Test trace accepted by LogicMonitor!");
-      await loadConfig(false);
+      const res = await callApi("test_logicmonitor_traces", { scope: "both" }, session);
+      const msg = res?.message || "Test trace accepted by LogicMonitor (HTTP 200)!";
+      setStatusBanner({ ok: true, text: msg });
+      notify?.(msg);
+      if (edgeModularReady) await loadConfig(false);
     } catch (err) {
-      setLastTestResult({ ok: false, text: err.message });
+      setStatusBanner({ ok: false, text: err.message });
       notify?.(err.message, "error");
     } finally {
       setBusyAction("");
@@ -125,11 +221,16 @@ export default function TracesConfigPage({
 
   const handleSyncSecretsNow = async () => {
     setBusyAction("sync");
+    setStatusBanner(null);
     try {
-      const res = await callApi("sync_lm_secrets_now", {}, session);
-      notify?.(res?.message || "Synced LogicMonitor secrets to Vault & GitHub!");
+      const actionName = edgeModularReady ? "sync_lm_secrets_now" : "sync_all_secrets";
+      const res = await callApi(actionName, {}, session);
+      const msg = res?.message || "Synced LogicMonitor secrets to Vault & GitHub!";
+      setStatusBanner({ ok: true, text: msg });
+      notify?.(msg);
       await loadConfig(false);
     } catch (err) {
+      setStatusBanner({ ok: false, text: err.message });
       notify?.(err.message, "error");
     } finally {
       setBusyAction("");
@@ -137,12 +238,13 @@ export default function TracesConfigPage({
   };
 
   const handleClearLog = async () => {
+    if (!edgeModularReady) return;
     setBusyAction("clear_log");
     try {
       await callApi("clear_trace_export_log", {}, session);
       setExportLog([]);
       setLastWorker(null);
-      notify?.("Cleared local trace export log.");
+      notify?.("Cleared trace export log.");
     } catch (err) {
       notify?.(err.message, "error");
     } finally {
@@ -150,74 +252,124 @@ export default function TracesConfigPage({
     }
   };
 
-  const pillStyle = (kind = "neutral") => {
-    const map = {
-      ok: { bg: "rgba(15, 159, 110, 0.14)", color: "#0f766e", border: "rgba(15, 159, 110, 0.32)" },
-      warn: { bg: "rgba(245, 158, 11, 0.15)", color: "#b45309", border: "rgba(245, 158, 11, 0.34)" },
-      err: { bg: "rgba(220, 38, 38, 0.13)", color: "#b91c1c", border: "rgba(220, 38, 38, 0.32)" },
-      neutral: { bg: "rgba(148, 163, 184, 0.16)", color: "inherit", border: "rgba(148, 163, 184, 0.3)" },
-    };
-    const c = map[kind] || map.neutral;
-    return {
-      display: "inline-flex",
-      alignItems: "center",
-      gap: "6px",
-      padding: "4px 11px",
-      borderRadius: "999px",
-      fontSize: "0.77rem",
-      fontWeight: 600,
-      background: c.bg,
-      color: c.color,
-      border: `1px solid ${c.border}`,
-    };
+  // Exact CSP-safe styles matching `Secrets -> WhatsApp & Telegram` (zero `<label>` or `<code>` global CSS collisions!)
+  const cardBoxStyle = {
+    padding: "20px",
+    borderRadius: "14px",
+    border: "1px solid var(--line, #dbe3f0)",
+    background: "var(--surface, #ffffff)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+    minWidth: 0,
+    boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
   };
-
-  const toggleCardStyle = (active) => ({
+  const innerBoxStyle = {
+    padding: "14px",
+    borderRadius: "12px",
+    border: "1px solid rgba(37, 99, 235, 0.2)",
+    background: "rgba(37, 99, 235, 0.035)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+  };
+  const fieldBlockStyle = {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+  };
+  const fieldTitleStyle = {
+    fontSize: "0.83rem",
+    fontWeight: 600,
+    color: "inherit",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "8px",
+  };
+  const textInputStyle = {
+    width: "100%",
+    minWidth: 0,
+    height: "40px",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    border: "1px solid var(--input-border, #cbd5e1)",
+    background: "var(--surface, #ffffff)",
+    color: "inherit",
+    fontSize: "0.87rem",
+    boxSizing: "border-box",
+  };
+  const twoColGrid = {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))",
+    gap: "12px",
+  };
+  const badgePill = (kind) => ({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    padding: "4px 11px",
+    borderRadius: "999px",
+    fontSize: "0.76rem",
+    fontWeight: 700,
+    background:
+      kind === "ok"
+        ? "rgba(15, 159, 110, 0.14)"
+        : kind === "warn"
+        ? "rgba(245, 158, 11, 0.16)"
+        : kind === "err"
+        ? "rgba(220, 38, 38, 0.13)"
+        : "rgba(148, 163, 184, 0.16)",
+    color:
+      kind === "ok"
+        ? "#0f766e"
+        : kind === "warn"
+        ? "#b45309"
+        : kind === "err"
+        ? "#b91c1c"
+        : "#475569",
+  });
+  const switchRowStyle = (active) => ({
     display: "flex",
     alignItems: "flex-start",
     gap: "10px",
-    padding: "12px 14px",
-    borderRadius: "12px",
-    border: active ? "1.5px solid rgba(37, 99, 235, 0.45)" : "1px solid var(--line, #dbe3f0)",
-    background: active ? "rgba(37, 99, 235, 0.05)" : "var(--surface-subtle, rgba(148,163,184,0.05))",
+    padding: "11px 13px",
+    borderRadius: "11px",
+    border: active ? "1.5px solid rgba(37, 99, 235, 0.42)" : "1px solid var(--line, #dbe3f0)",
+    background: active ? "rgba(37, 99, 235, 0.045)" : "var(--surface-subtle, #f8fafc)",
     cursor: "pointer",
-    margin: 0,
   });
 
-  const credsReady = Boolean(resolved.endpoint && (resolved.has_bearer || resolved.has_lmv1));
+  const credsReady = Boolean(computedEndpoint && (resolved.has_bearer || resolved.has_lmv1 || creds.bearer_token.trim()));
+  const portalUrl = cleanAccount ? `https://${cleanAccount}.logicmonitor.com/santaba/uiv4/traces` : resolved.portal_url || "";
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
-      {/* TOP LIVE HEALTH & QUICK ACTIONS BANNER */}
-      <section className="panel" style={{ padding: "18px 20px" }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-            flexWrap: "wrap",
-            gap: "12px",
-          }}
-        >
-          <div>
-            <span className="section-label">OPENTELEMETRY · LOGICMONITOR APM CONTROL CENTER</span>
-            <h2 style={{ margin: "4px 0 8px" }}>Distributed Traces &amp; Span Pipeline</h2>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-              <span style={pillStyle(cfg.enabled && credsReady ? "ok" : cfg.enabled ? "warn" : "err")}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px", width: "100%", minWidth: 0 }}>
+      {/* TOP STATUS & ACTION BAR */}
+      <section style={cardBoxStyle}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <div>
+              <span className="section-label">OPENTELEMETRY · LOGICMONITOR APM</span>
+              <h2 style={{ margin: "2px 0 0", fontSize: "1.18rem" }}>Distributed Traces &amp; Worker Pipeline</h2>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+              <span style={badgePill(!cfg.enabled ? "err" : credsReady ? "ok" : "warn")}>
                 {!cfg.enabled
                   ? "⏸ Tracing Paused"
                   : credsReady
-                  ? `✓ Active (${resolved.account || cfg.account || "LogicMonitor"})`
-                  : "⚠️ Credentials Needed"}
+                  ? `✓ Connected (${cleanAccount || "LogicMonitor"})`
+                  : "Paste Bearer Token Below"}
               </span>
-              <span style={pillStyle(cfg.enabled && cfg.edge_enabled ? "ok" : "neutral")}>
-                Edge Service: {cfg.edge_service_name || "arshad-studio-edge-api"} ({cfg.edge_enabled ? "ON" : "OFF"})
+              <span style={badgePill(cfg.enabled && cfg.edge_enabled ? "ok" : "neutral")}>
+                Edge API: {cfg.edge_enabled ? "ON" : "OFF"}
               </span>
-              <span style={pillStyle(cfg.enabled && cfg.worker_enabled ? "ok" : "neutral")}>
-                Worker Service: {cfg.worker_service_name || "arshad-studio-worker"} ({cfg.worker_enabled ? "ON" : "OFF"})
+              <span style={badgePill(cfg.enabled && cfg.worker_enabled ? "ok" : "neutral")}>
+                Python Worker: {cfg.worker_enabled ? "ON" : "OFF"}
               </span>
-              <span style={pillStyle(resolved.in_vault ? "ok" : "warn")}>
-                {resolved.in_vault ? "✓ Synced to Vault & Worker" : "Edge-Only (Click Sync to Worker)"}
+              <span style={badgePill(resolved.in_vault ? "ok" : "warn")}>
+                {resolved.in_vault ? "✓ Synced to GitHub Worker" : "Click Sync LM Keys to GitHub"}
               </span>
             </div>
           </div>
@@ -227,27 +379,20 @@ export default function TracesConfigPage({
               type="button"
               className="primary compact-btn"
               disabled={Boolean(busyAction)}
-              onClick={() => handleTestTraces("both")}
-              title="Sends a live verification trace for BOTH Edge API and Python Worker to LogicMonitor"
+              onClick={handleTestTraces}
             >
-              {busyAction === "test_both" ? "Sending Traces…" : "📡 Test Edge + Worker Traces"}
+              {busyAction === "test" ? "Sending…" : "📡 Test Edge + Worker Traces"}
             </button>
             <button
               type="button"
               className="secondary compact-btn"
               disabled={Boolean(busyAction)}
               onClick={handleSyncSecretsNow}
-              title="Copies LogicMonitor Account, Endpoint & Token to Studio Vault and GitHub Actions Secrets"
             >
               {busyAction === "sync" ? "Syncing…" : "⇄ Sync LM Keys to GitHub"}
             </button>
-            {resolved.portal_url && (
-              <a
-                href={resolved.portal_url}
-                target="_blank"
-                rel="noreferrer"
-                className="secondary button-link compact-btn"
-              >
+            {portalUrl && (
+              <a href={portalUrl} target="_blank" rel="noreferrer" className="secondary button-link compact-btn">
                 Open LogicMonitor ↗
               </a>
             )}
@@ -257,330 +402,342 @@ export default function TracesConfigPage({
               disabled={loading || Boolean(busyAction)}
               onClick={() => loadConfig(true)}
             >
-              {loading ? "Refreshing…" : "↻ Refresh"}
+              {loading ? "Checking…" : "↻ Refresh"}
             </button>
           </div>
         </div>
 
-        {lastTestResult && (
-          <p
-            className={`notice ${lastTestResult.ok ? "success" : "error"}`}
-            style={{ margin: "12px 0 0", fontSize: "0.84rem" }}
-          >
-            {lastTestResult.text}
+        {!edgeModularReady && (
+          <p className="notice warning" style={{ margin: 0, fontSize: "0.82rem", lineHeight: 1.45 }}>
+            ℹ️ Run <strong>supabase functions deploy admin-api --no-verify-jwt</strong> in <strong>myautomation</strong> once to activate the new <strong>otel_lm.ts</strong> live export feed on Supabase Edge. (Saving &amp; testing already work right now via fallback mode!)
+          </p>
+        )}
+
+        {statusBanner && (
+          <p className={`notice ${statusBanner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.83rem" }}>
+            {statusBanner.text}
           </p>
         )}
 
         {lastWorker && (
-          <div
-            style={{
-              marginTop: "12px",
-              padding: "10px 14px",
-              borderRadius: "10px",
-              border: lastWorker.ok ? "1px solid rgba(15,159,110,0.3)" : "1px solid rgba(220,38,38,0.35)",
-              background: lastWorker.ok ? "rgba(15,159,110,0.06)" : "rgba(220,38,38,0.06)",
-              fontSize: "0.82rem",
-              display: "flex",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: "8px",
-            }}
-          >
-            <span>
+          <div style={{ ...innerBoxStyle, padding: "10px 14px", flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "0.82rem" }}>
               <strong>Last GitHub Python Worker Run:</strong>{" "}
-              {lastWorker.ok ? (
-                <>
-                  ✅ Exported <strong>{lastWorker.spans}</strong> spans for <code>{lastWorker.operation}</code> (HTTP{" "}
-                  {lastWorker.status || 200}) · Trace ID: <code>{lastWorker.trace_id}</code>
-                </>
-              ) : (
-                <>⚠️ {lastWorker.error || "Export failed"}</>
-              )}
+              {lastWorker.ok
+                ? `✅ Exported ${lastWorker.spans} spans (${lastWorker.operation} · HTTP ${lastWorker.status || 200})`
+                : `⚠️ ${lastWorker.error || "Failed"}`}
             </span>
-            {lastWorker.at && <span className="muted">{formatDate ? formatDate(lastWorker.at) : lastWorker.at}</span>}
+            {lastWorker.at && (
+              <small className="muted">{formatDate ? formatDate(lastWorker.at) : lastWorker.at}</small>
+            )}
           </div>
         )}
       </section>
 
-      {/* MAIN CONFIGURATION FORM */}
-      <form className="generate-layout" onSubmit={handleSave} style={{ alignItems: "start" }}>
-        {/* LEFT COLUMN: TOGGLES & GRANULAR SPAN CONTROLS */}
-        <article className="panel form-panel" style={{ display: "grid", gap: "14px" }}>
+      {/* TWO CLEAN SIDE-BY-SIDE CARDS (MATCHING WHATSAPP & TELEGRAM LAYOUT) */}
+      <form
+        onSubmit={handleSave}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))",
+          gap: "16px",
+          alignItems: "start",
+        }}
+      >
+        {/* LEFT CARD: SWITCHES & NOISE FILTER */}
+        <div style={cardBoxStyle}>
           <div>
-            <span className="section-label">1. PIPELINE &amp; SPAN CAPTURE SWITCHES</span>
-            <h3 style={{ margin: "4px 0 4px" }}>What to Trace</h3>
-            <p className="muted" style={{ margin: 0, fontSize: "0.83rem" }}>
-              Turn tracing on or off anytime without redeploying code. Core video generation &amp; publishing never stop if tracing is paused.
-            </p>
+            <span className="section-label">1. PIPELINE &amp; SPAN SWITCHES</span>
+            <h3 style={{ margin: "2px 0 4px", fontSize: "1.04rem" }}>What to Trace</h3>
+            <small className="muted">
+              Pause or resume tracing anytime without redeploying. Video generation &amp; uploads never stop if tracing is off.
+            </small>
           </div>
 
-          <div style={{ display: "grid", gap: "10px" }}>
-            <label style={toggleCardStyle(cfg.enabled)}>
-              <input
-                type="checkbox"
-                checked={Boolean(cfg.enabled)}
-                onChange={(e) => setField("enabled", e.target.checked)}
-                style={{ marginTop: "3px" }}
-              />
-              <div>
-                <strong style={{ display: "block", fontSize: "0.9rem" }}>Master OpenTelemetry Tracing</strong>
-                <small className="muted">Global kill-switch for both Supabase Edge API and GitHub Python Worker.</small>
-              </div>
-            </label>
-
-            <div className="two-col" style={{ gap: "10px", opacity: cfg.enabled ? 1 : 0.5 }}>
-              <label style={toggleCardStyle(cfg.enabled && cfg.edge_enabled)}>
-                <input
-                  type="checkbox"
-                  disabled={!cfg.enabled}
-                  checked={Boolean(cfg.edge_enabled)}
-                  onChange={(e) => setField("edge_enabled", e.target.checked)}
-                  style={{ marginTop: "3px" }}
-                />
-                <div>
-                  <strong style={{ display: "block", fontSize: "0.86rem" }}>Supabase Edge API</strong>
-                  <small className="muted">Logins, AI Idea, Generate dispatch, Webhooks, YouTube/IG sync.</small>
-                </div>
-              </label>
-
-              <label style={toggleCardStyle(cfg.enabled && cfg.worker_enabled)}>
-                <input
-                  type="checkbox"
-                  disabled={!cfg.enabled}
-                  checked={Boolean(cfg.worker_enabled)}
-                  onChange={(e) => setField("worker_enabled", e.target.checked)}
-                  style={{ marginTop: "3px" }}
-                />
-                <div>
-                  <strong style={{ display: "block", fontSize: "0.86rem" }}>Python Video Worker</strong>
-                  <small className="muted">GitHub Actions research, LLM script, Flux images, TTS, FFmpeg, Upload.</small>
-                </div>
-              </label>
+          <div
+            role="switch"
+            aria-checked={Boolean(cfg.enabled)}
+            onClick={() => setField("enabled", !cfg.enabled)}
+            style={switchRowStyle(cfg.enabled)}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.enabled)}
+              onChange={(e) => setField("enabled", e.target.checked)}
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: "17px", height: "17px", margin: "2px 0 0", flexShrink: 0 }}
+            />
+            <div>
+              <strong style={{ display: "block", fontSize: "0.88rem" }}>Master OpenTelemetry Tracing</strong>
+              <small className="muted">Global ON/OFF switch for both Supabase Edge API and GitHub Python Worker.</small>
             </div>
           </div>
 
-          <div style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "12px", opacity: cfg.enabled ? 1 : 0.5 }}>
-            <strong style={{ display: "block", fontSize: "0.85rem", marginBottom: "8px" }}>
-              Granular Child Span Instrumentation
-            </strong>
-            <div className="two-col" style={{ gap: "8px" }}>
-              <label className="check" style={{ margin: 0, fontSize: "0.83rem" }}>
+          <div style={{ ...twoColGrid, opacity: cfg.enabled ? 1 : 0.5 }}>
+            <div
+              onClick={() => cfg.enabled && setField("edge_enabled", !cfg.edge_enabled)}
+              style={switchRowStyle(cfg.enabled && cfg.edge_enabled)}
+            >
+              <input
+                type="checkbox"
+                disabled={!cfg.enabled}
+                checked={Boolean(cfg.edge_enabled)}
+                onChange={(e) => setField("edge_enabled", e.target.checked)}
+                onClick={(e) => e.stopPropagation()}
+                style={{ width: "16px", height: "16px", margin: "2px 0 0", flexShrink: 0 }}
+              />
+              <div>
+                <strong style={{ display: "block", fontSize: "0.85rem" }}>Supabase Edge API</strong>
+                <small className="muted">Logins, AI Idea, Generate dispatch, Webhooks.</small>
+              </div>
+            </div>
+
+            <div
+              onClick={() => cfg.enabled && setField("worker_enabled", !cfg.worker_enabled)}
+              style={switchRowStyle(cfg.enabled && cfg.worker_enabled)}
+            >
+              <input
+                type="checkbox"
+                disabled={!cfg.enabled}
+                checked={Boolean(cfg.worker_enabled)}
+                onChange={(e) => setField("worker_enabled", e.target.checked)}
+                onClick={(e) => e.stopPropagation()}
+                style={{ width: "16px", height: "16px", margin: "2px 0 0", flexShrink: 0 }}
+              />
+              <div>
+                <strong style={{ display: "block", fontSize: "0.85rem" }}>Python Video Worker</strong>
+                <small className="muted">Research, LLM, Flux images, TTS, FFmpeg, Upload.</small>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ ...innerBoxStyle, opacity: cfg.enabled ? 1 : 0.5 }}>
+            <strong style={{ fontSize: "0.83rem" }}>Granular Child Spans</strong>
+            <div style={twoColGrid}>
+              <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
                 <input
                   type="checkbox"
                   disabled={!cfg.enabled}
                   checked={Boolean(cfg.capture_db_spans)}
                   onChange={(e) => setField("capture_db_spans", e.target.checked)}
                 />
-                <span>🗄️ Postgres DB Queries (<code>db.postgres.*</code>)</span>
+                <span>Postgres DB Queries</span>
               </label>
-              <label className="check" style={{ margin: 0, fontSize: "0.83rem" }}>
+              <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
                 <input
                   type="checkbox"
                   disabled={!cfg.enabled}
                   checked={Boolean(cfg.capture_http_spans)}
                   onChange={(e) => setField("capture_http_spans", e.target.checked)}
                 />
-                <span>🌐 External AI, Search &amp; Social APIs</span>
+                <span>External AI &amp; Social APIs</span>
               </label>
-              <label className="check" style={{ margin: 0, fontSize: "0.83rem" }}>
+              <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
                 <input
                   type="checkbox"
                   disabled={!cfg.enabled}
                   checked={Boolean(cfg.capture_ffmpeg_spans)}
                   onChange={(e) => setField("capture_ffmpeg_spans", e.target.checked)}
                 />
-                <span>🎬 FFmpeg &amp; Neural TTS Subprocesses</span>
+                <span>FFmpeg &amp; Neural TTS Steps</span>
               </label>
-              <label className="check" style={{ margin: 0, fontSize: "0.83rem" }}>
+              <label className="check" style={{ margin: 0, fontSize: "0.82rem" }}>
                 <input
                   type="checkbox"
                   disabled={!cfg.enabled}
                   checked={Boolean(cfg.capture_usage_spans)}
                   onChange={(e) => setField("capture_usage_spans", e.target.checked)}
                 />
-                <span>📊 AI Token &amp; Image Usage Checkpoints</span>
+                <span>AI Token &amp; Image Checkpoints</span>
               </label>
             </div>
           </div>
 
-          <div style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "12px", opacity: cfg.enabled ? 1 : 0.5 }}>
-            <label style={{ margin: 0 }}>
-              Background Read-Poll Noise Filter (<code>overview</code>, <code>me</code>, <code>history</code>, <code>voices</code>, <code>settings</code>)
-              <select
-                disabled={!cfg.enabled}
-                value={String(cfg.poll_sample_seconds)}
-                onChange={(e) => setField("poll_sample_seconds", Number(e.target.value))}
-              >
-                <option value="-1">Mute all background read polls (Only trace real actions, AI, videos &amp; errors)</option>
-                <option value="180">Sample 1 read poll every 3 minutes (Recommended — prevents LM 429 rate limits)</option>
-                <option value="60">Sample 1 read poll every 60 seconds</option>
-                <option value="0">Trace every single background poll (High volume)</option>
-              </select>
-              <small className="muted">
-                Real write/AI actions (<code>generate</code>, <code>generate_idea</code>, <code>regenerate_job</code>, <code>approve_and_upload</code>, <code>delete_job</code>, webhooks, and any HTTP 4xx/5xx error) are <strong>always traced 100% of the time</strong>.
-              </small>
-            </label>
+          <div style={{ ...fieldBlockStyle, opacity: cfg.enabled ? 1 : 0.5 }}>
+            <div style={fieldTitleStyle}>
+              <span>Background Read-Poll Noise Filter (overview, me, history, voices)</span>
+            </div>
+            <select
+              style={textInputStyle}
+              disabled={!cfg.enabled}
+              value={String(cfg.poll_sample_seconds)}
+              onChange={(e) => setField("poll_sample_seconds", Number(e.target.value))}
+            >
+              <option value="-1">Mute background polls (Only trace real user/AI/video actions &amp; errors)</option>
+              <option value="180">Sample 1 read poll every 3 minutes (Recommended — prevents LM 429 limits)</option>
+              <option value="60">Sample 1 read poll every 60 seconds</option>
+              <option value="0">Trace every background poll (High volume)</option>
+            </select>
+            <small className="muted" style={{ fontSize: "0.76rem" }}>
+              Real actions (Generate, AI Idea, Regenerate, Approve/Upload, Delete, Webhooks, and any error) are always traced 100% of the time.
+            </small>
           </div>
-        </article>
+        </div>
 
-        {/* RIGHT COLUMN: PORTAL, SERVICE NAMES & CREDENTIALS */}
-        <aside className="panel form-panel" style={{ display: "grid", gap: "12px" }}>
+        {/* RIGHT CARD: PORTAL, SERVICES & CREDENTIALS */}
+        <div style={cardBoxStyle}>
           <div>
             <span className="section-label">2. LOGICMONITOR PORTAL &amp; CREDENTIALS</span>
-            <h3 style={{ margin: "4px 0 4px" }}>Endpoint, Services &amp; Auth</h3>
+            <h3 style={{ margin: "2px 0 4px", fontSize: "1.04rem" }}>Endpoint, Services &amp; Auth</h3>
+            <small className="muted">
+              Active target: {computedEndpoint || "Enter your LogicMonitor account subdomain below"}
+            </small>
           </div>
 
-          <div className="two-col">
-            <label>
-              LogicMonitor Account Subdomain
+          <div style={twoColGrid}>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>LogicMonitor Account</span></div>
               <input
+                style={textInputStyle}
                 value={cfg.account}
                 onChange={(e) => setField("account", e.target.value)}
-                placeholder="e.g. lmarshadkamal"
+                placeholder="lmarshadkamal"
               />
-            </label>
-            <label>
-              Authentication Method
-              <select value={cfg.auth_mode} onChange={(e) => setField("auth_mode", e.target.value)}>
+            </div>
+
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>Authentication Method</span></div>
+              <select
+                style={textInputStyle}
+                value={cfg.auth_mode}
+                onChange={(e) => setField("auth_mode", e.target.value)}
+              >
                 <option value="bearer">Bearer Token (Recommended)</option>
-                <option value="lmv1">LMv1 Access ID + Access Key</option>
+                <option value="lmv1">LMv1 Access ID + Key</option>
               </select>
-            </label>
+            </div>
           </div>
 
-          <label>
-            OTLP HTTP Traces Endpoint <span className="optional">(leave blank to auto-build from Account)</span>
+          <div style={fieldBlockStyle}>
+            <div style={fieldTitleStyle}>
+              <span>OTLP Traces Endpoint Override</span>
+              <small className="muted" style={{ fontWeight: 400 }}>Optional</small>
+            </div>
             <input
+              style={textInputStyle}
               value={cfg.custom_endpoint}
               onChange={(e) => setField("custom_endpoint", e.target.value)}
               placeholder={computedEndpoint || "https://lmarshadkamal.logicmonitor.com/rest/api/v1/traces"}
             />
-            <small className="muted">
-              Active target: <code>{computedEndpoint || "Not set"}</code>
-            </small>
-          </label>
+          </div>
 
           {cfg.auth_mode === "bearer" ? (
-            <label>
-              <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}>
                 <span>
                   LogicMonitor Bearer Token{" "}
-                  {resolved.has_bearer && (
-                    <small style={{ color: "#0f766e", fontWeight: 700 }}>
-                      (Saved: {resolved.bearer_hint})
-                    </small>
-                  )}
+                  {resolved.has_bearer ? (
+                    <span style={{ color: "#0f766e", fontWeight: 700, fontSize: "0.76rem" }}>
+                      ({resolved.bearer_hint || "Saved"})
+                    </span>
+                  ) : null}
                 </span>
                 <button
                   type="button"
-                  style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.76rem", fontWeight: 600, cursor: "pointer" }}
+                  style={{ border: "none", background: "transparent", color: "#2563eb", fontSize: "0.76rem", fontWeight: 600, cursor: "pointer", padding: 0 }}
                   onClick={() => setShowSecrets((s) => !s)}
                 >
                   {showSecrets ? "Hide" : "Show"}
                 </button>
-              </span>
+              </div>
               <input
+                style={textInputStyle}
                 type={showSecrets ? "text" : "password"}
                 autoComplete="new-password"
                 value={creds.bearer_token}
                 onChange={(e) => setCreds({ ...creds, bearer_token: e.target.value })}
                 placeholder={
                   resolved.has_bearer
-                    ? "Token saved — paste new Bearer token only if replacing"
+                    ? "Bearer Token saved — paste only if replacing"
                     : "Paste LogicMonitor Bearer Token…"
                 }
               />
-            </label>
+            </div>
           ) : (
-            <div className="two-col">
-              <label>
-                LMv1 Access ID {resolved.access_id_hint ? `(${resolved.access_id_hint})` : ""}
+            <div style={twoColGrid}>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>LMv1 Access ID</span></div>
                 <input
+                  style={textInputStyle}
                   value={creds.access_id}
                   onChange={(e) => setCreds({ ...creds, access_id: e.target.value })}
                   placeholder="Paste Access ID…"
                 />
-              </label>
-              <label>
-                LMv1 Access Key
+              </div>
+              <div style={fieldBlockStyle}>
+                <div style={fieldTitleStyle}><span>LMv1 Access Key</span></div>
                 <input
+                  style={textInputStyle}
                   type={showSecrets ? "text" : "password"}
                   autoComplete="new-password"
                   value={creds.access_key}
                   onChange={(e) => setCreds({ ...creds, access_key: e.target.value })}
                   placeholder="Paste Access Key…"
                 />
-              </label>
+              </div>
             </div>
           )}
 
-          <div className="two-col" style={{ borderTop: "1px solid var(--line, #e2e8f0)", paddingTop: "10px" }}>
-            <label>
-              Namespace (<code>service.namespace</code>)
+          <div style={twoColGrid}>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>Service Namespace</span></div>
               <input
+                style={textInputStyle}
                 value={cfg.service_namespace}
                 onChange={(e) => setField("service_namespace", e.target.value)}
                 placeholder="arshad-media-studio"
               />
-            </label>
-            <label>
-              Environment Tag
+            </div>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>Environment Tag</span></div>
               <input
+                style={textInputStyle}
                 value={cfg.environment}
                 onChange={(e) => setField("environment", e.target.value)}
                 placeholder="production"
               />
-            </label>
-            <label>
-              Edge Service Name
+            </div>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>Edge Service Name</span></div>
               <input
+                style={textInputStyle}
                 value={cfg.edge_service_name}
                 onChange={(e) => setField("edge_service_name", e.target.value)}
                 placeholder="arshad-studio-edge-api"
               />
-            </label>
-            <label>
-              Python Worker Service Name
+            </div>
+            <div style={fieldBlockStyle}>
+              <div style={fieldTitleStyle}><span>Worker Service Name</span></div>
               <input
+                style={textInputStyle}
                 value={cfg.worker_service_name}
                 onChange={(e) => setField("worker_service_name", e.target.value)}
                 placeholder="arshad-studio-worker"
               />
-            </label>
+            </div>
           </div>
 
-          <label className="check" style={{ margin: "2px 0" }}>
+          <label className="check" style={{ margin: 0, fontSize: "0.81rem" }}>
             <input
               type="checkbox"
               checked={syncSecrets}
               onChange={(e) => setSyncSecrets(e.target.checked)}
             />
-            <span>Automatically sync credentials to Studio Vault, Supabase Edge &amp; GitHub Actions Secrets</span>
+            <span>Sync credentials to Studio Vault, Supabase Edge &amp; GitHub Actions Secrets</span>
           </label>
 
-          <div className="button-row" style={{ marginTop: "4px" }}>
-            <button type="submit" className="primary wide" disabled={Boolean(busyAction)}>
-              {busyAction === "save" ? "Saving & Syncing…" : "Save Traces & APM Configuration"}
-            </button>
-          </div>
-        </aside>
+          <button type="submit" className="primary wide" disabled={Boolean(busyAction)}>
+            {busyAction === "save" ? "Saving & Syncing…" : "Save Traces & APM Configuration"}
+          </button>
+        </div>
       </form>
 
-      {/* LIVE RECENT TRACE EXPORT LOG (EDGE + PYTHON WORKER) */}
-      <section className="panel" style={{ padding: "18px 20px" }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-            marginBottom: "12px",
-          }}
-        >
+      {/* LIVE EXPORT RECEIPTS TABLE */}
+      <section style={cardBoxStyle}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
           <div>
             <span className="section-label">3. LIVE OTLP EXPORT RECEIPTS (EDGE + GITHUB WORKER)</span>
-            <h3 style={{ margin: "3px 0 0" }}>Recent Exported Trace Batches ({exportLog.length})</h3>
+            <h3 style={{ margin: "2px 0 0", fontSize: "1.02rem" }}>Recent Exported Trace Batches ({exportLog.length})</h3>
           </div>
           {exportLog.length > 0 && (
             <button
@@ -595,15 +752,15 @@ export default function TracesConfigPage({
         </div>
 
         {exportLog.length > 0 ? (
-          <div className="table-scroll" style={{ maxHeight: "340px", overflowY: "auto" }}>
+          <div className="table-scroll" style={{ maxHeight: "320px", overflowY: "auto" }}>
             <table className="lm-table">
               <thead>
                 <tr>
                   <th>Time</th>
                   <th>Service</th>
-                  <th>Root Operation</th>
+                  <th>Operation</th>
                   <th>Spans</th>
-                  <th>LM Response</th>
+                  <th>LM Status</th>
                   <th>Trace ID</th>
                 </tr>
               </thead>
@@ -616,9 +773,7 @@ export default function TracesConfigPage({
                         {row.at && formatDate ? formatDate(row.at) : row.at || "—"}
                       </td>
                       <td>
-                        <span
-                          style={pillStyle(isWorker ? "ok" : "neutral")}
-                        >
+                        <span style={badgePill(isWorker ? "ok" : "neutral")}>
                           {row.service || (isWorker ? "arshad-studio-worker" : "arshad-studio-edge-api")}
                         </span>
                       </td>
@@ -626,26 +781,25 @@ export default function TracesConfigPage({
                       <td style={{ fontWeight: 700 }}>{row.spans ?? "—"}</td>
                       <td>
                         {row.ok ? (
-                          <span style={pillStyle("ok")}>✓ HTTP {row.status || 200}</span>
+                          <span style={badgePill("ok")}>✓ HTTP {row.status || 200}</span>
                         ) : (
-                          <span style={pillStyle("err")} title={row.error || ""}>
+                          <span style={badgePill("err")} title={row.error || ""}>
                             ✕ {String(row.error || `HTTP ${row.status || "Error"}`).slice(0, 56)}
                           </span>
                         )}
                       </td>
-                      <td style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.78rem" }}>
+                      <td>
                         {row.trace_id ? (
                           <button
                             type="button"
                             className="secondary compact-btn"
-                            style={{ padding: "2px 8px", fontSize: "0.75rem" }}
+                            style={{ padding: "3px 9px", fontSize: "0.75rem" }}
                             onClick={() => {
                               navigator.clipboard?.writeText(String(row.trace_id));
                               notify?.(`Copied Trace ID ${row.trace_id}`);
                             }}
-                            title="Click to copy full Trace ID"
                           >
-                            📋 {String(row.trace_id).slice(0, 14)}…
+                            Copy {String(row.trace_id).slice(0, 10)}…
                           </button>
                         ) : (
                           "—"
@@ -658,34 +812,21 @@ export default function TracesConfigPage({
             </table>
           </div>
         ) : (
-          <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-            No trace batches logged yet. Click <strong>📡 Test Edge + Worker Traces</strong> above or generate an AI Idea / Short video to watch live Edge and Python Worker trace receipts appear here!
+          <p className="muted" style={{ margin: 0, fontSize: "0.84rem" }}>
+            Click <strong>📡 Test Edge + Worker Traces</strong> above (or run an AI Idea / Short video) to watch live Edge and Python Worker trace exports appear here.
           </p>
         )}
       </section>
 
-      {/* MODULAR CODE ARCHITECTURE REFERENCE DRAWER */}
-      <details className="panel" style={{ padding: "14px 18px" }}>
-        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.88rem" }}>
-          ▸ Modular Code Architecture — Where Tracing Lives (Zero Core-Code Coupling)
+      {/* CLEAN ARCHITECTURE SUMMARY (NO DOUBLE ARROW!) */}
+      <details style={{ ...cardBoxStyle, padding: "14px 18px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.86rem" }}>
+          Modular Code Architecture — 3 Isolated Trace Files
         </summary>
-        <div style={{ marginTop: "12px", display: "grid", gap: "8px", fontSize: "0.83rem", lineHeight: 1.55 }}>
-          <div>
-            <strong>1. Edge API Tracing Module:</strong>{" "}
-            <code>myautomation/supabase/functions/admin-api/otel_lm.ts</code> — Isolated TypeScript module handling{" "}
-            <code>withEdgeTracing()</code>, Postgres/HTTP fetch spans, OTLP export, 429 retry, and these UI settings.{" "}
-            <code>index.ts</code> stays clean and delegates in 1 line.
-          </div>
-          <div>
-            <strong>2. Python Worker Tracing Module:</strong>{" "}
-            <code>myautomation/app/otel_lm.py</code> — Isolated Python module reading this exact UI config from Postgres{" "}
-            <code>state.lm_tracing_config</code> at runtime and auto-instrumenting Tavily, Groq/Gemini, Cloudflare Flux, ElevenLabs/Edge-TTS, FFmpeg, Cloudinary, and YouTube/Instagram uploads.
-          </div>
-          <div>
-            <strong>3. Dashboard UI Module:</strong>{" "}
-            <code>myautomation-dashboard/src/TracesConfig.jsx</code> — Isolated React component mounted at{" "}
-            <code>#/traces</code> (<strong>Traces &amp; APM</strong> menu) so <code>App.jsx</code> remains clean and modular.
-          </div>
+        <div style={{ marginTop: "10px", display: "grid", gap: "6px", fontSize: "0.82rem", lineHeight: 1.5 }}>
+          <div><strong>1. Supabase Edge:</strong> myautomation/supabase/functions/admin-api/otel_lm.ts</div>
+          <div><strong>2. Python Worker:</strong> myautomation/app/otel_lm.py</div>
+          <div><strong>3. Dashboard UI:</strong> myautomation-dashboard/src/TracesConfig.jsx</div>
         </div>
       </details>
     </div>
