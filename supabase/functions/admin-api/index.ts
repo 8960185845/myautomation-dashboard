@@ -6406,10 +6406,23 @@ async function syncSupabaseEdgeSecretsBatch(entries: Array<[string, string]>, st
   return { ok: true, synced: batch.map((x) => x.name), reason: "" };
 }
 
+function getUserSecretPrefix(user: any): string {
+  if (!user || String(user.role || "").toLowerCase() === "superadmin") return "";
+  const clean = String(user.username || "user").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return `${clean || "USER"}_`;
+}
+
 async function deleteEverywhereSecret(secretName: string, session: any, req: Request) {
-  requireSuperadmin(session);
-  const key = String(secretName || "").trim().toUpperCase();
+  const isSuper = session?.user?.role === "superadmin";
+  if (!isSuper && !(await hasRoleFeature(session, "Secrets")) && !(await hasRoleFeature(session, "Traces & APM"))) {
+    throw new Error("Secrets permission is required.");
+  }
+  const userPrefix = getUserSecretPrefix(session?.user);
+  let key = String(secretName || "").trim().toUpperCase();
   if (!key) throw new Error("Secret key name is required.");
+  if (!isSuper) {
+    if (!key.startsWith(userPrefix)) key = `${userPrefix}${key}`;
+  }
 
   const current = await getStoredApiKeys();
   delete current[key];
@@ -6449,7 +6462,11 @@ async function deleteEverywhereSecret(secretName: string, session: any, req: Req
 }
 
 async function saveProviderKeys(body: any, session: any, req: Request) {
-  requireSuperadmin(session);
+  const isSuper = session?.user?.role === "superadmin";
+  if (!isSuper && !(await hasRoleFeature(session, "Secrets")) && !(await hasRoleFeature(session, "Traces & APM"))) {
+    throw new Error("Secrets permission is required.");
+  }
+  const userPrefix = getUserSecretPrefix(session?.user);
   const current = await getStoredApiKeys();
   const syncedRow = await db.from("state").select("value").eq("key", "github_synced_key_names").maybeSingle();
   let syncedTracker = new Set<string>();
@@ -6470,7 +6487,10 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   }
 
   for (const [rawKey, rawVal] of Object.entries(body.keys || {})) {
-    const key = String(rawKey).trim().toUpperCase();
+    let key = String(rawKey).trim().toUpperCase();
+    if (!isSuper && userPrefix && !key.startsWith(userPrefix)) {
+      key = `${userPrefix}${key}`;
+    }
     if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(key) || typeof rawVal !== "string") continue;
     const trimmed = rawVal.trim();
     if (trimmed === "__CLEAR__") {
@@ -8302,6 +8322,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
 
       const classifyKey = (k: string): string => {
         if (FRIENDLY_META[k]) return FRIENDLY_META[k].category;
+        if (/LOGICMONITOR|OTEL_|DEPLOYMENT_ENVIRONMENT/i.test(k)) return "essential_api";
         if (/CLOUDFLARE|CF_API|CF_ACCOUNT|POLLINATIONS|UNSPLASH|GROQ|GEMINI|OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|LLM|FAL_KEY|HF_TOKEN|VIDEO/i.test(k)) return "ai_provider";
         if (/TAVILY|ELEVEN|CLOUDINARY|YOUTUBE|INSTAGRAM|TELEGRAM|WHATSAPP|BRAND_WATERMARK/i.test(k)) return "essential_api";
         if (/SUPABASE|DATABASE|POSTGRES|SB_|OTP_|SESSION_|CRON_|ADMIN_|ALLOWED_ORIGIN/i.test(k)) return "supabase";
@@ -8366,11 +8387,43 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
           };
         });
 
+      const viewerPrefix = getUserSecretPrefix(session?.user);
+      let visibleCatalog = catalog;
+      if (viewerPrefix) {
+        const userPrefixedExisting = catalog.filter((item) => item.keyName.startsWith(viewerPrefix));
+        const existingNames = new Set(userPrefixedExisting.map((x) => x.keyName));
+        const starterLmSlots = [
+          ["LOGICMONITOR_ACCOUNT", "LogicMonitor Account Subdomain"],
+          ["LOGICMONITOR_BEARER_TOKEN", "LogicMonitor Bearer Token"],
+          ["LOGICMONITOR_ACCESS_ID", "LogicMonitor LMv1 Access ID"],
+          ["LOGICMONITOR_ACCESS_KEY", "LogicMonitor LMv1 Access Key"],
+          ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "LogicMonitor OTLP Traces Endpoint"],
+          ["OTEL_SERVICE_NAMESPACE", "OTel Service Namespace"],
+          ["OTEL_SERVICE_NAME", "OTel Edge Service Name"],
+          ["OTEL_WORKER_SERVICE_NAME", "OTel Worker Service Name"],
+        ]
+          .filter(([base]) => !existingNames.has(`${viewerPrefix}${base}`))
+          .map(([base, lbl]) => ({
+            keyName: `${viewerPrefix}${base}`,
+            title: `@${session.user.username} · ${lbl}`,
+            category: "essential_api",
+            ok: false,
+            optional: true,
+            inStudio: false,
+            inSupabaseEnv: false,
+            inGithub: false,
+            locationLabel: "Not set",
+            updatedAt: "",
+          }));
+        visibleCatalog = [...userPrefixedExisting, ...starterLmSlots].sort((a, b) => a.keyName.localeCompare(b.keyName));
+      }
+
       return json({
-        secrets,
+        secrets: viewerPrefix ? {} : secrets,
         locations: {},
         details: {
-          __catalog: catalog,
+          __catalog: visibleCatalog,
+          __user_secret_prefix: viewerPrefix,
           __edge_sync_connected: liveEdge.apiConnected,
           __youtube_live_ok: youtubeLiveOk,
           __youtube_live_error: youtubeLiveError,
@@ -8429,7 +8482,6 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         session.user?.role || ""
       );
       if (
-        session.user?.role === "superadmin" &&
         otelRes?.keys_to_sync &&
         typeof otelRes.keys_to_sync === "object" &&
         Object.keys(otelRes.keys_to_sync).length > 0 &&
