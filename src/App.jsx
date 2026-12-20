@@ -11514,14 +11514,15 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
 
 function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
   const [roleMatrix, setRoleMatrix] = useState(() => readRolePermissionsMap());
+  const [savedRoleMatrix, setSavedRoleMatrix] = useState(() => readRolePermissionsMap());
   const [activeSubTab, setActiveSubTab] = useState("users"); // "users" | "roles"
-  const [expandedRole, setExpandedRole] = useState("operator");
+  const [expandedRole, setExpandedRole] = useState("");
+  const [savingRoleKey, setSavingRoleKey] = useState("");
   const [showCreateRoleModal, setShowCreateRoleModal] = useState(false);
   const [newRoleDraft, setNewRoleDraft] = useState({
     name: "",
     features: ["Overview", "History", "Analytics"],
   });
-  const [savingMatrix, setSavingMatrix] = useState(false);
 
   const empty = {
     display_name: "",
@@ -11571,6 +11572,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         callApi("list_users", {}, session),
         callApi("settings", {}, session),
       ]);
+      let latestRoles = null;
       if (uRes.status === "fulfilled" && uRes.value) {
         const u = uRes.value;
         setUsers(u.users || []);
@@ -11578,13 +11580,17 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         const resolvedTz = u.default_timezone || readPrefs().timezone;
         if (resolvedTz) setTzBulkValue(resolvedTz);
         if (u.role_permissions) {
-          setRoleMatrix(readRolePermissionsMap({ role_permissions: u.role_permissions }));
+          latestRoles = readRolePermissionsMap({ role_permissions: u.role_permissions });
         }
       } else if (uRes.status === "rejected") {
         notify(uRes.reason?.message || "Failed to load users.", "error");
       }
       if (setRes.status === "fulfilled" && setRes.value?.settings?.role_permissions) {
-        setRoleMatrix(readRolePermissionsMap(setRes.value.settings));
+        latestRoles = readRolePermissionsMap(setRes.value.settings);
+      }
+      if (latestRoles) {
+        setRoleMatrix(latestRoles);
+        setSavedRoleMatrix(latestRoles);
       }
     } catch (error) {
       notify(error.message, "error");
@@ -11597,23 +11603,39 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     load();
   }, [load, refreshTick]);
 
-  const persistRoleMatrix = async (nextMatrix, successMsg = "Saved role permissions!") => {
-    setSavingMatrix(true);
+  const isRoleDirty = (rk) => {
+    const a = [...(roleMatrix[rk] || [])].sort().join("|");
+    const b = [...(savedRoleMatrix[rk] || [])].sort().join("|");
+    return a !== b;
+  };
+
+  // Save a SINGLE role's changes without losing unsaved edits in other roles or touching unrelated state
+  const saveSingleRole = async (rk) => {
+    setSavingRoleKey(rk);
     try {
-      const res = await callApi("save_role_permissions", { role_permissions: nextMatrix }, session);
-      const savedMap = res?.role_permissions ? { ...DEFAULT_ROLE_PERMISSIONS, ...res.role_permissions } : nextMatrix;
-      localStorage.setItem("studio_role_permissions", JSON.stringify(savedMap));
-      setRoleMatrix(savedMap);
-      notify(res?.message || successMsg);
+      const payloadMatrix = {
+        ...savedRoleMatrix,
+        [rk]: Array.isArray(roleMatrix[rk]) && roleMatrix[rk].length > 0 ? roleMatrix[rk] : ["Overview"],
+      };
+      const res = await callApi("save_role_permissions", { role_permissions: payloadMatrix }, session);
+      const cleanSaved = res?.role_permissions ? { ...DEFAULT_ROLE_PERMISSIONS, ...res.role_permissions } : payloadMatrix;
+      localStorage.setItem("studio_role_permissions", JSON.stringify(cleanSaved));
+      setSavedRoleMatrix(cleanSaved);
+      setRoleMatrix((prev) => ({ ...prev, [rk]: cleanSaved[rk] || payloadMatrix[rk] }));
+      notify(`Saved features for "${rk}" role.`);
       onTimeoutUpdated?.();
-      await load();
-      return true;
     } catch (err) {
       notify(err.message, "error");
-      return false;
     } finally {
-      setSavingMatrix(false);
+      setSavingRoleKey("");
     }
+  };
+
+  const resetSingleRoleDraft = (rk) => {
+    setRoleMatrix((prev) => ({
+      ...prev,
+      [rk]: [...(savedRoleMatrix[rk] || DEFAULT_ROLE_PERMISSIONS[rk] || ["Overview"])],
+    }));
   };
 
   const toggleMatrixFeature = (roleKey, pageName) => {
@@ -11624,10 +11646,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     });
   };
 
-  const setMatrixAllOrMin = (roleKey, selectAll) => {
+  const setMatrixPreset = (roleKey, mode) => {
     setRoleMatrix((prev) => ({
       ...prev,
-      [roleKey]: selectAll ? [...ALL_STUDIO_FEATURES] : ["Overview"],
+      [roleKey]:
+        mode === "all"
+          ? [...ALL_STUDIO_FEATURES]
+          : mode === "readonly"
+          ? ["Overview", "History", "Analytics"]
+          : ["Overview"],
     }));
   };
 
@@ -11642,23 +11669,56 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
       notify("Superadmin is reserved.", "error");
       return;
     }
-    const feats = newRoleDraft.features.length > 0 ? newRoleDraft.features : ["Overview"];
-    const nextMatrix = { ...roleMatrix, [slug]: feats };
-    const ok = await persistRoleMatrix(nextMatrix, `Created role "${slug}" (${feats.length} features)!`);
-    if (ok) {
+    if (savedRoleMatrix[slug]) {
+      notify(`Role "${slug}" already exists — edit it directly in the list.`, "error");
+      return;
+    }
+    setSavingRoleKey("__create__");
+    try {
+      const feats = newRoleDraft.features.length > 0 ? newRoleDraft.features : ["Overview"];
+      const nextMatrix = { ...savedRoleMatrix, [slug]: feats };
+      const res = await callApi("save_role_permissions", { role_permissions: nextMatrix }, session);
+      const cleanSaved = res?.role_permissions ? { ...DEFAULT_ROLE_PERMISSIONS, ...res.role_permissions } : nextMatrix;
+      localStorage.setItem("studio_role_permissions", JSON.stringify(cleanSaved));
+      setSavedRoleMatrix(cleanSaved);
+      setRoleMatrix(cleanSaved);
       setShowCreateRoleModal(false);
       setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
       setExpandedRole(slug);
       setActiveSubTab("roles");
+      notify(`Created role "${slug}" (${feats.length} features)!`);
+      onTimeoutUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingRoleKey("");
     }
   };
 
   const handleDeleteRole = async (roleKey) => {
     if (["operator", "viewer"].includes(roleKey)) return;
     if (!confirm(`Delete custom role "${roleKey}"?`)) return;
-    const nextMatrix = { ...roleMatrix };
-    delete nextMatrix[roleKey];
-    await persistRoleMatrix(nextMatrix, `Removed role "${roleKey}".`);
+    setSavingRoleKey(roleKey);
+    try {
+      const nextMatrix = { ...savedRoleMatrix };
+      delete nextMatrix[roleKey];
+      const res = await callApi("save_role_permissions", { role_permissions: nextMatrix }, session);
+      const cleanSaved = res?.role_permissions ? { ...DEFAULT_ROLE_PERMISSIONS, ...res.role_permissions } : nextMatrix;
+      localStorage.setItem("studio_role_permissions", JSON.stringify(cleanSaved));
+      setSavedRoleMatrix(cleanSaved);
+      setRoleMatrix((prev) => {
+        const copy = { ...prev };
+        delete copy[roleKey];
+        return copy;
+      });
+      if (expandedRole === roleKey) setExpandedRole("");
+      notify(`Deleted custom role "${roleKey}".`);
+      onTimeoutUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingRoleKey("");
+    }
   };
 
   const deletedCount = users.filter((u) => u.is_deleted).length;
@@ -11875,14 +11935,14 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     cursor: "pointer",
   };
   const litePrimaryBtnStyle = {
-    background: "#1f2937",
-    border: "1px solid #1f2937",
+    background: "#111827",
+    border: "1px solid #111827",
     color: "#ffffff",
-    padding: "5px 12px",
-    borderRadius: "7px",
-    fontSize: "0.79rem",
+    padding: "5px 13px",
+    borderRadius: "8px",
+    fontSize: "0.8rem",
     fontWeight: 600,
-    height: "30px",
+    height: "32px",
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
@@ -11906,19 +11966,19 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
       <div
         className="span-two"
         style={{
-          padding: "9px 11px",
-          borderRadius: "8px",
+          padding: "10px 12px",
+          borderRadius: "9px",
           border: "1px solid var(--line, #dbe3f0)",
           background: "var(--surface-subtle, #f8fafc)",
           display: "grid",
-          gap: "7px",
+          gap: "8px",
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
           <span style={{ fontSize: "0.79rem", fontWeight: 600 }}>
             Features ({effectiveList.length}/{ALL_STUDIO_FEATURES.length})
             <span className="muted" style={{ fontWeight: 400, marginLeft: "6px" }}>
-              {useCustom ? "· Custom user override" : `· From "${roleName}" role`}
+              {useCustom ? "· Custom user override" : `· Inheriting "${roleName}" role`}
             </span>
           </span>
           <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
@@ -11926,7 +11986,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
               <button
                 type="button"
                 className="secondary compact-btn"
-                style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
+                style={{ padding: "2px 8px", fontSize: "0.72rem", height: "25px" }}
                 onClick={() => onToggleUseCustom(false, roleDefaults)}
               >
                 Reset to Role
@@ -11935,48 +11995,57 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             <button
               type="button"
               className="secondary compact-btn"
-              style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
+              style={{ padding: "2px 8px", fontSize: "0.72rem", height: "25px" }}
               onClick={onSelectAll}
             >
-              All
+              Select All
             </button>
             <button
               type="button"
               className="secondary compact-btn"
-              style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
+              style={{ padding: "2px 8px", fontSize: "0.72rem", height: "25px" }}
               onClick={onSelectMin}
             >
-              Min
+              Read-Only
             </button>
           </div>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+            gap: "6px",
+          }}
+        >
           {ALL_STUDIO_FEATURES.map((pg) => {
             const checked = effectiveList.includes(pg);
             return (
-              <button
+              <label
                 key={pg}
-                type="button"
-                onClick={() => onToggleFeature(pg, effectiveList)}
                 style={{
-                  padding: "3px 9px",
-                  borderRadius: "999px",
-                  fontSize: "0.74rem",
-                  fontWeight: checked ? 600 : 500,
-                  border: checked ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-                  background: checked ? "rgba(37, 99, 235, 0.11)" : "var(--surface, #fff)",
-                  color: checked ? "#1d4ed8" : "var(--muted, #64748b)",
-                  cursor: "pointer",
-                  height: "26px",
-                  display: "inline-flex",
+                  display: "flex",
+                  flexDirection: "row",
                   alignItems: "center",
-                  gap: "4px",
+                  gap: "7px",
+                  padding: "6px 9px",
+                  borderRadius: "7px",
+                  border: checked ? "1px solid rgba(37, 99, 235, 0.45)" : "1px solid var(--line, #e2e8f0)",
+                  background: checked ? "rgba(37, 99, 235, 0.07)" : "var(--surface, #fff)",
+                  fontSize: "0.76rem",
+                  fontWeight: checked ? 600 : 500,
+                  cursor: "pointer",
+                  margin: 0,
                 }}
               >
-                <span>{checked ? "✓" : "+"}</span>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => onToggleFeature(pg, effectiveList)}
+                  style={{ width: "14px", height: "14px", margin: 0, flexShrink: 0 }}
+                />
                 <span>{pg}</span>
-              </button>
+              </label>
             );
           })}
         </div>
@@ -11992,7 +12061,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
 
   return (
     <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "14px 16px" }}>
-      {/* CLEAN SINGLE TOP BAR: SUB-TABS ON LEFT · ONE CONTEXTUAL BUTTON ON RIGHT */}
+      {/* TOP BAR: ONLY `+ Create Role` ON ROLES TAB (NO TOP SAVE BUTTON!) AND `+ Add User` ON USERS TAB */}
       <div
         style={{
           display: "flex",
@@ -12001,7 +12070,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           flexWrap: "wrap",
           gap: "8px",
           paddingBottom: "10px",
-          marginBottom: "10px",
+          marginBottom: "12px",
           borderBottom: "1px solid var(--line, #e2e8f0)",
         }}
       >
@@ -12023,27 +12092,16 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </div>
 
         {activeSubTab === "roles" ? (
-          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-            <button
-              type="button"
-              style={litePrimaryBtnStyle}
-              onClick={() => {
-                setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
-                setShowCreateRoleModal(true);
-              }}
-            >
-              + Create Role
-            </button>
-            <button
-              type="button"
-              className="primary compact-btn"
-              style={{ height: "30px", fontSize: "0.79rem", padding: "0 12px" }}
-              disabled={savingMatrix}
-              onClick={() => persistRoleMatrix(roleMatrix)}
-            >
-              {savingMatrix ? "Saving…" : "Save Roles"}
-            </button>
-          </div>
+          <button
+            type="button"
+            style={litePrimaryBtnStyle}
+            onClick={() => {
+              setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
+              setShowCreateRoleModal(true);
+            }}
+          >
+            + Create Role
+          </button>
         ) : (
           <button
             type="button"
@@ -12064,134 +12122,328 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         )}
       </div>
 
+      {/* ROLES TAB: CLEAN ROLE CARDS WITH PER-ROLE `Save` AND `Delete Role` INSIDE EACH ROLE */}
       {activeSubTab === "roles" ? (
-        <div className="table-scroll">
-          <table className="lm-table">
-            <thead>
-              <tr>
-                <th style={{ width: "160px" }}>Role</th>
-                <th style={{ width: "90px" }}>Users</th>
-                <th>Assigned Features (Click pills to toggle)</th>
-                <th style={{ width: "145px", textAlign: "right" }}>Quick Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong style={{ fontSize: "0.83rem" }}>Superadmin</strong></td>
-                <td className="muted">{users.filter((u) => !u.is_deleted && u.role === "superadmin").length}</td>
-                <td>
-                  <span className="muted" style={{ fontSize: "0.78rem" }}>All {ALL_STUDIO_FEATURES.length} Studio features (Owner · Protected)</span>
-                </td>
-                <td style={{ textAlign: "right" }}><span className="gpt-role-chip">Locked</span></td>
-              </tr>
-              {Object.entries(roleMatrix).map(([rk, pages]) => {
-                const count = users.filter((u) => !u.is_deleted && String(u.role).toLowerCase() === rk).length;
-                const isBuiltIn = rk === "operator" || rk === "viewer";
-                const isOpen = expandedRole === rk;
-                return (
-                  <tr key={rk}>
-                    <td style={{ verticalAlign: "top", paddingTop: "10px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedRole(isOpen ? "" : rk)}
+        <div style={{ display: "grid", gap: "10px" }}>
+          {/* Superadmin Card (Protected Reference) */}
+          <div
+            style={{
+              padding: "12px 14px",
+              borderRadius: "10px",
+              border: "1px solid var(--line, #e2e8f0)",
+              background: "var(--surface-subtle, #f8fafc)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <strong style={{ fontSize: "0.88rem" }}>Superadmin</strong>
+              <span className="gpt-role-chip">
+                {users.filter((u) => !u.is_deleted && u.role === "superadmin").length} user
+              </span>
+              <span className="muted" style={{ fontSize: "0.79rem" }}>
+                Full access to all {ALL_STUDIO_FEATURES.length} Studio features
+              </span>
+            </div>
+            <span
+              style={{
+                fontSize: "0.74rem",
+                fontWeight: 600,
+                padding: "3px 9px",
+                borderRadius: "6px",
+                background: "rgba(15, 23, 42, 0.06)",
+                color: "var(--muted, #64748b)",
+              }}
+            >
+              System Owner · Protected
+            </span>
+          </div>
+
+          {/* Each Editable Role Card with Save & Delete Inside That Role */}
+          {Object.entries(roleMatrix).map(([rk, pages]) => {
+            const count = users.filter((u) => !u.is_deleted && String(u.role).toLowerCase() === rk).length;
+            const isBuiltIn = rk === "operator" || rk === "viewer";
+            const isOpen = expandedRole === rk;
+            const dirty = isRoleDirty(rk);
+            const isSavingThis = savingRoleKey === rk;
+
+            return (
+              <div
+                key={rk}
+                style={{
+                  borderRadius: "10px",
+                  border: dirty
+                    ? "1.5px solid #2563eb"
+                    : isOpen
+                    ? "1px solid var(--input-border, #cbd5e1)"
+                    : "1px solid var(--line, #e2e8f0)",
+                  background: "var(--surface, #ffffff)",
+                  overflow: "hidden",
+                }}
+              >
+                {/* Role Header Row */}
+                <div
+                  style={{
+                    padding: "11px 14px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                    background: isOpen ? "var(--surface-subtle, #f8fafc)" : "transparent",
+                    borderBottom: isOpen ? "1px solid var(--line, #e2e8f0)" : "none",
+                  }}
+                >
+                  <div
+                    style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", flex: 1, minWidth: "220px", cursor: "pointer" }}
+                    onClick={() => setExpandedRole(isOpen ? "" : rk)}
+                  >
+                    <strong style={{ fontSize: "0.9rem", textTransform: "capitalize" }}>{rk}</strong>
+                    <span className="gpt-role-chip">
+                      {(pages || []).length}/{ALL_STUDIO_FEATURES.length} features
+                    </span>
+                    <small className="muted" style={{ fontSize: "0.77rem" }}>
+                      {count} {count === 1 ? "user" : "users"}
+                    </small>
+                    {dirty && (
+                      <span
                         style={{
-                          background: "transparent",
-                          border: "none",
-                          padding: 0,
-                          fontWeight: 600,
-                          fontSize: "0.83rem",
-                          textTransform: "capitalize",
-                          cursor: "pointer",
-                          color: "inherit",
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                          padding: "2px 8px",
+                          borderRadius: "999px",
+                          background: "rgba(37, 99, 235, 0.12)",
+                          color: "#1d4ed8",
                         }}
                       >
-                        {isOpen ? "▾ " : "▸ "}
-                        {rk}
-                      </button>
-                    </td>
-                    <td className="muted" style={{ verticalAlign: "top", paddingTop: "10px" }}>{count}</td>
-                    <td>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
-                        {(isOpen ? ALL_STUDIO_FEATURES : pages || []).map((pg) => {
-                          const on = (pages || []).includes(pg);
-                          return (
-                            <button
-                              key={pg}
-                              type="button"
-                              onClick={() => toggleMatrixFeature(rk, pg)}
-                              title={on ? `Click to remove ${pg}` : `Click to grant ${pg}`}
-                              style={{
-                                padding: "2px 8px",
-                                borderRadius: "999px",
-                                fontSize: "0.73rem",
-                                fontWeight: on ? 600 : 400,
-                                border: on ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-                                background: on ? "rgba(37, 99, 235, 0.1)" : "transparent",
-                                color: on ? "#1d4ed8" : "var(--muted, #64748b)",
-                                cursor: "pointer",
-                              }}
-                            >
-                              {on ? `✓ ${pg}` : `+ ${pg}`}
-                            </button>
-                          );
-                        })}
-                        {!isOpen && (
-                          <button
-                            type="button"
-                            onClick={() => setExpandedRole(rk)}
+                        Unsaved changes
+                      </span>
+                    )}
+                    {!isOpen && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginLeft: "4px" }}>
+                        {(pages || []).slice(0, 6).map((pg) => (
+                          <span
+                            key={pg}
                             style={{
-                              padding: "2px 8px",
-                              borderRadius: "999px",
                               fontSize: "0.72rem",
-                              border: "1px dashed var(--line, #cbd5e1)",
-                              background: "transparent",
-                              color: "#2563eb",
-                              cursor: "pointer",
+                              padding: "2px 7px",
+                              borderRadius: "5px",
+                              background: "var(--surface-subtle, #f1f5f9)",
+                              border: "1px solid var(--line, #e2e8f0)",
+                              color: "var(--ink, #334155)",
                             }}
                           >
-                            Edit ({(pages || []).length}/{ALL_STUDIO_FEATURES.length})
-                          </button>
+                            {pg}
+                          </span>
+                        ))}
+                        {(pages || []).length > 6 && (
+                          <span className="muted" style={{ fontSize: "0.72rem", alignSelf: "center" }}>
+                            +{(pages || []).length - 6} more
+                          </span>
                         )}
                       </div>
-                    </td>
-                    <td style={{ textAlign: "right", verticalAlign: "top", paddingTop: "8px", whiteSpace: "nowrap" }}>
-                      <div style={{ display: "inline-flex", gap: "4px" }}>
+                    )}
+                  </div>
+
+                  {/* Per-Role Actions Right Inside the Role Header */}
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    {dirty && (
+                      <button
+                        type="button"
+                        onClick={() => saveSingleRole(rk)}
+                        disabled={isSavingThis}
+                        style={{
+                          height: "30px",
+                          padding: "0 12px",
+                          borderRadius: "7px",
+                          border: "1px solid #2563eb",
+                          background: "#2563eb",
+                          color: "#ffffff",
+                          fontSize: "0.77rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {isSavingThis ? "Saving…" : "Save Changes"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ height: "30px", padding: "0 11px", fontSize: "0.77rem" }}
+                      onClick={() => setExpandedRole(isOpen ? "" : rk)}
+                    >
+                      {isOpen ? "Close" : "Edit Permissions"}
+                    </button>
+                    {!isBuiltIn && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRole(rk)}
+                        disabled={isSavingThis}
+                        style={{
+                          height: "30px",
+                          padding: "0 11px",
+                          borderRadius: "7px",
+                          border: "1px solid rgba(220, 38, 38, 0.35)",
+                          background: "rgba(220, 38, 38, 0.07)",
+                          color: "#b91c1c",
+                          fontSize: "0.77rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Delete Role
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expanded Per-Role Feature Checkboxes + Dedicated Per-Role Save Footer */}
+                {isOpen && (
+                  <div style={{ padding: "12px 14px", display: "grid", gap: "12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                      <span className="muted" style={{ fontSize: "0.78rem" }}>
+                        Select which sidebar pages &amp; capabilities users with the <strong style={{ textTransform: "capitalize" }}>{rk}</strong> role can access:
+                      </span>
+                      <div style={{ display: "flex", gap: "6px" }}>
                         <button
                           type="button"
                           className="secondary compact-btn"
-                          style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
-                          onClick={() => {
-                            setExpandedRole(rk);
-                            setMatrixAllOrMin(rk, true);
+                          style={{ height: "26px", padding: "0 9px", fontSize: "0.73rem" }}
+                          onClick={() => setMatrixPreset(rk, "all")}
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ height: "26px", padding: "0 9px", fontSize: "0.73rem" }}
+                          onClick={() => setMatrixPreset(rk, "readonly")}
+                        >
+                          Read-Only Preset
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ height: "26px", padding: "0 9px", fontSize: "0.73rem" }}
+                          onClick={() => setMatrixPreset(rk, "min")}
+                        >
+                          Overview Only
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fill, minmax(165px, 1fr))",
+                        gap: "8px",
+                      }}
+                    >
+                      {ALL_STUDIO_FEATURES.map((pg) => {
+                        const on = (pages || []).includes(pg);
+                        return (
+                          <label
+                            key={pg}
+                            style={{
+                              display: "flex",
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: "8px",
+                              padding: "8px 10px",
+                              borderRadius: "8px",
+                              border: on ? "1px solid rgba(37, 99, 235, 0.45)" : "1px solid var(--line, #e2e8f0)",
+                              background: on ? "rgba(37, 99, 235, 0.06)" : "var(--surface-subtle, #f8fafc)",
+                              fontSize: "0.8rem",
+                              fontWeight: on ? 600 : 500,
+                              cursor: "pointer",
+                              margin: 0,
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              onChange={() => toggleMatrixFeature(rk, pg)}
+                              style={{ width: "15px", height: "15px", margin: 0, flexShrink: 0 }}
+                            />
+                            <span>{pg}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {/* Inside-Role Footer Bar: Save Role | Discard | Delete Role */}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                        paddingTop: "10px",
+                        borderTop: "1px solid var(--line, #e2e8f0)",
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                        <button
+                          type="button"
+                          onClick={() => saveSingleRole(rk)}
+                          disabled={isSavingThis || !dirty}
+                          style={{
+                            height: "33px",
+                            padding: "0 15px",
+                            borderRadius: "8px",
+                            border: dirty ? "1px solid #111827" : "1px solid var(--line, #cbd5e1)",
+                            background: dirty ? "#111827" : "var(--surface-subtle, #f1f5f9)",
+                            color: dirty ? "#ffffff" : "var(--muted, #94a3b8)",
+                            fontSize: "0.8rem",
+                            fontWeight: 600,
+                            cursor: dirty ? "pointer" : "not-allowed",
                           }}
                         >
-                          All
+                          {isSavingThis ? "Saving…" : dirty ? `Save "${rk}" Permissions` : "Saved"}
                         </button>
-                        <button
-                          type="button"
-                          className="secondary compact-btn"
-                          style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
-                          onClick={() => setMatrixAllOrMin(rk, false)}
-                        >
-                          Min
-                        </button>
-                        {!isBuiltIn && (
+                        {dirty && (
                           <button
                             type="button"
-                            className="danger compact-btn"
-                            style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
-                            onClick={() => handleDeleteRole(rk)}
+                            className="secondary compact-btn"
+                            style={{ height: "33px", padding: "0 12px", fontSize: "0.79rem" }}
+                            onClick={() => resetSingleRoleDraft(rk)}
                           >
-                            ×
+                            Discard Changes
                           </button>
                         )}
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+
+                      {!isBuiltIn && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRole(rk)}
+                          disabled={isSavingThis}
+                          style={{
+                            height: "33px",
+                            padding: "0 13px",
+                            borderRadius: "8px",
+                            border: "1px solid rgba(220, 38, 38, 0.4)",
+                            background: "rgba(220, 38, 38, 0.08)",
+                            color: "#b91c1c",
+                            fontSize: "0.79rem",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Delete "{rk}" Role
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <>
@@ -12369,7 +12621,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                             {u.role}
                           </span>
                           <small className="muted" title={effFeatures.join(", ")} style={{ fontSize: "0.72rem" }}>
-                            {u.role === "superadmin" ? "All 12" : `${effFeatures.length}${hasCustomList ? " custom" : ""}`}
+                            {u.role === "superadmin" ? "All 12" : `${effFeatures.length} features${hasCustomList ? " (custom)" : ""}`}
                           </small>
                         </div>
                       </td>
@@ -12452,28 +12704,35 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </>
       )}
 
-      {/* COMPACT CREATE ROLE MODAL (NO `<code>` INSIDE `<label>`!) */}
+      {/* CREATE CUSTOM ROLE MODAL */}
       {showCreateRoleModal && (
         <div className="modal-backdrop" onClick={() => setShowCreateRoleModal(false)}>
-          <div className="modal-card" style={{ maxWidth: "480px", width: "100%", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head" style={{ marginBottom: "10px" }}>
+          <div className="modal-card" style={{ maxWidth: "520px", width: "100%", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" style={{ marginBottom: "12px" }}>
               <h3 style={{ fontSize: "1rem", margin: 0 }}>Create Custom Role</h3>
               <button type="button" className="toast-close" onClick={() => setShowCreateRoleModal(false)}>×</button>
             </div>
-            <form onSubmit={handleCreateRoleSubmit} style={{ display: "grid", gap: "12px" }}>
-              <label style={{ fontSize: "0.82rem" }}>
-                Role Name
+            <form onSubmit={handleCreateRoleSubmit} style={{ display: "grid", gap: "14px" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <span style={{ fontSize: "0.81rem", fontWeight: 600 }}>Role Name</span>
                 <input
                   required
                   autoFocus
                   value={newRoleDraft.name}
                   onChange={(e) => setNewRoleDraft({ ...newRoleDraft, name: e.target.value })}
                   placeholder="e.g. editor, publisher, analyst"
+                  style={{
+                    height: "38px",
+                    padding: "7px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid var(--input-border, #cbd5e1)",
+                    fontSize: "0.85rem",
+                  }}
                 />
-              </label>
+              </div>
 
               <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                   <span style={{ fontSize: "0.81rem", fontWeight: 600 }}>
                     Allowed Features ({newRoleDraft.features.length}/{ALL_STUDIO_FEATURES.length})
                   </span>
@@ -12481,15 +12740,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "1px 8px", fontSize: "0.72rem", height: "24px" }}
+                      style={{ padding: "2px 8px", fontSize: "0.72rem", height: "25px" }}
                       onClick={() => setNewRoleDraft((d) => ({ ...d, features: [...ALL_STUDIO_FEATURES] }))}
                     >
-                      All
+                      Select All
                     </button>
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "1px 8px", fontSize: "0.72rem", height: "24px" }}
+                      style={{ padding: "2px 8px", fontSize: "0.72rem", height: "25px" }}
                       onClick={() => setNewRoleDraft((d) => ({ ...d, features: ["Overview"] }))}
                     >
                       Clear
@@ -12499,9 +12758,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
 
                 <div
                   style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: "6px",
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))",
+                    gap: "7px",
                     padding: "10px",
                     borderRadius: "9px",
                     border: "1px solid var(--line, #dbe3f0)",
@@ -12511,40 +12770,48 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   {ALL_STUDIO_FEATURES.map((pg) => {
                     const checked = newRoleDraft.features.includes(pg);
                     return (
-                      <button
+                      <label
                         key={pg}
-                        type="button"
-                        onClick={() =>
-                          setNewRoleDraft((d) => {
-                            const next = d.features.includes(pg)
-                              ? d.features.filter((x) => x !== pg)
-                              : [...d.features, pg];
-                            return { ...d, features: next.length ? next : ["Overview"] };
-                          })
-                        }
                         style={{
-                          padding: "4px 10px",
-                          borderRadius: "999px",
-                          fontSize: "0.75rem",
+                          display: "flex",
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: "7px",
+                          padding: "6px 9px",
+                          borderRadius: "7px",
+                          border: checked ? "1px solid rgba(37, 99, 235, 0.45)" : "1px solid var(--line, #e2e8f0)",
+                          background: checked ? "rgba(37, 99, 235, 0.07)" : "var(--surface, #fff)",
+                          fontSize: "0.77rem",
                           fontWeight: checked ? 600 : 500,
-                          border: checked ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-                          background: checked ? "rgba(37, 99, 235, 0.11)" : "var(--surface, #fff)",
-                          color: checked ? "#1d4ed8" : "var(--muted, #64748b)",
                           cursor: "pointer",
+                          margin: 0,
                         }}
                       >
-                        {checked ? `✓ ${pg}` : `+ ${pg}`}
-                      </button>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewRoleDraft((d) => {
+                              const next = d.features.includes(pg)
+                                ? d.features.filter((x) => x !== pg)
+                                : [...d.features, pg];
+                              return { ...d, features: next.length ? next : ["Overview"] };
+                            })
+                          }
+                          style={{ width: "14px", height: "14px", margin: 0, flexShrink: 0 }}
+                        />
+                        <span>{pg}</span>
+                      </label>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="button-row" style={{ marginTop: "4px" }}>
-                <button className="primary compact-btn" style={{ height: "34px", padding: "0 14px" }} disabled={savingMatrix}>
-                  {savingMatrix ? "Saving…" : "Create Role"}
+              <div className="button-row" style={{ marginTop: "2px" }}>
+                <button className="primary compact-btn" style={{ height: "35px", padding: "0 16px" }} disabled={savingRoleKey === "__create__"}>
+                  {savingRoleKey === "__create__" ? "Creating…" : "Create & Save Role"}
                 </button>
-                <button type="button" className="secondary compact-btn" style={{ height: "34px", padding: "0 12px" }} onClick={() => setShowCreateRoleModal(false)}>
+                <button type="button" className="secondary compact-btn" style={{ height: "35px", padding: "0 12px" }} onClick={() => setShowCreateRoleModal(false)}>
                   Cancel
                 </button>
               </div>
@@ -12553,7 +12820,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </div>
       )}
 
-      {/* COMPACT ADD USER MODAL */}
+      {/* ADD USER MODAL */}
       {showAddModal && (
         <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
           <div className="modal-card" style={{ maxWidth: "560px", width: "100%", maxHeight: "86vh", overflowY: "auto", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
@@ -12659,7 +12926,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </div>
       )}
 
-      {/* COMPACT EDIT USER MODAL */}
+      {/* EDIT USER MODAL */}
       {editUser && (
         <div className="modal-backdrop" onClick={() => setEditUser(null)}>
           <div className="modal-card" style={{ maxWidth: "560px", width: "100%", maxHeight: "86vh", overflowY: "auto", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
