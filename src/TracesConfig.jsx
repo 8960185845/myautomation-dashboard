@@ -4,7 +4,7 @@ const DEFAULT_CFG = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
-  mirror_worker_to_edge_service: false,
+  mirror_worker_to_edge_service: true,
   account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
@@ -237,12 +237,12 @@ export default function TracesConfigPage({
     ...(isSuperadmin && settings?.lm_tracing_config
       ? {
           ...settings.lm_tracing_config,
-          mirror_worker_to_edge_service: Boolean(settings.lm_tracing_config.mirror_worker_to_edge_service),
+          mirror_worker_to_edge_service: settings.lm_tracing_config.mirror_worker_to_edge_service !== false,
         }
       : {
           service_namespace: `${currentUsername}-media-studio`,
-          edge_service_name: `${currentUsername}-edge-api`,
-          worker_service_name: `${currentUsername}-worker`,
+          edge_service_name: "Edge",
+          worker_service_name: "Worker",
         }),
   }));
   const [resolved, setResolved] = useState({});
@@ -270,7 +270,7 @@ export default function TracesConfigPage({
             ...DEFAULT_CFG,
             ...prev,
             ...res.config,
-            mirror_worker_to_edge_service: Boolean(res.config.mirror_worker_to_edge_service),
+            mirror_worker_to_edge_service: res.config.mirror_worker_to_edge_service !== false,
             account: res.config.account || res?.resolved?.account || "",
           }));
         }
@@ -624,7 +624,9 @@ export default function TracesConfigPage({
                   const key = `${tid || idx}-${row.at || idx}`;
                   const open = expandedRow === key;
                   const breakdown = Array.isArray(row.span_breakdown) ? row.span_breakdown : [];
-                  const shownService = row.lm_service || row.service || (isW ? activeWorkerLmService : cfg.edge_service_name);
+                  const logicalName = row.service || (isW ? cfg.worker_service_name : cfg.edge_service_name);
+                  const indexedLm = row.lm_service || logicalName;
+                  const shownService = isW && indexedLm !== logicalName ? `${logicalName} → ${indexedLm}` : indexedLm;
 
                   const tr = (
                     <tr
@@ -930,7 +932,7 @@ export default function TracesConfigPage({
                 checked={Boolean(cfg.mirror_worker_to_edge_service)}
                 onChange={(e) => setField("mirror_worker_to_edge_service", e.target.checked)}
               />
-              <span>Merge Worker into Edge Service (Optional fallback)</span>
+              <span>Route Worker via Registered Edge Service in LM (Recommended — bypasses LM portal service quota cap)</span>
             </label>
           </div>
 
