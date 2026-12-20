@@ -2655,12 +2655,40 @@ function Login({ onLogin }) {
   const [credentials, setCredentials] = useState({ username: "", password: "" });
   const [nextPassword, setNextPassword] = useState({ password: "", confirm: "" });
 
-  const requestOtp = async () => {
+  const requestOtp = async (takeover = false) => {
     setBusy(true);
     setError("");
-    setConflict(null);
+    if (!takeover) setConflict(null);
     try {
-      const data = await callApi("request_otp", credentials);
+      const data = await callApi("request_otp", { ...credentials, takeover });
+      if (data?.direct_session_conflict) {
+        setConflict(data);
+        setChallenge("__direct_mfa_off__");
+        return;
+      }
+      if (data?.direct_login && data?.session_token) {
+        if (mode === "change") {
+          if (nextPassword.password !== nextPassword.confirm) throw new Error("New passwords do not match.");
+          await callApi(
+            "change_own_password",
+            { current_password: credentials.password, new_password: nextPassword.password },
+            data.session_token
+          );
+          await callApi("logout", {}, data.session_token);
+          setChallenge("");
+          setConflict(null);
+          setMode("login");
+          setCredentials({ username: credentials.username, password: "" });
+          setNextPassword({ password: "", confirm: "" });
+          setNotice("Password updated. Sign in with your new password.");
+          return;
+        }
+        if (data?.role_permissions) {
+          localStorage.setItem("studio_role_permissions", JSON.stringify(data.role_permissions));
+        }
+        onLogin(data.session_token, data.user, data.session_timeout_minutes || 15);
+        return;
+      }
       setChallenge(data.challenge_id);
       setNotice(`6-digit OTP sent instantly via ${data.delivered_via || "Telegram / WhatsApp"} (valid 15 min on this device).`);
     } catch (e) {
@@ -2829,7 +2857,7 @@ function Login({ onLogin }) {
               </>
             )}
             <button className="primary wide" disabled={busy}>
-              {busy ? "Sending OTP…" : PREVIEW ? "Open preview dashboard" : "Send Instant OTP"}
+              {busy ? "Signing in…" : PREVIEW ? "Open preview dashboard" : "Sign In"}
             </button>
             <button
               type="button"
@@ -2851,7 +2879,12 @@ function Login({ onLogin }) {
               {conflict.last_seen_at ? ` (Last active: ${formatDate(conflict.last_seen_at)})` : ""}
             </p>
             <div className="button-row">
-              <button type="button" className="primary" disabled={busy} onClick={() => submitOtpVerification(true)}>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => (challenge === "__direct_mfa_off__" ? requestOtp(true) : submitOtpVerification(true))}
+              >
                 {busy ? "Taking over…" : "Take over session"}
               </button>
               <button
@@ -3594,6 +3627,8 @@ function PasswordModal({ open, onClose, session, notify }) {
 
   if (!open) return null;
 
+  const currentUserMfaOff = readCachedUser()?.mfa_enabled === false;
+
   const requestOtpStep = async (e) => {
     e.preventDefault();
     if (own.new_password !== own.confirm) {
@@ -3602,6 +3637,20 @@ function PasswordModal({ open, onClose, session, notify }) {
     }
     setSaving(true);
     try {
+      if (currentUserMfaOff) {
+        await callApi(
+          "change_own_password",
+          {
+            current_password: own.current_password,
+            new_password: own.new_password,
+            require_otp: false,
+          },
+          session
+        );
+        notify("Password updated.");
+        onClose();
+        return;
+      }
       const res = await callApi(
         "request_password_otp",
         { current_password: own.current_password, new_password: own.new_password },
@@ -11478,6 +11527,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     username: "",
     password: "",
     role: "operator",
+    mfa_enabled: true,
     use_custom_features: false,
     custom_features: ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"],
     otp_channel: "telegram",
@@ -11708,6 +11758,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             user_id: editUser.id,
             display_name: editUser.display_name,
             role: editUser.role,
+            mfa_enabled: editUser.mfa_enabled !== false,
             custom_features:
               editUser.use_custom_features && Array.isArray(editUser.custom_features) && editUser.custom_features.length > 0
                 ? editUser.custom_features
@@ -11728,6 +11779,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           "update_user",
           {
             user_id: editUser.id,
+            mfa_enabled: editUser.mfa_enabled !== false,
             whatsapp_phone: editUser.whatsapp_phone,
             otp_channel: editUser.otp_channel,
             timezone: editUser.timezone,
@@ -12277,7 +12329,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   <th>Role &amp; Features</th>
                   <th>Last Login &amp; IP</th>
                   <th>Timeout &amp; TZ</th>
-                  <th>OTP Routing (TG / WhatsApp)</th>
+                  <th>MFA &amp; OTP Routing</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -12312,6 +12364,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                             setEditUser({
                               ...u,
                               active: u.active !== false,
+                              mfa_enabled: u.mfa_enabled !== false,
                               use_custom_features: hasCustomList,
                               custom_features: hasCustomList ? [...u.custom_features] : [...effFeatures],
                               telegram_chat_id: u.telegram_chat_id || "",
@@ -12374,7 +12427,23 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                         <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
                       </td>
                       <td style={{ fontSize: "0.83rem" }}>
-                        {u.otp_channel === "whatsapp" ? (
+                        {u.mfa_enabled === false ? (
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              padding: "2px 8px",
+                              borderRadius: "6px",
+                              fontSize: "0.75rem",
+                              fontWeight: 600,
+                              background: "rgba(245, 158, 11, 0.14)",
+                              color: "#b45309",
+                            }}
+                          >
+                            MFA Off (Username &amp; Password only)
+                          </span>
+                        ) : u.otp_channel === "whatsapp" ? (
                           <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
                         ) : u.otp_channel === "both" ? (
                           <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
@@ -12573,9 +12642,30 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     setForm((prev) => ({ ...prev, use_custom_features: true, custom_features: ["Overview", "History", "Analytics"] })),
                 })}
 
-                <label>
+                <label
+                  className="check span-two"
+                  style={{
+                    margin: "2px 0",
+                    padding: "10px 12px",
+                    borderRadius: "9px",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    background: "var(--surface-subtle, #f8fafc)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={form.mfa_enabled !== false}
+                    onChange={(e) => setForm({ ...form, mfa_enabled: e.target.checked })}
+                  />
+                  <span style={{ fontSize: "0.82rem" }}>
+                    <strong>Require MFA / OTP on Sign-In</strong> — Untick to allow this user to sign in with <strong>Username &amp; Password only</strong> (only Superadmin can change this; user cannot toggle it).
+                  </span>
+                </label>
+
+                <label style={{ opacity: form.mfa_enabled === false ? 0.5 : 1 }}>
                   OTP Verification Channel
-                  <select value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
+                  <select disabled={form.mfa_enabled === false} value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
                     <option value="telegram">Telegram (Personal ID or Admin Chat)</option>
                     <option value="whatsapp">WhatsApp (Free Meta Cloud / Dev Number)</option>
                     <option value="both">Both (Telegram + WhatsApp)</option>
@@ -12678,9 +12768,30 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     </label>
                   </>
                 )}
-                <label>
+                <label
+                  className="check span-two"
+                  style={{
+                    margin: "2px 0",
+                    padding: "10px 12px",
+                    borderRadius: "9px",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    background: "var(--surface-subtle, #f8fafc)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={editUser.mfa_enabled !== false}
+                    onChange={(e) => setEditUser({ ...editUser, mfa_enabled: e.target.checked })}
+                  />
+                  <span style={{ fontSize: "0.82rem" }}>
+                    <strong>Require MFA / OTP on Sign-In</strong> — Untick to turn off MFA for @{editUser.username} so <strong>Username &amp; Password alone</strong> is enough (managed strictly by Superadmin).
+                  </span>
+                </label>
+
+                <label style={{ opacity: editUser.mfa_enabled === false ? 0.5 : 1 }}>
                   OTP Channel
-                  <select value={editUser.otp_channel || "telegram"} onChange={(e) => setEditUser({ ...editUser, otp_channel: e.target.value })}>
+                  <select disabled={editUser.mfa_enabled === false} value={editUser.otp_channel || "telegram"} onChange={(e) => setEditUser({ ...editUser, otp_channel: e.target.value })}>
                     <option value="telegram">Telegram (Personal or Admin)</option>
                     <option value="whatsapp">WhatsApp (Meta Cloud / Dev)</option>
                     <option value="both">Both (Telegram + WhatsApp)</option>
