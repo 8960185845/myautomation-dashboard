@@ -104,9 +104,15 @@ const readRolePermissionsMap = (settingsObj = null) => {
   }
 };
 
-const getAllowedPagesForRole = (role, settingsObj = null) => {
-  const r = String(role || "viewer").toLowerCase();
+const getAllowedPagesForRole = (roleOrUser, settingsObj = null) => {
+  const userObj = roleOrUser && typeof roleOrUser === "object" ? roleOrUser : null;
+  const r = String((userObj ? userObj.role : roleOrUser) || "viewer").toLowerCase();
   if (r === "superadmin") return [...ALL_STUDIO_FEATURES];
+  const perUser = userObj?.custom_features || userObj?.effective_features;
+  if (Array.isArray(perUser) && perUser.length > 0) {
+    const cleanUserList = perUser.filter((p) => validPages.has(p));
+    if (cleanUserList.length > 0) return cleanUserList;
+  }
   const map = readRolePermissionsMap(settingsObj);
   const list = Array.isArray(map[r]) ? map[r].filter((p) => validPages.has(p)) : DEFAULT_ROLE_PERMISSIONS[r] || ["Overview"];
   return list.length > 0 ? list : ["Overview"];
@@ -2255,7 +2261,7 @@ const readPrefs = (forUser = null) => {
     const role = activeUser?.role || "";
     const userKey = activeUser?.username ? `studio_prefs_${activeUser.username.toLowerCase()}` : "studio_prefs";
     const parsed = JSON.parse(localStorage.getItem(userKey) || localStorage.getItem("studio_prefs") || "{}");
-    const allowed = role ? getAllowedPagesForRole(role) : Array.from(validPages);
+    const allowed = activeUser ? getAllowedPagesForRole(activeUser) : Array.from(validPages);
     const rawLanding = parsed.landingPage;
     return {
       timezone: parsed.timezone || activeUser?.timezone || "Asia/Kolkata",
@@ -2346,7 +2352,7 @@ const readCachedUser = () => {
 
 const readSavedPage = () => {
   const cachedUser = readCachedUser();
-  const allowed = cachedUser?.role ? getAllowedPagesForRole(cachedUser.role) : Array.from(validPages);
+  const allowed = cachedUser?.role ? getAllowedPagesForRole(cachedUser) : Array.from(validPages);
   const fromUrl = parseRouteFromHash();
   if (fromUrl?.page && allowed.includes(fromUrl.page)) return fromUrl.page;
   const prefsLanding = readPrefs(cachedUser).landingPage;
@@ -11457,110 +11463,23 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   );
 }
 
-function RolePermissionsEditor({ session, notify, onSaved }) {
-  const [matrix, setMatrix] = useState(() => readRolePermissionsMap());
-  const [newRole, setNewRole] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    callApi("settings", {}, session)
-      .then((r) => {
-        if (r?.settings?.role_permissions) setMatrix(readRolePermissionsMap(r.settings));
-      })
-      .catch(() => {});
-  }, [session]);
-
-  const togglePage = (roleKey, pageName) => {
-    setMatrix((prev) => {
-      const cur = Array.isArray(prev[roleKey]) ? prev[roleKey] : [];
-      const next = cur.includes(pageName) ? cur.filter((p) => p !== pageName) : [...cur, pageName];
-      return { ...prev, [roleKey]: next.length ? next : ["Overview"] };
-    });
-  };
-
-  const addRole = () => {
-    const slug = newRole.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (!slug || slug === "superadmin" || matrix[slug]) return;
-    setMatrix((prev) => ({ ...prev, [slug]: ["Overview", "History", "Analytics"] }));
-    setNewRole("");
-  };
-
-  const removeCustomRole = (slug) => {
-    if (["operator", "viewer"].includes(slug)) return;
-    setMatrix((prev) => {
-      const copy = { ...prev };
-      delete copy[slug];
-      return copy;
-    });
-  };
-
-  const save = async () => {
-    setBusy(true);
-    try {
-      const res = await callApi("save_role_permissions", { role_permissions: matrix }, session);
-      localStorage.setItem("studio_role_permissions", JSON.stringify(res.role_permissions || matrix));
-      notify(res.message || "Saved role-based feature permissions!");
-      onSaved?.();
-    } catch (err) {
-      notify(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <details style={{ margin: "10px 0 12px", padding: "11px 14px", borderRadius: "10px", border: "1px solid var(--line, #e2e8f0)", background: "var(--surface-subtle, #f8fafc)" }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.83rem" }}>
-        🛡️ Role-Based Feature Access Matrix (Assign specific pages &amp; features to each role)
-      </summary>
-      <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
-        {Object.entries(matrix).map(([roleKey, pages]) => (
-          <div key={roleKey} style={{ padding: "10px 12px", borderRadius: "9px", border: "1px solid var(--line, #e2e8f0)", background: "var(--surface, #fff)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-              <strong style={{ fontSize: "0.83rem", textTransform: "capitalize" }}>
-                Role: {roleKey} ({(pages || []).length} features enabled)
-              </strong>
-              {!["operator", "viewer"].includes(roleKey) && (
-                <button type="button" className="secondary compact-btn" style={{ fontSize: "0.73rem", padding: "2px 8px" }} onClick={() => removeCustomRole(roleKey)}>
-                  Remove Role
-                </button>
-              )}
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px" }}>
-              {ALL_STUDIO_FEATURES.map((pg) => (
-                <label key={pg} className="check" style={{ margin: 0, fontSize: "0.78rem" }}>
-                  <input type="checkbox" checked={(pages || []).includes(pg)} onChange={() => togglePage(roleKey, pg)} />
-                  <span>{pg}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        ))}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-            <input
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value)}
-              placeholder="New custom role (e.g. editor)…"
-              style={{ height: "32px", width: "215px", padding: "4px 10px", fontSize: "0.8rem", borderRadius: "7px" }}
-            />
-            <button type="button" className="secondary compact-btn" onClick={addRole}>+ Add Role</button>
-          </div>
-          <button type="button" className="primary compact-btn" disabled={busy} onClick={save}>
-            {busy ? "Saving…" : "Save Role Features"}
-          </button>
-        </div>
-      </div>
-    </details>
-  );
-}
-
 function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
+  const [roleMatrix, setRoleMatrix] = useState(() => readRolePermissionsMap());
+  const [activeSubTab, setActiveSubTab] = useState("users"); // "users" | "roles"
+  const [showCreateRoleModal, setShowCreateRoleModal] = useState(false);
+  const [newRoleDraft, setNewRoleDraft] = useState({
+    name: "",
+    features: ["Overview", "History", "Analytics"],
+  });
+  const [savingMatrix, setSavingMatrix] = useState(false);
+
   const empty = {
     display_name: "",
     username: "",
     password: "",
     role: "operator",
+    use_custom_features: false,
+    custom_features: ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"],
     otp_channel: "telegram",
     telegram_chat_id: "",
     whatsapp_phone: "",
@@ -11584,14 +11503,38 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
   const [tzBulkScope, setTzBulkScope] = useState("all");
   const [tzBulkValue, setTzBulkValue] = useState(() => readPrefs().timezone || "Asia/Kolkata");
 
+  const getRoleDefaultFeatures = useCallback(
+    (roleKey) => {
+      const r = String(roleKey || "viewer").toLowerCase();
+      if (r === "superadmin") return [...ALL_STUDIO_FEATURES];
+      const list = roleMatrix[r] || DEFAULT_ROLE_PERMISSIONS[r] || ["Overview"];
+      return Array.isArray(list) && list.length > 0 ? [...list] : ["Overview"];
+    },
+    [roleMatrix]
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const u = await callApi("list_users", {}, session);
-      setUsers(u.users || []);
-      setBulkMinutes(u.default_session_timeout_minutes || Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
-      const resolvedTz = u.default_timezone || readPrefs().timezone;
-      if (resolvedTz) setTzBulkValue(resolvedTz);
+      const [uRes, setRes] = await Promise.allSettled([
+        callApi("list_users", {}, session),
+        callApi("settings", {}, session),
+      ]);
+      if (uRes.status === "fulfilled" && uRes.value) {
+        const u = uRes.value;
+        setUsers(u.users || []);
+        setBulkMinutes(u.default_session_timeout_minutes || Math.max(5, Number(localStorage.getItem("admin_timeout_minutes") || 45)));
+        const resolvedTz = u.default_timezone || readPrefs().timezone;
+        if (resolvedTz) setTzBulkValue(resolvedTz);
+        if (u.role_permissions) {
+          setRoleMatrix(readRolePermissionsMap({ role_permissions: u.role_permissions }));
+        }
+      } else if (uRes.status === "rejected") {
+        notify(uRes.reason?.message || "Failed to load users.", "error");
+      }
+      if (setRes.status === "fulfilled" && setRes.value?.settings?.role_permissions) {
+        setRoleMatrix(readRolePermissionsMap(setRes.value.settings));
+      }
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -11602,6 +11545,69 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
   useEffect(() => {
     load();
   }, [load, refreshTick]);
+
+  const persistRoleMatrix = async (nextMatrix, successMsg = "Saved role permissions!") => {
+    setSavingMatrix(true);
+    try {
+      const res = await callApi("save_role_permissions", { role_permissions: nextMatrix }, session);
+      const savedMap = res?.role_permissions ? { ...DEFAULT_ROLE_PERMISSIONS, ...res.role_permissions } : nextMatrix;
+      localStorage.setItem("studio_role_permissions", JSON.stringify(savedMap));
+      setRoleMatrix(savedMap);
+      notify(res?.message || successMsg);
+      onTimeoutUpdated?.();
+      await load();
+      return true;
+    } catch (err) {
+      notify(err.message, "error");
+      return false;
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
+
+  const toggleMatrixFeature = (roleKey, pageName) => {
+    setRoleMatrix((prev) => {
+      const cur = Array.isArray(prev[roleKey]) ? prev[roleKey] : [];
+      const next = cur.includes(pageName) ? cur.filter((p) => p !== pageName) : [...cur, pageName];
+      return { ...prev, [roleKey]: next.length ? next : ["Overview"] };
+    });
+  };
+
+  const setMatrixAllOrMin = (roleKey, selectAll) => {
+    setRoleMatrix((prev) => ({
+      ...prev,
+      [roleKey]: selectAll ? [...ALL_STUDIO_FEATURES] : ["Overview"],
+    }));
+  };
+
+  const handleCreateRoleSubmit = async (e) => {
+    e.preventDefault();
+    const slug = newRoleDraft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!slug || slug.length < 2) {
+      notify("Enter a role name (at least 2 letters/numbers, e.g. editor, manager, reviewer).", "error");
+      return;
+    }
+    if (slug === "superadmin") {
+      notify("Superadmin is reserved and already has all features.", "error");
+      return;
+    }
+    const feats = newRoleDraft.features.length > 0 ? newRoleDraft.features : ["Overview"];
+    const nextMatrix = { ...roleMatrix, [slug]: feats };
+    const ok = await persistRoleMatrix(nextMatrix, `Created role "${slug}" with ${feats.length} feature(s)!`);
+    if (ok) {
+      setShowCreateRoleModal(false);
+      setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
+      setActiveSubTab("roles");
+    }
+  };
+
+  const handleDeleteRole = async (roleKey) => {
+    if (["operator", "viewer"].includes(roleKey)) return;
+    if (!confirm(`Delete custom role "${roleKey}"?`)) return;
+    const nextMatrix = { ...roleMatrix };
+    delete nextMatrix[roleKey];
+    await persistRoleMatrix(nextMatrix, `Removed custom role "${roleKey}".`);
+  };
 
   const deletedCount = users.filter((u) => u.is_deleted).length;
 
@@ -11668,10 +11674,20 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     e.preventDefault();
     setSaving(true);
     try {
-      await callApi("create_user", form, session);
-      setForm(empty);
+      const payload = {
+        ...form,
+        custom_features:
+          form.use_custom_features && Array.isArray(form.custom_features) && form.custom_features.length > 0
+            ? form.custom_features
+            : null,
+      };
+      await callApi("create_user", payload, session);
+      setForm({
+        ...empty,
+        custom_features: getRoleDefaultFeatures("operator"),
+      });
       setShowAddModal(false);
-      notify("User created successfully.");
+      notify("User created successfully with assigned features.");
       await load();
     } catch (error) {
       notify(error.message, "error");
@@ -11692,6 +11708,10 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             user_id: editUser.id,
             display_name: editUser.display_name,
             role: editUser.role,
+            custom_features:
+              editUser.use_custom_features && Array.isArray(editUser.custom_features) && editUser.custom_features.length > 0
+                ? editUser.custom_features
+                : null,
             telegram_chat_id: editUser.telegram_chat_id,
             whatsapp_phone: editUser.whatsapp_phone,
             otp_channel: editUser.otp_channel,
@@ -11720,7 +11740,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
         session
       );
-      notify(`Saved account & status for @${editUser.username}.`);
+      notify(`Saved account, role & feature permissions for @${editUser.username}.`);
       onTimeoutUpdated?.();
       setEditUser(null);
       setNewPass("");
@@ -11813,262 +11833,695 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     alignItems: "center",
     gap: "5px",
     boxShadow: "none",
+    cursor: "pointer",
   };
+
+  const renderFeatureSelectorBox = ({
+    roleName,
+    useCustom,
+    selectedFeatures,
+    onToggleUseCustom,
+    onToggleFeature,
+    onSelectAll,
+    onSelectMin,
+  }) => {
+    const roleDefaults = getRoleDefaultFeatures(roleName);
+    const effectiveList = useCustom ? selectedFeatures : roleDefaults;
+
+    return (
+      <div
+        className="span-two"
+        style={{
+          marginTop: "4px",
+          padding: "12px 14px",
+          borderRadius: "10px",
+          border: "1px solid var(--line, #dbe3f0)",
+          background: "var(--surface-subtle, #f8fafc)",
+          display: "grid",
+          gap: "10px",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <div>
+            <strong style={{ fontSize: "0.84rem", display: "block" }}>
+              Sidebar Tabs &amp; Feature Access ({effectiveList.length} of {ALL_STUDIO_FEATURES.length} enabled)
+            </strong>
+            <small className="muted" style={{ fontSize: "0.76rem" }}>
+              {useCustom
+                ? "Custom Individual Access: This user gets the exact features checked below."
+                : `Inheriting "${roleName}" role features. Check any box below (or toggle Custom) to customize just for this user.`}
+            </small>
+          </div>
+          <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+            <label className="check" style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(useCustom)}
+                onChange={(e) => onToggleUseCustom(e.target.checked, roleDefaults)}
+              />
+              <span>Custom individual features</span>
+            </label>
+            <button
+              type="button"
+              className="secondary compact-btn"
+              style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+              onClick={onSelectAll}
+            >
+              Select All
+            </button>
+            <button
+              type="button"
+              className="secondary compact-btn"
+              style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+              onClick={onSelectMin}
+            >
+              Read-Only Min
+            </button>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+            gap: "7px 12px",
+            padding: "10px",
+            borderRadius: "8px",
+            background: "var(--surface, #ffffff)",
+            border: "1px solid var(--line, #e2e8f0)",
+          }}
+        >
+          {ALL_STUDIO_FEATURES.map((pg) => {
+            const checked = effectiveList.includes(pg);
+            return (
+              <label key={pg} className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => onToggleFeature(pg, effectiveList)}
+                />
+                <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   if (loading && users.length === 0) {
     return <PageStructureSkeleton page="Users & roles" />;
   }
 
+  const roleKeys = Object.keys(roleMatrix);
+
   return (
     <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
-      <div className="lm-toolbar" style={{ gap: "8px" }}>
-        <div className="lm-filter-group" style={{ gap: "8px" }}>
-          <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
-            <span style={{ opacity: 0.55 }}>⌕</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.8rem" }} />
-          </div>
-          <div style={litePillStyle}>
-            <span className="muted" style={{ fontWeight: 500 }}>Roles:</span>
-            <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
-              <option value="all">All</option>
-              <option value="superadmin">Superadmin</option>
-              {Object.keys(readRolePermissionsMap()).map((rk) => (
-                <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
-              ))}
-            </select>
-          </div>
-          <div style={litePillStyle}>
-            <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
-            <select style={liteSelectStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="all">All</option>
-              <option value="active">Active</option>
-              <option value="suspended">Suspended</option>
-              {showDeleted && <option value="deleted">Deleted</option>}
-            </select>
-          </div>
-          <div style={litePillStyle}>
-            <span className="muted" style={{ fontWeight: 500 }}>OTP:</span>
-            <select style={liteSelectStyle} value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
-              <option value="all">All</option>
-              <option value="central">Admin Telegram</option>
-              <option value="personal">Personal TG / WA</option>
-              <option value="whatsapp">WhatsApp Enabled</option>
-            </select>
-          </div>
-          <label className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
-            <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
-            <span>Deleted ({deletedCount})</span>
-          </label>
-        </div>
-        <button type="button" style={litePrimaryBtnStyle} onClick={() => setShowAddModal(true)}>+ Add User</button>
-      </div>
-
-      <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "8px" }}>
-        <div className="lm-filter-group" style={{ gap: "8px", fontSize: "0.8rem" }}>
-          <span className="lm-filter-label" style={{ fontSize: "0.79rem" }}>Timeout:</span>
-          <div style={litePillStyle}>
-            <span className="muted" style={{ fontWeight: 500 }}>Apply:</span>
-            <select style={liteSelectStyle} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
-              <option value="all">All users (default)</option>
-              <option value="operator">All Operators</option>
-              <option value="viewer">All Viewers</option>
-            </select>
-          </div>
-          <input
-            type="number"
-            min="5"
-            max="720"
-            value={bulkMinutes}
-            onChange={(e) => setBulkMinutes(e.target.value)}
-            style={{ width: "68px", height: "32px", padding: "4px 8px", fontSize: "0.8rem", borderRadius: "7px" }}
-            aria-label="Session timeout in minutes"
-          />
-          <span className="muted" style={{ fontSize: "0.79rem" }}>min</span>
-          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimeout}>
-            Apply
-          </button>
-
-          <span className="lm-filter-label" style={{ marginLeft: "10px", fontSize: "0.79rem" }}>Timezone:</span>
-          <div style={litePillStyle}>
-            <span className="muted" style={{ fontWeight: 500 }}>Scope:</span>
-            <select style={liteSelectStyle} value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
-              <option value="all">All users</option>
-              <option value="operator">All Operators</option>
-              <option value="viewer">All Viewers</option>
-            </select>
-          </div>
-          <select
-            value={tzBulkValue}
-            onChange={(e) => setTzBulkValue(e.target.value)}
-            style={{ width: "auto", height: "32px", padding: "4px 8px", fontSize: "0.79rem", borderRadius: "7px" }}
-          >
-            {TIMEZONE_OPTIONS.map((tz) => (
-              <option value={tz.value} key={tz.value}>{tz.label}</option>
-            ))}
-          </select>
-          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimezone}>
-            Apply
-          </button>
-        </div>
-      </div>
-
-      <RolePermissionsEditor
-        session={session}
-        notify={notify}
-        onSaved={() => {
-          onTimeoutUpdated?.();
-          load();
+      {/* TOP SUB-TABS + ACTION BUTTONS ("Users" | "Roles & Feature Permissions" + "+ Create Role" + "+ Add User") */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
+          paddingBottom: "12px",
+          marginBottom: "12px",
+          borderBottom: "1px solid var(--line, #e2e8f0)",
         }}
-      />
+      >
+        <div className="lm-tabs" style={{ marginBottom: 0 }}>
+          <button
+            type="button"
+            className={activeSubTab === "users" ? "active" : ""}
+            onClick={() => setActiveSubTab("users")}
+          >
+            👤 Users ({users.filter((u) => showDeleted || !u.is_deleted).length})
+          </button>
+          <button
+            type="button"
+            className={activeSubTab === "roles" ? "active" : ""}
+            onClick={() => setActiveSubTab("roles")}
+          >
+            🛡️ Roles &amp; Feature Access ({roleKeys.length + 1} roles)
+          </button>
+        </div>
 
-      <div className="table-scroll">
-        <table className="lm-table">
-          <thead>
-            <tr>
-              <th style={{ width: "42px" }}>
-                <input
-                  type="checkbox"
-                  checked={visible.length > 0 && selectedIds.length === visible.length}
-                  onChange={(e) => setSelectedIds(e.target.checked ? visible.map((u) => u.id) : [])}
-                />
-              </th>
-              <th style={{ width: "68px" }}>Actions</th>
-              <th>Display Name</th>
-              <th>User Name</th>
-              <th>Role</th>
-              <th>Last Login & IP</th>
-              <th>Timeout &amp; TZ</th>
-              <th>OTP Routing (TG / WhatsApp)</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((u) => {
-              const isDeleted = Boolean(u.is_deleted);
-              const isActive = !isDeleted && u.active !== false;
-              const pillStatus = isDeleted ? "deleted" : isActive ? "active" : "suspended";
-              const pillLabel = isDeleted ? "Deleted" : isActive ? "Active" : "Suspended";
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className="secondary compact-btn"
+            style={{ height: "32px", fontSize: "0.8rem", fontWeight: 600, padding: "0 12px" }}
+            onClick={() => {
+              setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
+              setShowCreateRoleModal(true);
+            }}
+          >
+            + Create Role
+          </button>
+          <button
+            type="button"
+            style={litePrimaryBtnStyle}
+            onClick={() => {
+              setForm({
+                ...empty,
+                role: "operator",
+                use_custom_features: false,
+                custom_features: getRoleDefaultFeatures("operator"),
+              });
+              setShowAddModal(true);
+            }}
+          >
+            + Add User
+          </button>
+        </div>
+      </div>
 
-              return (
-                <tr key={u.id} style={{ opacity: isDeleted ? 0.62 : 1 }}>
-                  <td>
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(u.id)}
-                      onChange={(e) =>
-                        setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
-                      }
-                    />
-                  </td>
-                  <td>
+      {activeSubTab === "roles" ? (
+        <div style={{ display: "grid", gap: "14px" }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+              padding: "12px 14px",
+              borderRadius: "10px",
+              border: "1px solid var(--line, #dbe3f0)",
+              background: "var(--surface-subtle, #f8fafc)",
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: "0.9rem", display: "block" }}>
+                Role-Based Feature Permissions
+              </strong>
+              <small className="muted" style={{ fontSize: "0.79rem" }}>
+                Check or uncheck specific pages for any role below and click <strong>Save All Role Permissions</strong>, or click <strong>+ Create Role</strong> to create a brand-new custom role with individual checkboxes.
+              </small>
+            </div>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button
+                type="button"
+                className="secondary compact-btn"
+                onClick={() => setShowCreateRoleModal(true)}
+              >
+                + Create New Role
+              </button>
+              <button
+                type="button"
+                className="primary compact-btn"
+                disabled={savingMatrix}
+                onClick={() => persistRoleMatrix(roleMatrix)}
+              >
+                {savingMatrix ? "Saving…" : "Save All Role Permissions"}
+              </button>
+            </div>
+          </div>
+
+          {/* Built-in Superadmin Reference Card */}
+          <div
+            style={{
+              padding: "12px 14px",
+              borderRadius: "11px",
+              border: "1px solid var(--line, #e2e8f0)",
+              background: "var(--surface-subtle, #f8fafc)",
+              opacity: 0.85,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+              <strong style={{ fontSize: "0.86rem" }}>
+                👑 Superadmin (Full Studio Owner · {ALL_STUDIO_FEATURES.length} of {ALL_STUDIO_FEATURES.length} features locked ON)
+              </strong>
+              <span className="gpt-role-chip">Protected</span>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              {ALL_STUDIO_FEATURES.map((pg) => (
+                <span
+                  key={pg}
+                  style={{
+                    fontSize: "0.75rem",
+                    padding: "2px 8px",
+                    borderRadius: "6px",
+                    background: "var(--surface, #fff)",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    fontWeight: 500,
+                  }}
+                >
+                  ✓ {pg}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Editable Role Cards */}
+          {Object.entries(roleMatrix).map(([rk, pages]) => {
+            const assignedUsersCount = users.filter((u) => !u.is_deleted && String(u.role).toLowerCase() === rk).length;
+            const isBuiltIn = rk === "operator" || rk === "viewer";
+            return (
+              <div
+                key={rk}
+                style={{
+                  padding: "14px 16px",
+                  borderRadius: "11px",
+                  border: "1px solid var(--line, #dbe3f0)",
+                  background: "var(--surface, #ffffff)",
+                  display: "grid",
+                  gap: "10px",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "0.92rem", textTransform: "capitalize" }}>{rk}</strong>
+                    <span className="gpt-role-chip">{(pages || []).length} features</span>
+                    <small className="muted">{assignedUsersCount} user(s) assigned</small>
+                  </div>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      className="icon-action-btn"
-                      onClick={() => {
-                        setEditUser({
-                          ...u,
-                          active: u.active !== false,
-                          telegram_chat_id: u.telegram_chat_id || "",
-                          whatsapp_phone: u.whatsapp_phone || "",
-                          otp_channel: u.otp_channel || "telegram",
-                          timezone: u.timezone || "Asia/Kolkata",
-                          session_timeout_minutes: u.session_timeout_minutes || 15,
-                        });
-                        setNewPass("");
-                      }}
+                      className="secondary compact-btn"
+                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      onClick={() => setMatrixAllOrMin(rk, true)}
                     >
-                      ✎
+                      Select All
                     </button>
-                  </td>
-                  <td><strong style={{ fontWeight: 600 }}>{u.display_name || "—"}</strong></td>
-                  <td className="muted">@{u.username}</td>
-                  <td>
-                    <span
-                      className="gpt-role-chip"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        padding: "3px 9px",
-                        borderRadius: "6px",
-                        fontSize: "0.76rem",
-                        fontWeight: 500,
-                        textTransform: "capitalize",
-                        border: "1px solid var(--line, #e2e8f0)",
-                        background: "var(--surface-subtle, #f8fafc)",
-                      }}
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                      onClick={() => setMatrixAllOrMin(rk, false)}
                     >
-                      {u.role}
-                    </span>
-                  </td>
-                  <td>
-                    {u.last_login_at ? (
-                      <>
-                        <span style={{ fontWeight: 500 }}>{formatDate(u.last_login_at)}</span>
-                        <br />
-                        <small className="muted" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{u.last_login_ip || "—"}</small>
-                      </>
-                    ) : (
-                      <span className="muted">Never signed in</span>
+                      Clear to Overview
+                    </button>
+                    {!isBuiltIn && (
+                      <button
+                        type="button"
+                        className="danger compact-btn"
+                        style={{ padding: "3px 9px", fontSize: "0.75rem" }}
+                        onClick={() => handleDeleteRole(rk)}
+                      >
+                        Delete Role
+                      </button>
                     )}
-                  </td>
-                  <td>
-                    <span style={{ fontWeight: 500 }}>{u.session_timeout_minutes || 15}m</span>
-                    <br />
-                    <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
-                  </td>
-                  <td style={{ fontSize: "0.83rem" }}>
-                    {u.otp_channel === "whatsapp" ? (
-                      <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
-                    ) : u.otp_channel === "both" ? (
-                      <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
-                    ) : !u.otp_channel && u.role === "superadmin" ? (
-                      <span>Auto (Admin Telegram + Default Admin WA)</span>
-                    ) : u.telegram_chat_id ? (
-                      <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
-                    ) : (
-                      <span className="muted">Admin Telegram</span>
-                    )}
-                  </td>
-                  <td>
-                    <span
-                      className="gpt-status-chip"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        padding: "3px 9px",
-                        borderRadius: "999px",
-                        fontSize: "0.76rem",
-                        fontWeight: 500,
-                        border: "1px solid var(--line, #e2e8f0)",
-                      }}
-                    >
-                      <span
-                        className={`gpt-status-dot ${pillStatus}`}
-                        style={{
-                          width: "6px",
-                          height: "6px",
-                          borderRadius: "50%",
-                          background: pillStatus === "active" ? "#10a37f" : pillStatus === "deleted" ? "#ef4444" : "#9ca3af",
-                        }}
-                      />
-                      {pillLabel}
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-            {!loading && !visible.length && (
-              <tr>
-                <td colSpan="9" className="empty-state">No users match your filters.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                  </div>
+                </div>
 
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))",
+                    gap: "8px 12px",
+                    padding: "10px 12px",
+                    borderRadius: "9px",
+                    background: "var(--surface-subtle, #f8fafc)",
+                    border: "1px solid var(--line, #e2e8f0)",
+                  }}
+                >
+                  {ALL_STUDIO_FEATURES.map((pg) => {
+                    const checked = (pages || []).includes(pg);
+                    return (
+                      <label key={pg} className="check" style={{ margin: 0, fontSize: "0.8rem", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleMatrixFeature(rk, pg)}
+                        />
+                        <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="primary"
+              disabled={savingMatrix}
+              onClick={() => persistRoleMatrix(roleMatrix)}
+            >
+              {savingMatrix ? "Saving Role Permissions…" : "Save All Role Permissions"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="lm-toolbar" style={{ gap: "8px" }}>
+            <div className="lm-filter-group" style={{ gap: "8px" }}>
+              <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
+                <span style={{ opacity: 0.55 }}>⌕</span>
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.8rem" }} />
+              </div>
+              <div style={litePillStyle}>
+                <span className="muted" style={{ fontWeight: 500 }}>Roles:</span>
+                <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+                  <option value="all">All</option>
+                  <option value="superadmin">Superadmin</option>
+                  {roleKeys.map((rk) => (
+                    <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
+                  ))}
+                </select>
+              </div>
+              <div style={litePillStyle}>
+                <span className="muted" style={{ fontWeight: 500 }}>Status:</span>
+                <select style={liteSelectStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <option value="all">All</option>
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended</option>
+                  {showDeleted && <option value="deleted">Deleted</option>}
+                </select>
+              </div>
+              <div style={litePillStyle}>
+                <span className="muted" style={{ fontWeight: 500 }}>OTP:</span>
+                <select style={liteSelectStyle} value={otpFilter} onChange={(e) => setOtpFilter(e.target.value)}>
+                  <option value="all">All</option>
+                  <option value="central">Admin Telegram</option>
+                  <option value="personal">Personal TG / WA</option>
+                  <option value="whatsapp">WhatsApp Enabled</option>
+                </select>
+              </div>
+              <label className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
+                <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
+                <span>Deleted ({deletedCount})</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "8px" }}>
+            <div className="lm-filter-group" style={{ gap: "8px", fontSize: "0.8rem" }}>
+              <span className="lm-filter-label" style={{ fontSize: "0.79rem" }}>Timeout:</span>
+              <div style={litePillStyle}>
+                <span className="muted" style={{ fontWeight: 500 }}>Apply:</span>
+                <select style={liteSelectStyle} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
+                  <option value="all">All users (default)</option>
+                  {roleKeys.map((rk) => (
+                    <option value={rk} key={rk}>All {rk.charAt(0).toUpperCase() + rk.slice(1)}s</option>
+                  ))}
+                </select>
+              </div>
+              <input
+                type="number"
+                min="5"
+                max="720"
+                value={bulkMinutes}
+                onChange={(e) => setBulkMinutes(e.target.value)}
+                style={{ width: "68px", height: "32px", padding: "4px 8px", fontSize: "0.8rem", borderRadius: "7px" }}
+                aria-label="Session timeout in minutes"
+              />
+              <span className="muted" style={{ fontSize: "0.79rem" }}>min</span>
+              <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimeout}>
+                Apply
+              </button>
+
+              <span className="lm-filter-label" style={{ marginLeft: "10px", fontSize: "0.79rem" }}>Timezone:</span>
+              <div style={litePillStyle}>
+                <span className="muted" style={{ fontWeight: 500 }}>Scope:</span>
+                <select style={liteSelectStyle} value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
+                  <option value="all">All users</option>
+                  {roleKeys.map((rk) => (
+                    <option value={rk} key={rk}>All {rk.charAt(0).toUpperCase() + rk.slice(1)}s</option>
+                  ))}
+                </select>
+              </div>
+              <select
+                value={tzBulkValue}
+                onChange={(e) => setTzBulkValue(e.target.value)}
+                style={{ width: "auto", height: "32px", padding: "4px 8px", fontSize: "0.79rem", borderRadius: "7px" }}
+              >
+                {TIMEZONE_OPTIONS.map((tz) => (
+                  <option value={tz.value} key={tz.value}>{tz.label}</option>
+                ))}
+              </select>
+              <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimezone}>
+                Apply
+              </button>
+            </div>
+          </div>
+
+          <div className="table-scroll" style={{ marginTop: "10px" }}>
+            <table className="lm-table">
+              <thead>
+                <tr>
+                  <th style={{ width: "42px" }}>
+                    <input
+                      type="checkbox"
+                      checked={visible.length > 0 && selectedIds.length === visible.length}
+                      onChange={(e) => setSelectedIds(e.target.checked ? visible.map((u) => u.id) : [])}
+                    />
+                  </th>
+                  <th style={{ width: "68px" }}>Actions</th>
+                  <th>Display Name</th>
+                  <th>User Name</th>
+                  <th>Role &amp; Features</th>
+                  <th>Last Login &amp; IP</th>
+                  <th>Timeout &amp; TZ</th>
+                  <th>OTP Routing (TG / WhatsApp)</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((u) => {
+                  const isDeleted = Boolean(u.is_deleted);
+                  const isActive = !isDeleted && u.active !== false;
+                  const pillStatus = isDeleted ? "deleted" : isActive ? "active" : "suspended";
+                  const pillLabel = isDeleted ? "Deleted" : isActive ? "Active" : "Suspended";
+                  const hasCustomList = Array.isArray(u.custom_features) && u.custom_features.length > 0;
+                  const effFeatures = Array.isArray(u.effective_features) && u.effective_features.length > 0
+                    ? u.effective_features
+                    : getRoleDefaultFeatures(u.role);
+
+                  return (
+                    <tr key={u.id} style={{ opacity: isDeleted ? 0.62 : 1 }}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(u.id)}
+                          onChange={(e) =>
+                            setSelectedIds(e.target.checked ? [...selectedIds, u.id] : selectedIds.filter((id) => id !== u.id))
+                          }
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          title="Edit role, individual features, status & OTP"
+                          onClick={() => {
+                            setEditUser({
+                              ...u,
+                              active: u.active !== false,
+                              use_custom_features: hasCustomList,
+                              custom_features: hasCustomList ? [...u.custom_features] : [...effFeatures],
+                              telegram_chat_id: u.telegram_chat_id || "",
+                              whatsapp_phone: u.whatsapp_phone || "",
+                              otp_channel: u.otp_channel || "telegram",
+                              timezone: u.timezone || "Asia/Kolkata",
+                              session_timeout_minutes: u.session_timeout_minutes || 15,
+                            });
+                            setNewPass("");
+                          }}
+                        >
+                          ✎
+                        </button>
+                      </td>
+                      <td><strong style={{ fontWeight: 600 }}>{u.display_name || "—"}</strong></td>
+                      <td className="muted">@{u.username}</td>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span
+                            className="gpt-role-chip"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              padding: "3px 9px",
+                              borderRadius: "6px",
+                              fontSize: "0.76rem",
+                              fontWeight: 600,
+                              textTransform: "capitalize",
+                              border: "1px solid var(--line, #e2e8f0)",
+                              background: "var(--surface-subtle, #f8fafc)",
+                            }}
+                          >
+                            {u.role}
+                          </span>
+                          <small
+                            className="muted"
+                            title={effFeatures.join(", ")}
+                            style={{ fontSize: "0.73rem", cursor: "help" }}
+                          >
+                            {u.role === "superadmin"
+                              ? "All 12 features"
+                              : `${effFeatures.length} features${hasCustomList ? " (Custom)" : ""}`}
+                          </small>
+                        </div>
+                      </td>
+                      <td>
+                        {u.last_login_at ? (
+                          <>
+                            <span style={{ fontWeight: 500 }}>{formatDate(u.last_login_at)}</span>
+                            <br />
+                            <small className="muted" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{u.last_login_ip || "—"}</small>
+                          </>
+                        ) : (
+                          <span className="muted">Never signed in</span>
+                        )}
+                      </td>
+                      <td>
+                        <span style={{ fontWeight: 500 }}>{u.session_timeout_minutes || 15}m</span>
+                        <br />
+                        <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
+                      </td>
+                      <td style={{ fontSize: "0.83rem" }}>
+                        {u.otp_channel === "whatsapp" ? (
+                          <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
+                        ) : u.otp_channel === "both" ? (
+                          <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
+                        ) : !u.otp_channel && u.role === "superadmin" ? (
+                          <span>Auto (Admin Telegram + Default Admin WA)</span>
+                        ) : u.telegram_chat_id ? (
+                          <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
+                        ) : (
+                          <span className="muted">Admin Telegram</span>
+                        )}
+                      </td>
+                      <td>
+                        <span
+                          className="gpt-status-chip"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            padding: "3px 9px",
+                            borderRadius: "999px",
+                            fontSize: "0.76rem",
+                            fontWeight: 500,
+                            border: "1px solid var(--line, #e2e8f0)",
+                          }}
+                        >
+                          <span
+                            className={`gpt-status-dot ${pillStatus}`}
+                            style={{
+                              width: "6px",
+                              height: "6px",
+                              borderRadius: "50%",
+                              background: pillStatus === "active" ? "#10a37f" : pillStatus === "deleted" ? "#ef4444" : "#9ca3af",
+                            }}
+                          />
+                          {pillLabel}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!loading && !visible.length && (
+                  <tr>
+                    <td colSpan="9" className="empty-state">No users match your filters.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {/* MODAL 1: CREATE NEW CUSTOM ROLE WITH INDIVIDUAL FEATURE CHECKBOXES */}
+      {showCreateRoleModal && (
+        <div className="modal-backdrop" onClick={() => setShowCreateRoleModal(false)}>
+          <div className="modal-card" style={{ maxWidth: "600px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>🛡️ Create Custom Role</h3>
+              <button type="button" className="toast-close" onClick={() => setShowCreateRoleModal(false)}>×</button>
+            </div>
+            <form onSubmit={handleCreateRoleSubmit}>
+              <label>
+                Role name (e.g. <code>editor</code>, <code>publisher</code>, <code>analyst</code>)
+                <input
+                  required
+                  autoFocus
+                  value={newRoleDraft.name}
+                  onChange={(e) => setNewRoleDraft({ ...newRoleDraft, name: e.target.value })}
+                  placeholder="Enter role name…"
+                />
+              </label>
+
+              <div style={{ marginTop: "12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+                  <strong style={{ fontSize: "0.85rem" }}>
+                    Select Individual Features for this Role ({newRoleDraft.features.length} selected)
+                  </strong>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                      onClick={() => setNewRoleDraft((d) => ({ ...d, features: [...ALL_STUDIO_FEATURES] }))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                      onClick={() => setNewRoleDraft((d) => ({ ...d, features: ["Overview"] }))}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(155px, 1fr))",
+                    gap: "8px 12px",
+                    padding: "12px",
+                    borderRadius: "10px",
+                    border: "1px solid var(--line, #dbe3f0)",
+                    background: "var(--surface-subtle, #f8fafc)",
+                  }}
+                >
+                  {ALL_STUDIO_FEATURES.map((pg) => {
+                    const checked = newRoleDraft.features.includes(pg);
+                    return (
+                      <label key={pg} className="check" style={{ margin: 0, fontSize: "0.81rem", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewRoleDraft((d) => {
+                              const next = d.features.includes(pg)
+                                ? d.features.filter((x) => x !== pg)
+                                : [...d.features, pg];
+                              return { ...d, features: next.length ? next : ["Overview"] };
+                            })
+                          }
+                        />
+                        <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="button-row form-actions-row" style={{ marginTop: "16px" }}>
+                <button className="primary" disabled={savingMatrix}>
+                  {savingMatrix ? "Creating Role…" : "Create Role & Save Features"}
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowCreateRoleModal(false)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: CREATE USER (WITH ROLE PICKER + INDIVIDUAL FEATURE CHECKBOXES) */}
       {showAddModal && (
         <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxWidth: "660px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <h3>Create dashboard user</h3>
               <button type="button" className="toast-close" onClick={() => setShowAddModal(false)}>×</button>
@@ -12080,12 +12533,46 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                 <label>Initial password (12+ chars)<input required type="password" minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
                 <label>
                   Role
-                  <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                    {Object.keys(readRolePermissionsMap()).map((rk) => (
+                  <select
+                    value={form.role}
+                    onChange={(e) => {
+                      const nextR = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        role: nextR,
+                        custom_features: prev.use_custom_features ? prev.custom_features : getRoleDefaultFeatures(nextR),
+                      }));
+                    }}
+                  >
+                    {roleKeys.map((rk) => (
                       <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
                     ))}
                   </select>
                 </label>
+
+                {renderFeatureSelectorBox({
+                  roleName: form.role,
+                  useCustom: form.use_custom_features,
+                  selectedFeatures: form.custom_features,
+                  onToggleUseCustom: (checked, roleDefs) =>
+                    setForm((prev) => ({ ...prev, use_custom_features: checked, custom_features: [...roleDefs] })),
+                  onToggleFeature: (pg, currentEffective) =>
+                    setForm((prev) => {
+                      const next = currentEffective.includes(pg)
+                        ? currentEffective.filter((x) => x !== pg)
+                        : [...currentEffective, pg];
+                      return {
+                        ...prev,
+                        use_custom_features: true,
+                        custom_features: next.length ? next : ["Overview"],
+                      };
+                    }),
+                  onSelectAll: () =>
+                    setForm((prev) => ({ ...prev, use_custom_features: true, custom_features: [...ALL_STUDIO_FEATURES] })),
+                  onSelectMin: () =>
+                    setForm((prev) => ({ ...prev, use_custom_features: true, custom_features: ["Overview", "History", "Analytics"] })),
+                })}
+
                 <label>
                   OTP Verification Channel
                   <select value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
@@ -12120,9 +12607,10 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </div>
       )}
 
+      {/* MODAL 3: EDIT USER (WITH ROLE PICKER + INDIVIDUAL FEATURE CHECKBOXES) */}
       {editUser && (
         <div className="modal-backdrop" onClick={() => setEditUser(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxWidth: "660px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <h3>Manage user @{editUser.username}</h3>
               <button type="button" className="toast-close" onClick={() => setEditUser(null)}>×</button>
@@ -12134,12 +12622,46 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
                     <label>
                       Role
-                      <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
-                        {Object.keys(readRolePermissionsMap()).map((rk) => (
+                      <select
+                        value={editUser.role}
+                        onChange={(e) => {
+                          const nextR = e.target.value;
+                          setEditUser((prev) => ({
+                            ...prev,
+                            role: nextR,
+                            custom_features: prev.use_custom_features ? prev.custom_features : getRoleDefaultFeatures(nextR),
+                          }));
+                        }}
+                      >
+                        {roleKeys.map((rk) => (
                           <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
                         ))}
                       </select>
                     </label>
+
+                    {renderFeatureSelectorBox({
+                      roleName: editUser.role,
+                      useCustom: editUser.use_custom_features,
+                      selectedFeatures: editUser.custom_features || getRoleDefaultFeatures(editUser.role),
+                      onToggleUseCustom: (checked, roleDefs) =>
+                        setEditUser((prev) => ({ ...prev, use_custom_features: checked, custom_features: [...roleDefs] })),
+                      onToggleFeature: (pg, currentEffective) =>
+                        setEditUser((prev) => {
+                          const next = currentEffective.includes(pg)
+                            ? currentEffective.filter((x) => x !== pg)
+                            : [...currentEffective, pg];
+                          return {
+                            ...prev,
+                            use_custom_features: true,
+                            custom_features: next.length ? next : ["Overview"],
+                          };
+                        }),
+                      onSelectAll: () =>
+                        setEditUser((prev) => ({ ...prev, use_custom_features: true, custom_features: [...ALL_STUDIO_FEATURES] })),
+                      onSelectMin: () =>
+                        setEditUser((prev) => ({ ...prev, use_custom_features: true, custom_features: ["Overview", "History", "Analytics"] })),
+                    })}
+
                     <label className="span-two">
                       Account status
                       <select
@@ -12147,7 +12669,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                         onChange={(e) => setEditUser({ ...editUser, active: e.target.value === "active" })}
                       >
                         <option value="active">Active</option>
-                        <option value="suspended">Suspended (Blocks login & revokes active session)</option>
+                        <option value="suspended">Suspended (Blocks login &amp; revokes active session)</option>
                       </select>
                     </label>
                     <label className="span-two">
@@ -12601,8 +13123,8 @@ function StudioAppInner() {
   const deadlineRef = useRef(Date.now() + cachedTimeoutMins * 60 * 1000);
 
   const navigateTo = useCallback((nextPage, subTab = "") => {
-    const currentRole = store.user?.role || readCachedUser()?.role || "";
-    const allowedNow = currentRole ? getAllowedPagesForRole(currentRole) : Array.from(validPages);
+    const currentUser = store.user || readCachedUser();
+    const allowedNow = currentUser?.role ? getAllowedPagesForRole(currentUser, store.settings) : Array.from(validPages);
     const targetPage = allowedNow.includes(nextPage) ? nextPage : (allowedNow[0] || "Overview");
     setPage((prev) => {
       if (prev !== targetPage) {
@@ -12623,7 +13145,7 @@ function StudioAppInner() {
       window.history.pushState(null, "", nextHref);
     }
     setMenu(false);
-  }, [store.user?.role]);
+  }, [store.user, store.settings]);
 
   useEffect(() => {
     // Ensure initial URL always shows the dedicated section hash path and syncs Back/Forward/New Tab
@@ -12634,8 +13156,8 @@ function StudioAppInner() {
     const onHashChange = () => {
       const parsed = parseRouteFromHash();
       if (parsed?.page) {
-        const cachedRole = readCachedUser()?.role || "";
-        const allowedForHash = cachedRole ? getAllowedPagesForRole(cachedRole) : Array.from(validPages);
+        const cachedU = readCachedUser();
+        const allowedForHash = cachedU?.role ? getAllowedPagesForRole(cachedU) : Array.from(validPages);
         if (!allowedForHash.includes(parsed.page)) {
           const safeFallback = allowedForHash[0] || "Overview";
           setPage(safeFallback);
@@ -12701,7 +13223,7 @@ function StudioAppInner() {
 
   const savePrefs = (nextPrefs) => {
     const activeUser = store.user || readCachedUser();
-    const allowed = getAllowedPagesForRole(activeUser?.role || "viewer");
+    const allowed = getAllowedPagesForRole(activeUser || "viewer", store.settings);
     const safeLanding = allowed.includes(nextPrefs?.landingPage) ? nextPrefs.landingPage : (allowed[0] || "Overview");
     const cleanPrefs = {
       timezone: nextPrefs?.timezone || "Asia/Kolkata",
@@ -12723,7 +13245,7 @@ function StudioAppInner() {
   const login = (token, user, timeoutMins = 15) => {
     localStorage.setItem("admin_session", token);
     if (user) localStorage.setItem("admin_user", JSON.stringify(user));
-    const allowedForUser = getAllowedPagesForRole(user?.role || "viewer");
+    const allowedForUser = getAllowedPagesForRole(user || "viewer");
     const latestPrefs = readPrefs(user);
     if (!allowedForUser.includes(latestPrefs.landingPage)) {
       latestPrefs.landingPage = allowedForUser[0] || "Overview";
@@ -12822,7 +13344,7 @@ function StudioAppInner() {
         if (byAction.me?.user) {
           const freshUser = byAction.me.user;
           localStorage.setItem("admin_user", JSON.stringify(freshUser));
-          const allowedForMe = getAllowedPagesForRole(freshUser.role, byAction.settings?.settings || byAction.settings);
+          const allowedForMe = getAllowedPagesForRole(freshUser, byAction.settings?.settings || byAction.settings);
           const mePrefs = readPrefs(freshUser);
           if (!allowedForMe.includes(mePrefs.landingPage)) {
             const fixedP = { ...mePrefs, landingPage: allowedForMe[0] || "Overview" };
@@ -13038,14 +13560,14 @@ function StudioAppInner() {
 
   const activeUserObj = store.user || readCachedUser();
   const effectiveRole = activeUserObj?.role || "viewer";
-  const navItems = getAllowedPagesForRole(effectiveRole, store.settings);
+  const navItems = getAllowedPagesForRole(activeUserObj || effectiveRole, store.settings);
   const safeActivePage = navItems.includes(page) ? page : (navItems[0] || "Overview");
 
   // CRITICAL: Keep ALL React hooks ABOVE `if (!session) return <Login ... />` so signing in (session "" -> token)
   // or auto-logging out on timeout (session token -> "") NEVER changes the hook count and NEVER blanks the screen!
   useEffect(() => {
     if (!session) return;
-    const allowedNow = getAllowedPagesForRole(effectiveRole, store.settings);
+    const allowedNow = getAllowedPagesForRole(activeUserObj || effectiveRole, store.settings);
     if (!allowedNow.includes(page)) {
       const fallbackPage = allowedNow.includes(prefs?.landingPage) ? prefs.landingPage : (allowedNow[0] || "Overview");
       setPage(fallbackPage);
@@ -13059,7 +13581,7 @@ function StudioAppInner() {
       localStorage.setItem(uKey, JSON.stringify(fixedPrefs));
       localStorage.setItem("studio_prefs", JSON.stringify(fixedPrefs));
     }
-  }, [session, effectiveRole, page, prefs?.landingPage, activeUserObj?.username]);
+  }, [session, effectiveRole, activeUserObj, store.settings, page, prefs?.landingPage]);
 
   const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth <= 640 : false));
 
