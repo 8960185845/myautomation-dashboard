@@ -5047,6 +5047,19 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
     );
   }
 
+  await db.from("state").upsert([
+    {
+      key: "generation_active_meta",
+      value: JSON.stringify({
+        topic: topicSummary,
+        title: topicSummary,
+        username: actorUser?.username ? String(actorUser.username) : null,
+        user_role: actorUser?.role ? String(actorUser.role) : null,
+        user_id: actorUser?.id ? String(actorUser.id) : null,
+        started_at: new Date().toISOString(),
+      }),
+    },
+  ]);
   await githubDispatch(env("GITHUB_WORKFLOW", "generate-video.yml"), {
     audio_language: allowedLanguage,
     subtitle_language: subtitles,

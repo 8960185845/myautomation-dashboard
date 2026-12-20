@@ -496,6 +496,118 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
   return resolved;
 }
 
+
+async function exportResourceSpansBatch(
+  entries: Array<{
+    serviceName: string;
+    hostName: string;
+    spans: OtelSpanRecord[];
+    sourceTag: string;
+    operation: string;
+    traceId: string;
+  }>,
+  cfg: any
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  if (!entries.length) return { ok: true };
+  if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
+    return { ok: false, error: "LogicMonitor Account or Bearer Token / LMv1 Access Key is not configured yet." };
+  }
+  const logKey = cfg.scope?.logKey || "lm_trace_export_log";
+  const exportStartMs = Date.now();
+
+  const resourceSpans = entries.map((e) => ({
+    resource: {
+      attributes: [
+        toOtlpAttr("service.name", e.serviceName),
+        toOtlpAttr("service.namespace", cfg.serviceNamespace),
+        toOtlpAttr("host.name", e.hostName),
+        toOtlpAttr("cloud.provider", "supabase-edge"),
+        toOtlpAttr("deployment.environment", cfg.environment),
+        toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
+        toOtlpAttr("telemetry.sdk.language", "typescript"),
+      ],
+    },
+    scopeSpans: [
+      {
+        scope: { name: "arshad.media.studio.edge", version: "3.2.0" },
+        spans: e.spans,
+      },
+    ],
+  }));
+
+  const bodyStr = JSON.stringify({ resourceSpans });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "User-Agent": "ArshadMediaStudio-OTel/3.7",
+  };
+  const useLmv1 =
+    (cfg.ui.auth_mode === "lmv1" && cfg.accessId && cfg.accessKey) ||
+    (!cfg.bearer && cfg.accessId && cfg.accessKey);
+
+  let lastStatus = 0;
+  let lastErr = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (useLmv1) {
+      const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
+      headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
+    } else {
+      headers["Authorization"] = `Bearer ${cfg.bearer}`;
+    }
+    const res = await fetch(cfg.endpoint, {
+      method: "POST",
+      headers,
+      body: bodyStr,
+      signal: AbortSignal.timeout(6500),
+    });
+    lastStatus = res.status;
+    if (res.ok) {
+      for (const e of entries) {
+        await appendTraceExportLog(logKey, {
+          ok: true,
+          owner: cfg.scope?.uname || "superadmin",
+          source: e.sourceTag,
+          service: e.serviceName,
+          lm_service: e.serviceName,
+          operation: e.operation,
+          spans: e.spans.length,
+          duration_ms: Math.max(1, Date.now() - exportStartMs),
+          status: res.status,
+          trace_id: e.traceId,
+          endpoint: cfg.endpoint,
+          span_breakdown: summarizeSpanBreakdown(e.spans),
+        });
+      }
+      return { ok: true, status: res.status };
+    }
+    const errTxt = await res.text().catch(() => "");
+    lastErr = `HTTP ${res.status}: ${errTxt.slice(0, 200)}`;
+    if ([429, 500, 502, 503, 504].includes(res.status) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      continue;
+    }
+    break;
+  }
+
+  for (const e of entries) {
+    await appendTraceExportLog(logKey, {
+      ok: false,
+      owner: cfg.scope?.uname || "superadmin",
+      source: e.sourceTag,
+      service: e.serviceName,
+      lm_service: e.serviceName,
+      operation: e.operation,
+      spans: e.spans.length,
+      duration_ms: Math.max(1, Date.now() - exportStartMs),
+      status: lastStatus,
+      trace_id: e.traceId,
+      endpoint: cfg.endpoint,
+      error: lastErr,
+      span_breakdown: summarizeSpanBreakdown(e.spans),
+    });
+  }
+  return { ok: false, status: lastStatus, error: lastErr };
+}
+
 async function exportSpansToLogicMonitor(
   spansInput: OtelSpanRecord[],
   actionName: string,
@@ -1008,29 +1120,28 @@ Deno.serve(async (req) => {
                 },
               ];
 
-        const edgeExport = await exportSpansToLogicMonitor(
-          incomingEdgeSpans,
-          "test_logicmonitor_traces",
-          cfg,
-          {
-            lmServiceName: cfg.serviceName,
-            displayServiceName: cfg.serviceName,
-            hostSuffix: "supabase-edge",
-            cloudProvider: "supabase-edge",
-            sourceTag: "edge",
-          },
-          true
-        );
-        if (!edgeExport.ok) {
-          return json({ error: `LogicMonitor rejected Edge OTLP trace at ${cfg.endpoint}: ${edgeExport.error}` }, 400);
-        }
+      const batchEntries: Array<{
+        serviceName: string;
+        hostName: string;
+        spans: OtelSpanRecord[];
+        sourceTag: string;
+        operation: string;
+        traceId: string;
+      }> = [];
+
+      if (testScope !== "worker") {
+        batchEntries.push({
+          serviceName: cfg.serviceName,
+          hostName: `${cfg.serviceNamespace}-supabase-edge`,
+          spans: incomingEdgeSpans,
+          sourceTag: "edge",
+          operation: "edge.test_logicmonitor_traces",
+          traceId: edgeTraceId,
+        });
       }
 
-      let workerPingOk = true;
-      let workerTraceId = "";
+      const workerTraceId = genHexId(16);
       if (testScope !== "edge") {
-        // Independent true Service Root Span (NO parentSpanId!) so LogicMonitor "Root Spans" view ALWAYS displays it!
-        workerTraceId = genHexId(16);
         const wRootId = genHexId(8);
         const wChildId = genHexId(8);
         const wNow = Date.now() - 3;
@@ -1073,25 +1184,21 @@ Deno.serve(async (req) => {
             status: { code: 1 },
           },
         ];
-        const wRes = await exportSpansToLogicMonitor(
-          workerSpans,
-          "worker.healthcheck_ping",
-          cfg,
-          {
-            lmServiceName: cfg.effectiveLmWorkerService,
-            displayServiceName: cfg.workerServiceName,
-            hostSuffix: "worker-edge",
-            cloudProvider: "supabase-edge",
-            sourceTag: "worker",
-          },
-          true
-        );
-        workerPingOk = wRes.ok;
-        if (!workerPingOk) {
-          return json({ error: `Edge succeeded, but Worker OTLP trace failed: ${wRes.error || ""}` }, 400);
-        }
+        batchEntries.push({
+          serviceName: cfg.effectiveLmWorkerService,
+          hostName: `${cfg.serviceNamespace}-worker-edge`,
+          spans: workerSpans,
+          sourceTag: "worker",
+          operation: "worker.healthcheck_ping",
+          traceId: workerTraceId,
+        });
       }
 
+      const atomicRes = await exportResourceSpansBatch(batchEntries, cfg);
+      if (!atomicRes.ok) {
+        return json({ error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${atomicRes.error}` }, 400);
+      }
+      const workerPingOk = true;
       const keysToBridge = !cfg.inVault ? buildBridgeKeys(cfg, scope) : {};
 
       return json({
