@@ -41,7 +41,7 @@ const DEFAULT_TRACING_CONFIG: LmTracingUiConfig = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
-  mirror_worker_to_edge_service: true,
+  mirror_worker_to_edge_service: false,
   account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
@@ -239,7 +239,7 @@ async function readUiTracingConfig(scope: ScopeIdentity): Promise<LmTracingUiCon
         ...userDefaults,
         ...(parsed && typeof parsed === "object" ? parsed : {}),
         mirror_worker_to_edge_service:
-          parsed?.mirror_worker_to_edge_service !== undefined ? Boolean(parsed.mirror_worker_to_edge_service) : true,
+          Boolean(parsed?.mirror_worker_to_edge_service),
         poll_sample_seconds: Number.isFinite(Number(parsed?.poll_sample_seconds))
           ? Number(parsed.poll_sample_seconds)
           : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
@@ -268,10 +268,7 @@ async function readUiTracingConfig(scope: ScopeIdentity): Promise<LmTracingUiCon
     return {
       ...DEFAULT_TRACING_CONFIG,
       ...(chosen && typeof chosen === "object" ? chosen : {}),
-      mirror_worker_to_edge_service:
-        chosen?.mirror_worker_to_edge_service !== undefined
-          ? Boolean(chosen.mirror_worker_to_edge_service)
-          : true,
+      mirror_worker_to_edge_service: Boolean(chosen?.mirror_worker_to_edge_service),
       poll_sample_seconds: Number.isFinite(Number(chosen?.poll_sample_seconds))
         ? Number(chosen.poll_sample_seconds)
         : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
@@ -410,7 +407,7 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
     accessKey,
     serviceName: edgeSvc,
     workerServiceName: logicalWorkerSvc,
-    effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service !== false ? edgeSvc : logicalWorkerSvc,
+    effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service === true ? edgeSvc : logicalWorkerSvc,
     serviceNamespace:
       (uiCfg.service_namespace && uiCfg.service_namespace !== DEFAULT_TRACING_CONFIG.service_namespace
         ? uiCfg.service_namespace
@@ -478,7 +475,7 @@ async function exportSpansToLogicMonitor(
     return true;
   });
 
-  const mirrorMode = cfg.ui?.mirror_worker_to_edge_service !== false;
+  const mirrorMode = cfg.ui?.mirror_worker_to_edge_service === true;
   const lmSvcName = overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName;
   const displaySvcName = overrideService?.displayServiceName || lmSvcName;
   const hostSuffix = overrideService && !mirrorMode ? overrideService.hostSuffix : "supabase-edge";
@@ -809,7 +806,7 @@ Deno.serve(async (req) => {
         mirror_worker_to_edge_service:
           incoming.mirror_worker_to_edge_service !== undefined
             ? Boolean(incoming.mirror_worker_to_edge_service)
-            : prev.mirror_worker_to_edge_service !== false,
+            : Boolean(prev.mirror_worker_to_edge_service),
         account: cleanAcc,
         custom_endpoint: cleanCustomEp,
         auth_mode: incoming.auth_mode === "lmv1" ? "lmv1" : "bearer",
@@ -1039,7 +1036,7 @@ Deno.serve(async (req) => {
         worker_ping_ok: workerPingOk,
         endpoint: cfg.endpoint,
         keys_to_sync: keysToBridge,
-        message: `✅ Verified [${cfg.serviceNamespace}] Edge (${edgeTraceId}) + Worker (${workerTraceId}) -> HTTP 200!`,
+        message: `✅ Verified [${cfg.serviceNamespace}] Edge (${cfg.serviceName} · ${edgeTraceId}) + Worker (${cfg.effectiveLmWorkerService} · ${workerTraceId}) -> HTTP 200!`,
       });
     }
 
