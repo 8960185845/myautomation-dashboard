@@ -370,7 +370,7 @@ export default function TracesConfigPage({
           bearer_token: creds.bearer_token.trim(),
           access_id: creds.access_id.trim(),
           access_key: creds.access_key.trim(),
-          sync_secrets: isSuperadmin ? syncSecrets : false,
+          sync_secrets: syncSecrets,
         },
         session
       );
@@ -734,11 +734,16 @@ export default function TracesConfigPage({
               background: "var(--surface-subtle, #f8fafc)",
               border: "1px solid var(--line, #e2e8f0)",
               fontSize: "0.8rem",
-              lineHeight: 1.45,
+              lineHeight: 1.5,
             }}
           >
-            <strong>Isolated User Workspace (@{currentUsername}):</strong> Edge exports as <code>{cfg.edge_service_name}</code> and Worker exports as{" "}
-            <code>{activeWorkerLmService}</code> in LogicMonitor namespace <code>{cfg.service_namespace}</code>.
+            <strong>{isSuperadmin ? "Global Superadmin Workspace" : `Isolated User Workspace (@${currentUsername})`}:</strong>{" "}
+            Edge exports as <code>{cfg.edge_service_name}</code> and Worker exports as <code>{activeWorkerLmService}</code> in namespace{" "}
+            <code>{cfg.service_namespace}</code>.{" "}
+            <span className="muted">
+              Credentials are stored in <strong>Secrets</strong> as{" "}
+              <code>{isSuperadmin ? "LOGICMONITOR_*" : `${currentUsername.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_LOGICMONITOR_*`}</code>.
+            </span>
           </div>
 
           <div
@@ -789,22 +794,33 @@ export default function TracesConfigPage({
             ) : (
               <>
                 <div style={fieldBoxStyle}>
-                  <span style={fieldLabelStyle}>LMv1 Access ID</span>
+                  <span style={fieldLabelStyle}>
+                    <span>LMv1 Access ID {resolved.access_id_hint ? `(${resolved.access_id_hint})` : ""}</span>
+                  </span>
                   <input
                     style={formControlStyle}
                     value={creds.access_id}
                     onChange={(e) => setCreds({ ...creds, access_id: e.target.value })}
-                    placeholder="Access ID"
+                    placeholder={resolved.access_id_hint ? "Saved — enter only to replace" : "Paste LMv1 Access ID…"}
                   />
                 </div>
                 <div style={fieldBoxStyle}>
-                  <span style={fieldLabelStyle}>LMv1 Access Key</span>
+                  <span style={fieldLabelStyle}>
+                    <span>LMv1 Access Key {resolved.access_key_hint ? `(${resolved.access_key_hint})` : ""}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSecrets((s) => !s)}
+                      style={{ border: "none", background: "transparent", color: "#2563eb", cursor: "pointer", fontSize: "0.76rem", fontWeight: 600, padding: 0 }}
+                    >
+                      {showSecrets ? "Hide" : "Show"}
+                    </button>
+                  </span>
                   <input
                     style={formControlStyle}
                     type={showSecrets ? "text" : "password"}
                     value={creds.access_key}
                     onChange={(e) => setCreds({ ...creds, access_key: e.target.value })}
-                    placeholder="Access Key"
+                    placeholder={resolved.has_lmv1 ? "Saved — paste only to replace" : "Paste LMv1 Access Key…"}
                   />
                 </div>
               </>
@@ -896,12 +912,14 @@ export default function TracesConfigPage({
               <input type="checkbox" checked={Boolean(cfg.capture_ffmpeg_spans)} onChange={(e) => setField("capture_ffmpeg_spans", e.target.checked)} />
               <span>FFmpeg &amp; TTS Spans</span>
             </label>
-            {isSuperadmin && (
-              <label style={checkCardStyle()}>
-                <input type="checkbox" checked={syncSecrets} onChange={(e) => setSyncSecrets(e.target.checked)} />
-                <span>Sync Keys to Vault &amp; GitHub</span>
-              </label>
-            )}
+            <label style={checkCardStyle()}>
+              <input type="checkbox" checked={syncSecrets} onChange={(e) => setSyncSecrets(e.target.checked)} />
+              <span>
+                {isSuperadmin
+                  ? "Sync Keys to Secrets (Unprefixed)"
+                  : `Save Keys in Secrets (${currentUsername.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_*)`}
+              </span>
+            </label>
             <label
               style={checkCardStyle(Boolean(cfg.mirror_worker_to_edge_service))}
               title="Leave unchecked so Edge and Worker appear as two separate Services in LogicMonitor. Only check if your LM portal caps new service count."

@@ -10403,7 +10403,8 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   };
 
   const openItemEditor = (item) => {
-    if (user?.role !== "superadmin") return;
+    const pfx = `${String(user?.username || "USER").toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_`;
+    if (user?.role !== "superadmin" && !String(item?.keyName || "").startsWith(pfx)) return;
     setActiveEditor({
       keyName: item.keyName,
       title: item.title,
@@ -10416,15 +10417,15 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   };
 
   const openAddCustomApi = () => {
-    if (user?.role !== "superadmin") return;
+    const pfx = user?.role === "superadmin" ? "" : `${String(user?.username || "USER").toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_`;
     setActiveEditor({
-      keyName: "",
+      keyName: pfx,
       title: "Add new Secret / API Key",
       placeholder: "Paste API key or secret value…",
       isConfigured: false,
       isCustom: true,
     });
-    setCustomName("");
+    setCustomName(user?.role === "superadmin" ? "" : `${String(user?.username || "USER").toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_`);
     setSecretValue("");
   };
 
@@ -11255,7 +11256,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
 
             <div className="secret-grid" style={{ gap: "10px" }}>
               {filteredCatalog.map((item) => {
-                const editable = user?.role === "superadmin";
+                const editable = user?.role === "superadmin" || Boolean(user?.username);
                 const isOptionalMissing = !item.ok && Boolean(item.optional);
                 const canDelete = editable && item.ok && !item.keyName.startsWith("SUPABASE_URL") && !item.keyName.startsWith("SUPABASE_SERVICE");
                 const CATEGORY_LABELS = {
