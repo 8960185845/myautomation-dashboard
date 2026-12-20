@@ -3207,15 +3207,34 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
     return { __suspended: true, reason: isDeleted ? "Account has been removed." : "Your account is suspended. Contact the superadmin." } as any;
   }
 
-  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz, customRoles] = await Promise.all([
+  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz, customRoles, featOverrides] = await Promise.all([
     getUserIdleSeconds(user.id),
     getUserTimezone(user.id),
     getCustomUserRoles(),
+    getUserFeatureOverrides(),
   ]);
   const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
+  const { customFeatures, effectiveFeatures } = await resolveEffectiveFeaturesForUser(
+    String(user.id),
+    effectiveRole,
+    undefined,
+    featOverrides
+  );
   const expires = new Date(now.getTime() + userIdleSec * 1000).toISOString();
   try { await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id); } catch {}
-  return { id: data.id, tokenHash, user: { ...user, role: effectiveRole, timezone: userTz }, expires_at: expires, session_timeout_minutes: timeoutMinutes };
+  return {
+    id: data.id,
+    tokenHash,
+    user: {
+      ...user,
+      role: effectiveRole,
+      timezone: userTz,
+      custom_features: customFeatures,
+      effective_features: effectiveFeatures,
+    },
+    expires_at: expires,
+    session_timeout_minutes: timeoutMinutes,
+  };
 }
 
 async function audit(req: Request, user: any, eventType: string, success: boolean, device: any = {}, details = "") {
@@ -3314,7 +3333,13 @@ async function listUsers() {
     timeoutCfg = await getSessionTimeouts();
   } catch {}
   const defaultTimeout = timeoutCfg.default_minutes;
-  const [tzCfg, otpPrefs, customRoles] = await Promise.all([getUserTimezones(), getUserOtpPrefs(), getCustomUserRoles()]);
+  const [tzCfg, otpPrefs, customRoles, featOverrides, rolePermsMap] = await Promise.all([
+    getUserTimezones(),
+    getUserOtpPrefs(),
+    getCustomUserRoles(),
+    getUserFeatureOverrides(),
+    getRolePermissionsMap(),
+  ]);
 
   const lastLoginByUser = new Map<string, { at: string; ip: string }>();
   for (const ev of loginEvents) {
@@ -3350,9 +3375,21 @@ async function listUsers() {
     }
 
     const effectiveRole = u.role === "superadmin" ? "superadmin" : (customRoles[String(u.id)] || u.role);
+    const userCustomFeats =
+      effectiveRole !== "superadmin" &&
+      Array.isArray(featOverrides[String(u.id)]) &&
+      featOverrides[String(u.id)].length > 0
+        ? featOverrides[String(u.id)]
+        : null;
+    const userEffectiveFeats =
+      effectiveRole === "superadmin"
+        ? ["Overview", "Generate", "Schedule", "Manual upload", "History", "Analytics", "Voice profiles", "Customization", "Secrets", "Traces & APM", "Users & roles", "Security audit"]
+        : userCustomFeats || rolePermsMap[effectiveRole] || DEFAULT_ROLE_PERMISSIONS[effectiveRole] || ["Overview"];
     return {
       ...u,
       role: effectiveRole,
+      custom_features: userCustomFeats,
+      effective_features: userEffectiveFeats,
       active: isActive,
       is_deleted: isDeleted,
       deleted_at: life.deleted_at || null,
@@ -3384,6 +3421,7 @@ async function listUsers() {
 
   return {
     users: enriched,
+    role_permissions: rolePermsMap,
     default_session_timeout_minutes: defaultTimeout,
     default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
   };
@@ -3397,11 +3435,12 @@ async function createUser(body: any, session: any, req: Request) {
   const requestedRole = String(body.role || "viewer").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "viewer";
   if (requestedRole === "superadmin") throw new Error("Cannot create another superadmin.");
   const roleMap = await getRolePermissionsMap();
-  const roleFeatures = roleMap[requestedRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
+  const incomingCustomFeats = Array.isArray(body.custom_features) && body.custom_features.length > 0
+    ? body.custom_features.map((x: any) => String(x)).filter(Boolean)
+    : null;
+  const effectiveFeatsForSql = incomingCustomFeats || roleMap[requestedRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
   const sqlBaseRole =
-    requestedRole === "viewer"
-      ? "viewer"
-      : roleFeatures.some((f) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
+    effectiveFeatsForSql.some((f: string) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
       ? "operator"
       : "viewer";
   if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new Error("Username must be 3–40 letters, numbers, dots, underscores or hyphens.");
@@ -3419,6 +3458,11 @@ async function createUser(body: any, session: any, req: Request) {
     const cr = await getCustomUserRoles();
     cr[String(data.id)] = requestedRole;
     await db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) });
+  }
+  if (incomingCustomFeats) {
+    const fo = await getUserFeatureOverrides();
+    fo[String(data.id)] = incomingCustomFeats;
+    await db.from("state").upsert({ key: "admin_user_feature_overrides", value: JSON.stringify(fo) });
   }
   const role = requestedRole;
   const waPhone = String(body.whatsapp_phone || "").replace(/[^\d+]/g, "").trim();
@@ -3448,21 +3492,35 @@ async function updateUser(body: any, session: any, _req?: Request) {
 
   const updates: Record<string, any> = {};
   if (body.display_name !== undefined) updates.display_name = String(body.display_name || "").trim();
-  if (body.role !== undefined) {
-    const nextRole = String(body.role || "viewer").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "viewer";
+  const hasCustomFeatsField = body.custom_features !== undefined;
+  const nextCustomFeats =
+    hasCustomFeatsField && Array.isArray(body.custom_features) && body.custom_features.length > 0
+      ? body.custom_features.map((x: any) => String(x)).filter(Boolean)
+      : null;
+
+  if (hasCustomFeatsField) {
+    const fo = await getUserFeatureOverrides();
+    if (nextCustomFeats) fo[userId] = nextCustomFeats;
+    else delete fo[userId];
+    await db.from("state").upsert({ key: "admin_user_feature_overrides", value: JSON.stringify(fo) });
+  }
+
+  if (body.role !== undefined || hasCustomFeatsField) {
+    const nextRole = String(body.role || "operator").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "viewer";
     if (nextRole !== "superadmin") {
       const roleMap = await getRolePermissionsMap();
-      const roleFeatures = roleMap[nextRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
+      const currentOverrides = hasCustomFeatsField ? (nextCustomFeats ? { [userId]: nextCustomFeats } : {}) : await getUserFeatureOverrides();
+      const effectiveFeats = currentOverrides[userId] || roleMap[nextRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
       updates.role =
-        nextRole === "viewer"
-          ? "viewer"
-          : roleFeatures.some((f) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
+        effectiveFeats.some((f: string) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
           ? "operator"
           : "viewer";
-      const cr = await getCustomUserRoles();
-      if (["operator", "viewer"].includes(nextRole)) delete cr[userId];
-      else cr[userId] = nextRole;
-      await db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) });
+      if (body.role !== undefined) {
+        const cr = await getCustomUserRoles();
+        if (["operator", "viewer"].includes(nextRole)) delete cr[userId];
+        else cr[userId] = nextRole;
+        await db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) });
+      }
     }
   }
   if (body.telegram_chat_id !== undefined) {
@@ -3533,9 +3591,15 @@ async function deleteUser(body: any, session: any, _req?: Request) {
 
   const { error } = await db.from("admin_users").delete().eq("id", userId).neq("role", "superadmin");
   if (error) throw error;
-  const meta = await getUserStatusMeta();
+  const [meta, cr, fo] = await Promise.all([getUserStatusMeta(), getCustomUserRoles(), getUserFeatureOverrides()]);
   delete meta[userId];
-  await saveUserStatusMeta(meta);
+  delete cr[userId];
+  delete fo[userId];
+  await Promise.all([
+    saveUserStatusMeta(meta),
+    db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) }),
+    db.from("state").upsert({ key: "admin_user_feature_overrides", value: JSON.stringify(fo) }),
+  ]);
   return { ok: true, message: `Deleted @${targetUser.username}.` };
 }
 
@@ -3805,20 +3869,35 @@ async function verifyOtp(body: any, req: Request) {
       browser: String(body.device?.browser || "").slice(0, 120),
     }),
   });
-  const [userTz, customRoles, rolePerms] = await Promise.all([
+  const [userTz, customRoles, rolePerms, featOverrides] = await Promise.all([
     getUserTimezone(user.id),
     getCustomUserRoles(),
     getRolePermissionsMap(),
+    getUserFeatureOverrides(),
     audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {}, takeover ? "Took over previous session" : "Authenticated via OTP"),
   ]);
   const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
+  const { customFeatures, effectiveFeatures } = await resolveEffectiveFeaturesForUser(
+    String(user.id),
+    effectiveRole,
+    undefined,
+    featOverrides
+  );
   return json({
     session_token: token,
     expires_in: userIdleSec,
     session_timeout_minutes: timeoutMinutes,
     expires_at: expires,
     role_permissions: rolePerms,
-    user: { id: user.id, username: user.username, display_name: user.display_name, role: effectiveRole, timezone: userTz },
+    user: {
+      id: user.id,
+      username: user.username,
+      display_name: user.display_name,
+      role: effectiveRole,
+      timezone: userTz,
+      custom_features: customFeatures,
+      effective_features: effectiveFeatures,
+    },
   });
 }
 
@@ -5717,18 +5796,62 @@ async function getCustomUserRoles(): Promise<Record<string, string>> {
   }
 }
 
+async function getUserFeatureOverrides(): Promise<Record<string, string[]>> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_user_feature_overrides").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 async function getRolePermissionsMap(settingsOpt?: any): Promise<Record<string, string[]>> {
   const s = settingsOpt || (await getSettings());
   const saved = s?.role_permissions && typeof s.role_permissions === "object" ? s.role_permissions : {};
   return { ...DEFAULT_ROLE_PERMISSIONS, ...saved };
 }
 
+async function resolveEffectiveFeaturesForUser(
+  userId: string,
+  effectiveRole: string,
+  settingsOpt?: any,
+  overridesOpt?: Record<string, string[]>
+): Promise<{ customFeatures: string[] | null; effectiveFeatures: string[] }> {
+  const r = String(effectiveRole || "viewer").toLowerCase();
+  if (r === "superadmin") {
+    const all = [
+      "Overview", "Generate", "Schedule", "Manual upload", "History",
+      "Analytics", "Voice profiles", "Customization", "Secrets",
+      "Traces & APM", "Users & roles", "Security audit",
+    ];
+    return { customFeatures: null, effectiveFeatures: all };
+  }
+  const [roleMap, overrides] = await Promise.all([
+    getRolePermissionsMap(settingsOpt),
+    overridesOpt ? Promise.resolve(overridesOpt) : getUserFeatureOverrides(),
+  ]);
+  const custom = Array.isArray(overrides[String(userId)]) && overrides[String(userId)].length > 0
+    ? overrides[String(userId)].map(String)
+    : null;
+  if (custom) {
+    return { customFeatures: custom, effectiveFeatures: custom };
+  }
+  const fromRole = Array.isArray(roleMap[r]) && roleMap[r].length > 0
+    ? roleMap[r].map(String)
+    : DEFAULT_ROLE_PERMISSIONS[r] || ["Overview"];
+  return { customFeatures: null, effectiveFeatures: fromRole };
+}
+
 async function hasRoleFeature(session: any, pageName: string, settingsOpt?: any): Promise<boolean> {
   const role = String(session?.user?.role || "viewer").toLowerCase();
   if (role === "superadmin") return true;
-  const map = await getRolePermissionsMap(settingsOpt);
-  const allowed = Array.isArray(map[role]) ? map[role] : [];
-  return allowed.includes(pageName);
+  if (Array.isArray(session?.user?.effective_features) && session.user.effective_features.length > 0) {
+    return session.user.effective_features.includes(pageName);
+  }
+  const uid = String(session?.user?.id || "");
+  const resolved = await resolveEffectiveFeaturesForUser(uid, role, settingsOpt);
+  return resolved.effectiveFeatures.includes(pageName);
 }
 
 const canWrite = (role: string) => role !== "viewer";
