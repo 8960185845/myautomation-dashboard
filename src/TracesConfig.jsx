@@ -5,7 +5,7 @@ const DEFAULT_CFG = {
   edge_enabled: true,
   worker_enabled: true,
   mirror_worker_to_edge_service: true,
-  account: "lmarshadkamal",
+  account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
   service_namespace: "arshad-media-studio",
@@ -85,18 +85,18 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
 
   if (!buckets.length) {
     return (
-      <div className="muted" style={{ padding: "18px 8px", textAlign: "center", fontSize: "0.83rem" }}>
-        No trace exports in this window yet. Click <strong>Test Edge + Worker</strong> above to verify.
+      <div className="muted" style={{ padding: "14px 8px", textAlign: "center", fontSize: "0.8rem" }}>
+        No trace exports in this window yet. Save your credentials in <strong>Configuration</strong> and click <strong>Test Edge + Worker</strong>.
       </div>
     );
   }
 
   const W = 860;
-  const H = 185;
-  const padL = 42;
-  const padR = 16;
-  const padT = 14;
-  const padB = 26;
+  const H = 165;
+  const padL = 38;
+  const padR = 14;
+  const padT = 12;
+  const padB = 22;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const xFor = (i) => (buckets.length <= 1 ? padL + plotW / 2 : padL + (i * plotW) / (buckets.length - 1));
@@ -104,11 +104,11 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
   const hov = hoverIdx !== null ? buckets[hoverIdx] : null;
 
   return (
-    <div style={{ display: "grid", gap: "8px" }}>
-      <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.77rem" }}>
+    <div style={{ display: "grid", gap: "6px" }}>
+      <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.75rem" }}>
         {seriesNames.map((s) => (
-          <span key={s} style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: SERIES_COLORS[s] }} />
+          <span key={s} style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+            <i style={{ width: "7px", height: "7px", borderRadius: "50%", background: SERIES_COLORS[s] }} />
             <span className="muted">{s}:</span>
             <strong>{(totals[s] || 0).toLocaleString()}</strong>
           </span>
@@ -139,7 +139,7 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
             return (
               <g key={r}>
                 <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="rgba(148,163,184,0.2)" strokeDasharray={r === 0 ? undefined : "3 3"} />
-                <text x={padL - 6} y={y + 3.5} textAnchor="end" fontSize="10" fill="#64748b">
+                <text x={padL - 6} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#64748b">
                   {Math.round(maxVal * r)}
                 </text>
               </g>
@@ -161,12 +161,12 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
                   <polyline
                     fill="none"
                     stroke={col}
-                    strokeWidth="1.8"
+                    strokeWidth="1.7"
                     points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
                   />
                 )}
                 {pts.map((p) => (
-                  <circle key={p.idx} cx={p.x} cy={p.y} r={p.idx === hoverIdx ? "4.4" : "2.8"} fill={col} stroke="#fff" strokeWidth="1.1" />
+                  <circle key={p.idx} cx={p.x} cy={p.y} r={p.idx === hoverIdx ? "4.2" : "2.6"} fill={col} stroke="#fff" strokeWidth="1.1" />
                 ))}
               </g>
             );
@@ -177,9 +177,9 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
               <text
                 key={idx}
                 x={xFor(idx)}
-                y={H - 6}
+                y={H - 5}
                 textAnchor={idx === 0 ? "start" : idx === buckets.length - 1 ? "end" : "middle"}
-                fontSize="10"
+                fontSize="9.5"
                 fill="#64748b"
               >
                 {buckets[idx].slot}
@@ -191,13 +191,13 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
           <div
             style={{
               position: "absolute",
-              top: "6px",
-              right: "10px",
+              top: "4px",
+              right: "8px",
               background: "rgba(15,23,42,0.92)",
               color: "#fff",
-              padding: "6px 10px",
-              borderRadius: "8px",
-              fontSize: "0.74rem",
+              padding: "5px 9px",
+              borderRadius: "7px",
+              fontSize: "0.73rem",
               pointerEvents: "none",
             }}
           >
@@ -221,16 +221,24 @@ export default function TracesConfigPage({
   callApi,
   notify,
   formatDate,
+  user = null,
   settings = {},
   refreshTick,
   onBusyChange,
 }) {
+  const isSuperadmin = String(user?.role || "").toLowerCase() === "superadmin";
+  const currentUsername = String(user?.username || "user").toLowerCase();
+
   const [tab, setTab] = useState("live"); // "live" | "setup" | "flow"
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState("");
   const [cfg, setCfg] = useState(() => ({
     ...DEFAULT_CFG,
-    ...(settings?.lm_tracing_config || {}),
+    ...(isSuperadmin && settings?.lm_tracing_config ? settings.lm_tracing_config : {
+      service_namespace: `${currentUsername}-media-studio`,
+      edge_service_name: `${currentUsername}-edge-api`,
+      worker_service_name: `${currentUsername}-worker`,
+    }),
   }));
   const [resolved, setResolved] = useState({});
   const [exportLog, setExportLog] = useState([]);
@@ -240,7 +248,6 @@ export default function TracesConfigPage({
   const [creds, setCreds] = useState({ bearer_token: "", access_id: "", access_key: "" });
   const [banner, setBanner] = useState(null);
 
-  // Clean, single-row filters
   const [timeRange, setTimeRange] = useState("24h");
   const [svcFilter, setSvcFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -262,12 +269,12 @@ export default function TracesConfigPage({
               res.config.mirror_worker_to_edge_service !== undefined
                 ? Boolean(res.config.mirror_worker_to_edge_service)
                 : true,
-            account: res.config.account || res?.resolved?.account || prev.account || "lmarshadkamal",
+            account: res.config.account || res?.resolved?.account || "",
           }));
         }
         setResolved(res?.resolved || {});
         setExportLog(Array.isArray(res?.export_log) ? res.export_log : []);
-        if (toast) notify?.("Refreshed Traces & APM.");
+        if (toast) notify?.("Refreshed your Traces & APM workspace.");
       } catch (err) {
         notify?.(String(err?.message || "Failed to load Traces & APM."), "error");
       } finally {
@@ -329,7 +336,6 @@ export default function TracesConfigPage({
       total: edge + worker,
       edge,
       worker,
-      batches: filteredLog.length,
       rate: filteredLog.length ? `${Math.round((ok / filteredLog.length) * 100)}%` : "100%",
     };
   }, [filteredLog]);
@@ -362,7 +368,7 @@ export default function TracesConfigPage({
           bearer_token: creds.bearer_token.trim(),
           access_id: creds.access_id.trim(),
           access_key: creds.access_key.trim(),
-          sync_secrets: syncSecrets,
+          sync_secrets: isSuperadmin ? syncSecrets : false,
         },
         session
       );
@@ -383,7 +389,7 @@ export default function TracesConfigPage({
     try {
       await callApi("clear_trace_export_log", {}, session);
       setExportLog([]);
-      notify?.("Cleared export log.");
+      notify?.("Cleared your trace export log.");
     } catch (err) {
       notify?.(err.message, "error");
     } finally {
@@ -395,9 +401,9 @@ export default function TracesConfigPage({
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
-    padding: "3px 9px",
+    padding: "2px 9px",
     borderRadius: "999px",
-    fontSize: "0.74rem",
+    fontSize: "0.73rem",
     fontWeight: 600,
     background:
       kind === "ok"
@@ -409,72 +415,71 @@ export default function TracesConfigPage({
   });
 
   const inputStyle = {
-    height: "34px",
-    padding: "4px 10px",
-    borderRadius: "8px",
+    height: "32px",
+    padding: "3px 9px",
+    borderRadius: "7px",
     border: "1px solid var(--line, #cbd5e1)",
     background: "var(--surface, #fff)",
     color: "inherit",
-    fontSize: "0.81rem",
+    fontSize: "0.79rem",
   };
 
   return (
-    <section className="panel gpt-minimal-panel" style={{ padding: "16px 18px", display: "grid", gap: "14px" }}>
-      {/* CLEAN HEADER: SUB-TABS ON LEFT · QUICK ACTIONS ON RIGHT */}
+    <section className="panel gpt-minimal-panel" style={{ padding: "14px 16px", display: "grid", gap: "12px" }}>
       <div
         style={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: "10px",
-          paddingBottom: "12px",
+          gap: "8px",
+          paddingBottom: "10px",
           borderBottom: "1px solid var(--line, #e2e8f0)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <div className="lm-tabs" style={{ marginBottom: 0 }}>
             <button type="button" className={tab === "live" ? "active" : ""} onClick={() => setTab("live")}>
-              📊 Live Traces ({exportLog.length})
+              📊 My Traces ({exportLog.length})
             </button>
             <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => setTab("setup")}>
-              ⚙️ Configuration
+              ⚙️ My Credentials &amp; Config
             </button>
             <button type="button" className={tab === "flow" ? "active" : ""} onClick={() => setTab("flow")}>
-              🔀 Pipeline &amp; Key Flow
+              🔀 Pipeline Flow
             </button>
           </div>
+          <span style={pill("info")}>@{currentUsername}</span>
           <span style={pill(!cfg.enabled ? "err" : credsReady ? "ok" : "info")}>
-            {!cfg.enabled ? "Paused" : credsReady ? `✓ ${cleanAccount}` : "Setup Needed"}
+            {!cfg.enabled ? "Paused" : credsReady ? `✓ ${cleanAccount}` : "Enter LM Token in Config"}
           </span>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-          <button type="button" className="primary compact-btn" disabled={Boolean(busyAction)} onClick={handleTest}>
+        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+          <button type="button" className="primary compact-btn" style={{ height: "32px", fontSize: "0.79rem" }} disabled={Boolean(busyAction)} onClick={handleTest}>
             {busyAction === "test" ? "Testing…" : "📡 Test Edge + Worker"}
           </button>
           {portalUrl && (
-            <a href={portalUrl} target="_blank" rel="noreferrer" className="secondary button-link compact-btn">
+            <a href={portalUrl} target="_blank" rel="noreferrer" className="secondary button-link compact-btn" style={{ height: "32px", fontSize: "0.79rem" }}>
               LogicMonitor ↗
             </a>
           )}
-          <button type="button" className="secondary compact-btn" disabled={loading || Boolean(busyAction)} onClick={() => loadConfig(true)}>
+          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem" }} disabled={loading || Boolean(busyAction)} onClick={() => loadConfig(true)}>
             {loading ? "…" : "↻"}
           </button>
         </div>
       </div>
 
       {banner && (
-        <div className={`notice ${banner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.81rem", wordBreak: "break-all" }}>
+        <div className={`notice ${banner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.8rem", wordBreak: "break-all" }}>
           {banner.text}
         </div>
       )}
 
-      {/* TAB 1: CLEAN LIVE TRACES (FILTER BAR + COMPACT CHART + FULL TRACE ID TABLE) */}
       {tab === "live" && (
-        <div style={{ display: "grid", gap: "14px" }}>
+        <div style={{ display: "grid", gap: "12px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
               <select style={inputStyle} value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
                 <option value="1h">Last 1h</option>
                 <option value="6h">Last 6h</option>
@@ -494,20 +499,20 @@ export default function TracesConfigPage({
                 <option value="err">Errors</option>
               </select>
               <input
-                style={{ ...inputStyle, width: "210px" }}
+                style={{ ...inputStyle, width: "200px" }}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search operation or trace ID…"
               />
             </div>
 
-            <div style={{ display: "flex", gap: "12px", alignItems: "center", fontSize: "0.8rem" }}>
+            <div style={{ display: "flex", gap: "10px", alignItems: "center", fontSize: "0.78rem" }}>
               <span>Spans: <strong>{stats.total}</strong></span>
               <span className="muted">Edge: <strong>{stats.edge}</strong></span>
               <span className="muted">Worker: <strong>{stats.worker}</strong></span>
               <span className="muted">OK: <strong>{stats.rate}</strong></span>
               {exportLog.length > 0 && (
-                <button type="button" className="secondary compact-btn" disabled={busyAction === "clear"} onClick={handleClear}>
+                <button type="button" className="secondary compact-btn" style={{ height: "28px", fontSize: "0.75rem" }} disabled={busyAction === "clear"} onClick={handleClear}>
                   Clear
                 </button>
               )}
@@ -516,8 +521,8 @@ export default function TracesConfigPage({
 
           <div
             style={{
-              padding: "12px 14px",
-              borderRadius: "11px",
+              padding: "10px 12px",
+              borderRadius: "10px",
               border: "1px solid var(--line, #e2e8f0)",
               background: "var(--surface-subtle, #f8fafc)",
             }}
@@ -525,7 +530,7 @@ export default function TracesConfigPage({
             <CleanTracesChart rows={filteredLog} range={timeRange} />
           </div>
 
-          <div className="table-scroll" style={{ maxHeight: "460px", overflowY: "auto" }}>
+          <div className="table-scroll" style={{ maxHeight: "420px", overflowY: "auto" }}>
             <table className="lm-table">
               <thead>
                 <tr>
@@ -534,7 +539,7 @@ export default function TracesConfigPage({
                   <th>Operation</th>
                   <th>Spans</th>
                   <th>Status</th>
-                  <th style={{ minWidth: "310px" }}>Full Trace ID (32-hex)</th>
+                  <th style={{ minWidth: "300px" }}>Full Trace ID (32-hex)</th>
                 </tr>
               </thead>
               <tbody>
@@ -551,7 +556,7 @@ export default function TracesConfigPage({
                       style={{ cursor: breakdown.length ? "pointer" : "default" }}
                       onClick={() => breakdown.length && setExpandedRow(open ? "" : key)}
                     >
-                      <td style={{ whiteSpace: "nowrap", fontSize: "0.79rem" }}>
+                      <td style={{ whiteSpace: "nowrap", fontSize: "0.78rem" }}>
                         {row.at && formatDate ? formatDate(row.at) : row.at || "—"}
                       </td>
                       <td>
@@ -559,7 +564,7 @@ export default function TracesConfigPage({
                           {isW ? "⚙ Worker" : "⚡ Edge"}
                         </span>
                       </td>
-                      <td style={{ fontWeight: 600, fontSize: "0.82rem" }}>
+                      <td style={{ fontWeight: 600, fontSize: "0.8rem" }}>
                         {breakdown.length > 0 ? (open ? "▾ " : "▸ ") : ""}
                         {row.operation || "—"}
                       </td>
@@ -579,8 +584,8 @@ export default function TracesConfigPage({
                             <code
                               style={{
                                 fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                                fontSize: "0.76rem",
-                                padding: "3px 8px",
+                                fontSize: "0.75rem",
+                                padding: "2px 7px",
                                 borderRadius: "6px",
                                 background: "var(--surface-subtle, #f1f5f9)",
                                 border: "1px solid var(--line, #dbe3f0)",
@@ -593,7 +598,7 @@ export default function TracesConfigPage({
                             <button
                               type="button"
                               className="secondary compact-btn"
-                              style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+                              style={{ padding: "2px 8px", fontSize: "0.72rem" }}
                               onClick={() => {
                                 navigator.clipboard?.writeText(tid);
                                 notify?.(`Copied Trace ID: ${tid}`);
@@ -612,8 +617,8 @@ export default function TracesConfigPage({
                   if (!open || !breakdown.length) return [tr];
                   const sub = (
                     <tr key={`${key}-sub`} style={{ background: "var(--surface-subtle, #f8fafc)" }}>
-                      <td colSpan={6} style={{ padding: "10px 14px" }}>
-                        <div style={{ display: "grid", gap: "4px", fontSize: "0.77rem" }}>
+                      <td colSpan={6} style={{ padding: "8px 12px" }}>
+                        <div style={{ display: "grid", gap: "4px", fontSize: "0.76rem" }}>
                           {breakdown.map((sp, i) => (
                             <div key={`${sp.span_id || i}`} style={{ display: "flex", justifyContent: "space-between" }}>
                               <span>
@@ -631,7 +636,9 @@ export default function TracesConfigPage({
                 })}
                 {!filteredLog.length && (
                   <tr>
-                    <td colSpan={6} className="empty-state">No trace batches match your filter.</td>
+                    <td colSpan={6} className="empty-state">
+                      No traces recorded for @{currentUsername} yet.
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -640,13 +647,24 @@ export default function TracesConfigPage({
         </div>
       )}
 
-      {/* TAB 2: CLEAN CONFIGURATION */}
       {tab === "setup" && (
-        <form onSubmit={handleSave} style={{ display: "grid", gap: "14px", maxWidth: "820px" }}>
+        <form onSubmit={handleSave} style={{ display: "grid", gap: "12px", maxWidth: "760px" }}>
+          <div
+            style={{
+              padding: "9px 12px",
+              borderRadius: "8px",
+              background: "var(--surface-subtle, #f8fafc)",
+              border: "1px solid var(--line, #e2e8f0)",
+              fontSize: "0.79rem",
+            }}
+          >
+            <strong>Personal Isolated Traces Workspace (@{currentUsername}):</strong> Your LogicMonitor Account, Bearer Token, service names, and trace logs are private to your login and not shared with other users.
+          </div>
+
           <div className="two-col">
             <label>
-              LogicMonitor Account
-              <input value={cfg.account} onChange={(e) => setField("account", e.target.value)} placeholder="lmarshadkamal" />
+              LogicMonitor Account Subdomain
+              <input value={cfg.account} onChange={(e) => setField("account", e.target.value)} placeholder="e.g. mycompany" />
             </label>
             <label>
               Auth Mode
@@ -662,7 +680,7 @@ export default function TracesConfigPage({
                   <button
                     type="button"
                     onClick={() => setShowSecrets((s) => !s)}
-                    style={{ border: "none", background: "transparent", color: "#2563eb", cursor: "pointer", fontSize: "0.76rem" }}
+                    style={{ border: "none", background: "transparent", color: "#2563eb", cursor: "pointer", fontSize: "0.75rem" }}
                   >
                     {showSecrets ? "Hide" : "Show"}
                   </button>
@@ -671,7 +689,7 @@ export default function TracesConfigPage({
                   type={showSecrets ? "text" : "password"}
                   value={creds.bearer_token}
                   onChange={(e) => setCreds({ ...creds, bearer_token: e.target.value })}
-                  placeholder={resolved.has_bearer ? "Saved — paste only to replace" : "Paste Bearer Token…"}
+                  placeholder={resolved.has_bearer ? "Saved — paste only to replace" : "Paste your LogicMonitor Bearer Token…"}
                 />
               </label>
             ) : (
@@ -705,7 +723,7 @@ export default function TracesConfigPage({
             <label className="span-two">
               Background Read-Poll Filter
               <select value={String(cfg.poll_sample_seconds)} onChange={(e) => setField("poll_sample_seconds", Number(e.target.value))}>
-                <option value="-1">Mute background polls (Only trace real user/AI/video actions)</option>
+                <option value="-1">Mute background polls (Only trace real actions)</option>
                 <option value="180">Sample 1 read poll every 3 minutes (Recommended)</option>
                 <option value="60">Sample 1 read poll every 60 seconds</option>
                 <option value="0">Trace every background poll</option>
@@ -713,10 +731,10 @@ export default function TracesConfigPage({
             </label>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "8px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "8px", fontSize: "0.8rem" }}>
             <label className="check" style={{ margin: 0 }}>
               <input type="checkbox" checked={Boolean(cfg.enabled)} onChange={(e) => setField("enabled", e.target.checked)} />
-              <span>Master Tracing Enabled</span>
+              <span>Tracing Enabled</span>
             </label>
             <label className="check" style={{ margin: 0 }}>
               <input type="checkbox" checked={Boolean(cfg.edge_enabled)} onChange={(e) => setField("edge_enabled", e.target.checked)} />
@@ -724,7 +742,7 @@ export default function TracesConfigPage({
             </label>
             <label className="check" style={{ margin: 0 }}>
               <input type="checkbox" checked={Boolean(cfg.worker_enabled)} onChange={(e) => setField("worker_enabled", e.target.checked)} />
-              <span>Trace GitHub Worker</span>
+              <span>Trace Python Worker</span>
             </label>
             <label className="check" style={{ margin: 0 }}>
               <input
@@ -732,7 +750,7 @@ export default function TracesConfigPage({
                 checked={cfg.mirror_worker_to_edge_service !== false}
                 onChange={(e) => setField("mirror_worker_to_edge_service", e.target.checked)}
               />
-              <span>Unified LM Service Resource (Guarantees Worker Indexing)</span>
+              <span>Unified LM Service Resource</span>
             </label>
             <label className="check" style={{ margin: 0 }}>
               <input type="checkbox" checked={Boolean(cfg.capture_db_spans)} onChange={(e) => setField("capture_db_spans", e.target.checked)} />
@@ -746,52 +764,49 @@ export default function TracesConfigPage({
               <input type="checkbox" checked={Boolean(cfg.capture_ffmpeg_spans)} onChange={(e) => setField("capture_ffmpeg_spans", e.target.checked)} />
               <span>FFmpeg &amp; TTS Spans</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
-              <input type="checkbox" checked={syncSecrets} onChange={(e) => setSyncSecrets(e.target.checked)} />
-              <span>Sync Keys to Vault &amp; GitHub</span>
-            </label>
+            {isSuperadmin && (
+              <label className="check" style={{ margin: 0 }}>
+                <input type="checkbox" checked={syncSecrets} onChange={(e) => setSyncSecrets(e.target.checked)} />
+                <span>Sync to Global Vault &amp; GitHub</span>
+              </label>
+            )}
           </div>
 
           <div className="button-row">
-            <button type="submit" className="primary" disabled={Boolean(busyAction)}>
-              {busyAction === "save" ? "Saving…" : "Save Configuration"}
+            <button type="submit" className="primary compact-btn" style={{ height: "34px", padding: "0 16px" }} disabled={Boolean(busyAction)}>
+              {busyAction === "save" ? "Saving…" : "Save My Configuration"}
             </button>
           </div>
         </form>
       )}
 
-      {/* TAB 3: CLEAN PIPELINE & KEY-POOL FLOW */}
       {tab === "flow" && (
-        <div style={{ display: "grid", gap: "10px" }}>
+        <div style={{ display: "grid", gap: "8px" }}>
           {[
             {
-              title: "1. Distributed Trace Flow (UI → Edge → Worker → LogicMonitor)",
-              text: `Browser generates W3C traceparent (32-hex Trace ID) → Supabase Edge (${cfg.edge_service_name}) traces Auth, DB & GitHub dispatch → GitHub Python Worker (${cfg.worker_service_name}) relays research, Cloudflare Flux, TTS & FFmpeg spans through otel_lm-ts → LogicMonitor (/rest/api/v1/traces).`,
+              title: "1. Per-User Isolated Trace Pipeline",
+              text: `Browser W3C traceparent (32-hex Trace ID) → Supabase Edge (${cfg.edge_service_name}) → GitHub Python Worker (${cfg.worker_service_name}) → Your LogicMonitor Portal (${cleanAccount || "configured account"}).`,
             },
             {
-              title: "2. Scene Visuals Key-Pool Flow (Scheduled & Ad-Hoc)",
-              text: "Cloudflare Workers AI (#1 → #2 → #3 → #4 → #5, 360s dedicated AI timer) → Fal.ai (#1..#5) → HuggingFace (#1..#5) → Pollinations / OpenRouter / Gemini → Editorial Photos (Tavily / Google Web / Wikipedia).",
+              title: "2. Scene Visuals Failover",
+              text: "Cloudflare Workers AI (#1 → #2 → #3 → #4 → #5, 360s dedicated AI budget) → Fal.ai → HuggingFace → Pollinations / OpenRouter / Gemini → Editorial Photos.",
             },
             {
-              title: "3. Voice & TTS Key-Pool Flow",
-              text: "ElevenLabs (#1 → #2 → #3 → #4 → #5 pre-flight character check) → Free Microsoft Edge Indian Neural TTS → Google Indian TTS (gTTS).",
-            },
-            {
-              title: "4. Search & AI Script Key-Pool Flow",
-              text: "Google News 14d RSS + Tavily (#1..#5) → Free Google News RSS + Wikipedia · Active LLM Provider (#1..#5) → Cross-Provider Auto-Failover.",
+              title: "3. Voice & Search Failover",
+              text: "ElevenLabs (#1..#5) → Edge Indian Neural TTS → gTTS · Google News 14d RSS + Tavily (#1..#5) → Free Google News RSS + Wikipedia.",
             },
           ].map((item) => (
             <div
               key={item.title}
               style={{
-                padding: "12px 14px",
-                borderRadius: "10px",
+                padding: "10px 12px",
+                borderRadius: "9px",
                 border: "1px solid var(--line, #e2e8f0)",
                 background: "var(--surface-subtle, #f8fafc)",
               }}
             >
-              <strong style={{ fontSize: "0.85rem", display: "block", marginBottom: "4px" }}>{item.title}</strong>
-              <span className="muted" style={{ fontSize: "0.8rem", lineHeight: 1.45 }}>{item.text}</span>
+              <strong style={{ fontSize: "0.82rem", display: "block", marginBottom: "2px" }}>{item.title}</strong>
+              <span className="muted" style={{ fontSize: "0.78rem", lineHeight: 1.4 }}>{item.text}</span>
             </div>
           ))}
         </div>

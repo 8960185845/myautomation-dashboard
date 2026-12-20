@@ -11515,6 +11515,7 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
 function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
   const [roleMatrix, setRoleMatrix] = useState(() => readRolePermissionsMap());
   const [activeSubTab, setActiveSubTab] = useState("users"); // "users" | "roles"
+  const [expandedRole, setExpandedRole] = useState("operator");
   const [showCreateRoleModal, setShowCreateRoleModal] = useState(false);
   const [newRoleDraft, setNewRoleDraft] = useState({
     name: "",
@@ -11634,19 +11635,20 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     e.preventDefault();
     const slug = newRoleDraft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
     if (!slug || slug.length < 2) {
-      notify("Enter a role name (at least 2 letters/numbers, e.g. editor, manager, reviewer).", "error");
+      notify("Enter a role name (2+ letters/numbers, e.g. editor).", "error");
       return;
     }
     if (slug === "superadmin") {
-      notify("Superadmin is reserved and already has all features.", "error");
+      notify("Superadmin is reserved.", "error");
       return;
     }
     const feats = newRoleDraft.features.length > 0 ? newRoleDraft.features : ["Overview"];
     const nextMatrix = { ...roleMatrix, [slug]: feats };
-    const ok = await persistRoleMatrix(nextMatrix, `Created role "${slug}" with ${feats.length} feature(s)!`);
+    const ok = await persistRoleMatrix(nextMatrix, `Created role "${slug}" (${feats.length} features)!`);
     if (ok) {
       setShowCreateRoleModal(false);
       setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
+      setExpandedRole(slug);
       setActiveSubTab("roles");
     }
   };
@@ -11656,7 +11658,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     if (!confirm(`Delete custom role "${roleKey}"?`)) return;
     const nextMatrix = { ...roleMatrix };
     delete nextMatrix[roleKey];
-    await persistRoleMatrix(nextMatrix, `Removed custom role "${roleKey}".`);
+    await persistRoleMatrix(nextMatrix, `Removed role "${roleKey}".`);
   };
 
   const deletedCount = users.filter((u) => u.is_deleted).length;
@@ -11737,7 +11739,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         custom_features: getRoleDefaultFeatures("operator"),
       });
       setShowAddModal(false);
-      notify("User created successfully with assigned features.");
+      notify("User created.");
       await load();
     } catch (error) {
       notify(error.message, "error");
@@ -11792,7 +11794,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         { scope: "single", user_id: editUser.id, minutes: Number(editUser.session_timeout_minutes || 15) },
         session
       );
-      notify(`Saved account, role & feature permissions for @${editUser.username}.`);
+      notify(`Saved @${editUser.username}.`);
       onTimeoutUpdated?.();
       setEditUser(null);
       setNewPass("");
@@ -11819,7 +11821,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         },
         session
       );
-      notify(`Restored @${user.username} to Active.`);
+      notify(`Restored @${user.username}.`);
       setEditUser(null);
       await load();
     } catch (error) {
@@ -11853,20 +11855,20 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     display: "inline-flex",
     alignItems: "center",
     gap: "6px",
-    padding: "4px 9px",
+    padding: "3px 9px",
     borderRadius: "7px",
     border: "1px solid var(--line, #e2e8f0)",
     background: "var(--surface-subtle, #f8fafc)",
     color: "var(--ink, #1e293b)",
-    fontSize: "0.79rem",
-    height: "32px",
+    fontSize: "0.78rem",
+    height: "30px",
     boxSizing: "border-box",
   };
   const liteSelectStyle = {
     background: "transparent",
     color: "inherit",
     border: "none",
-    fontSize: "0.79rem",
+    fontSize: "0.78rem",
     fontWeight: 600,
     padding: "0 2px",
     outline: "none",
@@ -11876,11 +11878,11 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     background: "#1f2937",
     border: "1px solid #1f2937",
     color: "#ffffff",
-    padding: "6px 12px",
-    borderRadius: "8px",
-    fontSize: "0.8rem",
+    padding: "5px 12px",
+    borderRadius: "7px",
+    fontSize: "0.79rem",
     fontWeight: 600,
-    height: "32px",
+    height: "30px",
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
@@ -11888,7 +11890,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
     cursor: "pointer",
   };
 
-  const renderFeatureSelectorBox = ({
+  const renderCompactFeatureChips = ({
     roleName,
     useCustom,
     selectedFeatures,
@@ -11904,76 +11906,77 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
       <div
         className="span-two"
         style={{
-          marginTop: "4px",
-          padding: "12px 14px",
-          borderRadius: "10px",
+          padding: "9px 11px",
+          borderRadius: "8px",
           border: "1px solid var(--line, #dbe3f0)",
           background: "var(--surface-subtle, #f8fafc)",
           display: "grid",
-          gap: "10px",
+          gap: "7px",
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-          <div>
-            <strong style={{ fontSize: "0.84rem", display: "block" }}>
-              Sidebar Tabs &amp; Feature Access ({effectiveList.length} of {ALL_STUDIO_FEATURES.length} enabled)
-            </strong>
-            <small className="muted" style={{ fontSize: "0.76rem" }}>
-              {useCustom
-                ? "Custom Individual Access: This user gets the exact features checked below."
-                : `Inheriting "${roleName}" role features. Check any box below (or toggle Custom) to customize just for this user.`}
-            </small>
-          </div>
-          <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-            <label className="check" style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600 }}>
-              <input
-                type="checkbox"
-                checked={Boolean(useCustom)}
-                onChange={(e) => onToggleUseCustom(e.target.checked, roleDefaults)}
-              />
-              <span>Custom individual features</span>
-            </label>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+          <span style={{ fontSize: "0.79rem", fontWeight: 600 }}>
+            Features ({effectiveList.length}/{ALL_STUDIO_FEATURES.length})
+            <span className="muted" style={{ fontWeight: 400, marginLeft: "6px" }}>
+              {useCustom ? "· Custom user override" : `· From "${roleName}" role`}
+            </span>
+          </span>
+          <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
+            {useCustom && (
+              <button
+                type="button"
+                className="secondary compact-btn"
+                style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
+                onClick={() => onToggleUseCustom(false, roleDefaults)}
+              >
+                Reset to Role
+              </button>
+            )}
             <button
               type="button"
               className="secondary compact-btn"
-              style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+              style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
               onClick={onSelectAll}
             >
-              Select All
+              All
             </button>
             <button
               type="button"
               className="secondary compact-btn"
-              style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+              style={{ padding: "1px 7px", fontSize: "0.71rem", height: "24px" }}
               onClick={onSelectMin}
             >
-              Read-Only Min
+              Min
             </button>
           </div>
         </div>
 
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
-            gap: "7px 12px",
-            padding: "10px",
-            borderRadius: "8px",
-            background: "var(--surface, #ffffff)",
-            border: "1px solid var(--line, #e2e8f0)",
-          }}
-        >
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
           {ALL_STUDIO_FEATURES.map((pg) => {
             const checked = effectiveList.includes(pg);
             return (
-              <label key={pg} className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => onToggleFeature(pg, effectiveList)}
-                />
-                <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
-              </label>
+              <button
+                key={pg}
+                type="button"
+                onClick={() => onToggleFeature(pg, effectiveList)}
+                style={{
+                  padding: "3px 9px",
+                  borderRadius: "999px",
+                  fontSize: "0.74rem",
+                  fontWeight: checked ? 600 : 500,
+                  border: checked ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
+                  background: checked ? "rgba(37, 99, 235, 0.11)" : "var(--surface, #fff)",
+                  color: checked ? "#1d4ed8" : "var(--muted, #64748b)",
+                  cursor: "pointer",
+                  height: "26px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+              >
+                <span>{checked ? "✓" : "+"}</span>
+                <span>{pg}</span>
+              </button>
             );
           })}
         </div>
@@ -11988,17 +11991,17 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
   const roleKeys = Object.keys(roleMatrix);
 
   return (
-    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "16px 18px" }}>
-      {/* TOP SUB-TABS + ACTION BUTTONS ("Users" | "Roles & Feature Permissions" + "+ Create Role" + "+ Add User") */}
+    <section className="panel lm-users-panel gpt-minimal-panel" style={{ padding: "14px 16px" }}>
+      {/* CLEAN SINGLE TOP BAR: SUB-TABS ON LEFT · ONE CONTEXTUAL BUTTON ON RIGHT */}
       <div
         style={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: "10px",
-          paddingBottom: "12px",
-          marginBottom: "12px",
+          gap: "8px",
+          paddingBottom: "10px",
+          marginBottom: "10px",
           borderBottom: "1px solid var(--line, #e2e8f0)",
         }}
       >
@@ -12008,29 +12011,40 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             className={activeSubTab === "users" ? "active" : ""}
             onClick={() => setActiveSubTab("users")}
           >
-            👤 Users ({users.filter((u) => showDeleted || !u.is_deleted).length})
+            Users ({users.filter((u) => showDeleted || !u.is_deleted).length})
           </button>
           <button
             type="button"
             className={activeSubTab === "roles" ? "active" : ""}
             onClick={() => setActiveSubTab("roles")}
           >
-            🛡️ Roles &amp; Feature Access ({roleKeys.length + 1} roles)
+            Roles ({roleKeys.length + 1})
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-          <button
-            type="button"
-            className="secondary compact-btn"
-            style={{ height: "32px", fontSize: "0.8rem", fontWeight: 600, padding: "0 12px" }}
-            onClick={() => {
-              setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
-              setShowCreateRoleModal(true);
-            }}
-          >
-            + Create Role
-          </button>
+        {activeSubTab === "roles" ? (
+          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+            <button
+              type="button"
+              style={litePrimaryBtnStyle}
+              onClick={() => {
+                setNewRoleDraft({ name: "", features: ["Overview", "History", "Analytics"] });
+                setShowCreateRoleModal(true);
+              }}
+            >
+              + Create Role
+            </button>
+            <button
+              type="button"
+              className="primary compact-btn"
+              style={{ height: "30px", fontSize: "0.79rem", padding: "0 12px" }}
+              disabled={savingMatrix}
+              onClick={() => persistRoleMatrix(roleMatrix)}
+            >
+              {savingMatrix ? "Saving…" : "Save Roles"}
+            </button>
+          </div>
+        ) : (
           <button
             type="button"
             style={litePrimaryBtnStyle}
@@ -12038,6 +12052,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
               setForm({
                 ...empty,
                 role: "operator",
+                mfa_enabled: true,
                 use_custom_features: false,
                 custom_features: getRoleDefaultFeatures("operator"),
               });
@@ -12046,188 +12061,148 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           >
             + Add User
           </button>
-        </div>
+        )}
       </div>
 
       {activeSubTab === "roles" ? (
-        <div style={{ display: "grid", gap: "14px" }}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: "10px",
-              padding: "12px 14px",
-              borderRadius: "10px",
-              border: "1px solid var(--line, #dbe3f0)",
-              background: "var(--surface-subtle, #f8fafc)",
-            }}
-          >
-            <div>
-              <strong style={{ fontSize: "0.9rem", display: "block" }}>
-                Role-Based Feature Permissions
-              </strong>
-              <small className="muted" style={{ fontSize: "0.79rem" }}>
-                Check or uncheck specific pages for any role below and click <strong>Save All Role Permissions</strong>, or click <strong>+ Create Role</strong> to create a brand-new custom role with individual checkboxes.
-              </small>
-            </div>
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button
-                type="button"
-                className="secondary compact-btn"
-                onClick={() => setShowCreateRoleModal(true)}
-              >
-                + Create New Role
-              </button>
-              <button
-                type="button"
-                className="primary compact-btn"
-                disabled={savingMatrix}
-                onClick={() => persistRoleMatrix(roleMatrix)}
-              >
-                {savingMatrix ? "Saving…" : "Save All Role Permissions"}
-              </button>
-            </div>
-          </div>
-
-          {/* Built-in Superadmin Reference Card */}
-          <div
-            style={{
-              padding: "12px 14px",
-              borderRadius: "11px",
-              border: "1px solid var(--line, #e2e8f0)",
-              background: "var(--surface-subtle, #f8fafc)",
-              opacity: 0.85,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-              <strong style={{ fontSize: "0.86rem" }}>
-                👑 Superadmin (Full Studio Owner · {ALL_STUDIO_FEATURES.length} of {ALL_STUDIO_FEATURES.length} features locked ON)
-              </strong>
-              <span className="gpt-role-chip">Protected</span>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-              {ALL_STUDIO_FEATURES.map((pg) => (
-                <span
-                  key={pg}
-                  style={{
-                    fontSize: "0.75rem",
-                    padding: "2px 8px",
-                    borderRadius: "6px",
-                    background: "var(--surface, #fff)",
-                    border: "1px solid var(--line, #dbe3f0)",
-                    fontWeight: 500,
-                  }}
-                >
-                  ✓ {pg}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          {/* Editable Role Cards */}
-          {Object.entries(roleMatrix).map(([rk, pages]) => {
-            const assignedUsersCount = users.filter((u) => !u.is_deleted && String(u.role).toLowerCase() === rk).length;
-            const isBuiltIn = rk === "operator" || rk === "viewer";
-            return (
-              <div
-                key={rk}
-                style={{
-                  padding: "14px 16px",
-                  borderRadius: "11px",
-                  border: "1px solid var(--line, #dbe3f0)",
-                  background: "var(--surface, #ffffff)",
-                  display: "grid",
-                  gap: "10px",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: "0.92rem", textTransform: "capitalize" }}>{rk}</strong>
-                    <span className="gpt-role-chip">{(pages || []).length} features</span>
-                    <small className="muted">{assignedUsersCount} user(s) assigned</small>
-                  </div>
-                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      className="secondary compact-btn"
-                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
-                      onClick={() => setMatrixAllOrMin(rk, true)}
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary compact-btn"
-                      style={{ padding: "3px 9px", fontSize: "0.75rem" }}
-                      onClick={() => setMatrixAllOrMin(rk, false)}
-                    >
-                      Clear to Overview
-                    </button>
-                    {!isBuiltIn && (
+        <div className="table-scroll">
+          <table className="lm-table">
+            <thead>
+              <tr>
+                <th style={{ width: "160px" }}>Role</th>
+                <th style={{ width: "90px" }}>Users</th>
+                <th>Assigned Features (Click pills to toggle)</th>
+                <th style={{ width: "145px", textAlign: "right" }}>Quick Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong style={{ fontSize: "0.83rem" }}>Superadmin</strong></td>
+                <td className="muted">{users.filter((u) => !u.is_deleted && u.role === "superadmin").length}</td>
+                <td>
+                  <span className="muted" style={{ fontSize: "0.78rem" }}>All {ALL_STUDIO_FEATURES.length} Studio features (Owner · Protected)</span>
+                </td>
+                <td style={{ textAlign: "right" }}><span className="gpt-role-chip">Locked</span></td>
+              </tr>
+              {Object.entries(roleMatrix).map(([rk, pages]) => {
+                const count = users.filter((u) => !u.is_deleted && String(u.role).toLowerCase() === rk).length;
+                const isBuiltIn = rk === "operator" || rk === "viewer";
+                const isOpen = expandedRole === rk;
+                return (
+                  <tr key={rk}>
+                    <td style={{ verticalAlign: "top", paddingTop: "10px" }}>
                       <button
                         type="button"
-                        className="danger compact-btn"
-                        style={{ padding: "3px 9px", fontSize: "0.75rem" }}
-                        onClick={() => handleDeleteRole(rk)}
+                        onClick={() => setExpandedRole(isOpen ? "" : rk)}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          padding: 0,
+                          fontWeight: 600,
+                          fontSize: "0.83rem",
+                          textTransform: "capitalize",
+                          cursor: "pointer",
+                          color: "inherit",
+                        }}
                       >
-                        Delete Role
+                        {isOpen ? "▾ " : "▸ "}
+                        {rk}
                       </button>
-                    )}
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))",
-                    gap: "8px 12px",
-                    padding: "10px 12px",
-                    borderRadius: "9px",
-                    background: "var(--surface-subtle, #f8fafc)",
-                    border: "1px solid var(--line, #e2e8f0)",
-                  }}
-                >
-                  {ALL_STUDIO_FEATURES.map((pg) => {
-                    const checked = (pages || []).includes(pg);
-                    return (
-                      <label key={pg} className="check" style={{ margin: 0, fontSize: "0.8rem", cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleMatrixFeature(rk, pg)}
-                        />
-                        <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <button
-              type="button"
-              className="primary"
-              disabled={savingMatrix}
-              onClick={() => persistRoleMatrix(roleMatrix)}
-            >
-              {savingMatrix ? "Saving Role Permissions…" : "Save All Role Permissions"}
-            </button>
-          </div>
+                    </td>
+                    <td className="muted" style={{ verticalAlign: "top", paddingTop: "10px" }}>{count}</td>
+                    <td>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                        {(isOpen ? ALL_STUDIO_FEATURES : pages || []).map((pg) => {
+                          const on = (pages || []).includes(pg);
+                          return (
+                            <button
+                              key={pg}
+                              type="button"
+                              onClick={() => toggleMatrixFeature(rk, pg)}
+                              title={on ? `Click to remove ${pg}` : `Click to grant ${pg}`}
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: "999px",
+                                fontSize: "0.73rem",
+                                fontWeight: on ? 600 : 400,
+                                border: on ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
+                                background: on ? "rgba(37, 99, 235, 0.1)" : "transparent",
+                                color: on ? "#1d4ed8" : "var(--muted, #64748b)",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {on ? `✓ ${pg}` : `+ ${pg}`}
+                            </button>
+                          );
+                        })}
+                        {!isOpen && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedRole(rk)}
+                            style={{
+                              padding: "2px 8px",
+                              borderRadius: "999px",
+                              fontSize: "0.72rem",
+                              border: "1px dashed var(--line, #cbd5e1)",
+                              background: "transparent",
+                              color: "#2563eb",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Edit ({(pages || []).length}/{ALL_STUDIO_FEATURES.length})
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ textAlign: "right", verticalAlign: "top", paddingTop: "8px", whiteSpace: "nowrap" }}>
+                      <div style={{ display: "inline-flex", gap: "4px" }}>
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
+                          onClick={() => {
+                            setExpandedRole(rk);
+                            setMatrixAllOrMin(rk, true);
+                          }}
+                        >
+                          All
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
+                          onClick={() => setMatrixAllOrMin(rk, false)}
+                        >
+                          Min
+                        </button>
+                        {!isBuiltIn && (
+                          <button
+                            type="button"
+                            className="danger compact-btn"
+                            style={{ padding: "2px 7px", fontSize: "0.72rem", height: "25px" }}
+                            onClick={() => handleDeleteRole(rk)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <>
-          <div className="lm-toolbar" style={{ gap: "8px" }}>
-            <div className="lm-filter-group" style={{ gap: "8px" }}>
-              <div className="lm-search-box" style={{ height: "32px", padding: "0 10px", borderRadius: "7px", fontSize: "0.8rem" }}>
+          <div className="lm-toolbar" style={{ gap: "6px" }}>
+            <div className="lm-filter-group" style={{ gap: "6px" }}>
+              <div className="lm-search-box" style={{ height: "30px", padding: "0 9px", borderRadius: "7px", fontSize: "0.79rem" }}>
                 <span style={{ opacity: 0.55 }}>⌕</span>
-                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.8rem" }} />
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter users or IP…" style={{ fontSize: "0.79rem" }} />
               </div>
               <div style={litePillStyle}>
-                <span className="muted" style={{ fontWeight: 500 }}>Roles:</span>
+                <span className="muted" style={{ fontWeight: 500 }}>Role:</span>
                 <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
                   <option value="all">All</option>
                   <option value="superadmin">Superadmin</option>
@@ -12251,25 +12226,24 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   <option value="all">All</option>
                   <option value="central">Admin Telegram</option>
                   <option value="personal">Personal TG / WA</option>
-                  <option value="whatsapp">WhatsApp Enabled</option>
+                  <option value="whatsapp">WhatsApp</option>
                 </select>
               </div>
-              <label className="check" style={{ margin: 0, fontSize: "0.79rem", cursor: "pointer" }}>
+              <label className="check" style={{ margin: 0, fontSize: "0.78rem", cursor: "pointer" }}>
                 <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
                 <span>Deleted ({deletedCount})</span>
               </label>
             </div>
           </div>
 
-          <div className="lm-toolbar" style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "8px" }}>
-            <div className="lm-filter-group" style={{ gap: "8px", fontSize: "0.8rem" }}>
-              <span className="lm-filter-label" style={{ fontSize: "0.79rem" }}>Timeout:</span>
+          <div className="lm-toolbar" style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid var(--line, #e2e8f0)", gap: "6px" }}>
+            <div className="lm-filter-group" style={{ gap: "6px", fontSize: "0.78rem" }}>
+              <span className="lm-filter-label" style={{ fontSize: "0.78rem" }}>Timeout:</span>
               <div style={litePillStyle}>
-                <span className="muted" style={{ fontWeight: 500 }}>Apply:</span>
                 <select style={liteSelectStyle} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
-                  <option value="all">All users (default)</option>
+                  <option value="all">All users</option>
                   {roleKeys.map((rk) => (
-                    <option value={rk} key={rk}>All {rk.charAt(0).toUpperCase() + rk.slice(1)}s</option>
+                    <option value={rk} key={rk}>All {rk}s</option>
                   ))}
                 </select>
               </div>
@@ -12279,57 +12253,55 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                 max="720"
                 value={bulkMinutes}
                 onChange={(e) => setBulkMinutes(e.target.value)}
-                style={{ width: "68px", height: "32px", padding: "4px 8px", fontSize: "0.8rem", borderRadius: "7px" }}
-                aria-label="Session timeout in minutes"
+                style={{ width: "62px", height: "30px", padding: "3px 7px", fontSize: "0.78rem", borderRadius: "7px" }}
               />
-              <span className="muted" style={{ fontSize: "0.79rem" }}>min</span>
-              <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimeout}>
+              <span className="muted">min</span>
+              <button type="button" className="secondary compact-btn" style={{ height: "30px", fontSize: "0.77rem", padding: "0 9px" }} disabled={saving} onClick={applyBulkTimeout}>
                 Apply
               </button>
 
-              <span className="lm-filter-label" style={{ marginLeft: "10px", fontSize: "0.79rem" }}>Timezone:</span>
+              <span className="lm-filter-label" style={{ marginLeft: "8px", fontSize: "0.78rem" }}>Timezone:</span>
               <div style={litePillStyle}>
-                <span className="muted" style={{ fontWeight: 500 }}>Scope:</span>
                 <select style={liteSelectStyle} value={tzBulkScope} onChange={(e) => setTzBulkScope(e.target.value)}>
                   <option value="all">All users</option>
                   {roleKeys.map((rk) => (
-                    <option value={rk} key={rk}>All {rk.charAt(0).toUpperCase() + rk.slice(1)}s</option>
+                    <option value={rk} key={rk}>All {rk}s</option>
                   ))}
                 </select>
               </div>
               <select
                 value={tzBulkValue}
                 onChange={(e) => setTzBulkValue(e.target.value)}
-                style={{ width: "auto", height: "32px", padding: "4px 8px", fontSize: "0.79rem", borderRadius: "7px" }}
+                style={{ width: "auto", height: "30px", padding: "3px 7px", fontSize: "0.78rem", borderRadius: "7px" }}
               >
                 {TIMEZONE_OPTIONS.map((tz) => (
                   <option value={tz.value} key={tz.value}>{tz.label}</option>
                 ))}
               </select>
-              <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }} disabled={saving} onClick={applyBulkTimezone}>
+              <button type="button" className="secondary compact-btn" style={{ height: "30px", fontSize: "0.77rem", padding: "0 9px" }} disabled={saving} onClick={applyBulkTimezone}>
                 Apply
               </button>
             </div>
           </div>
 
-          <div className="table-scroll" style={{ marginTop: "10px" }}>
+          <div className="table-scroll" style={{ marginTop: "8px" }}>
             <table className="lm-table">
               <thead>
                 <tr>
-                  <th style={{ width: "42px" }}>
+                  <th style={{ width: "38px" }}>
                     <input
                       type="checkbox"
                       checked={visible.length > 0 && selectedIds.length === visible.length}
                       onChange={(e) => setSelectedIds(e.target.checked ? visible.map((u) => u.id) : [])}
                     />
                   </th>
-                  <th style={{ width: "68px" }}>Actions</th>
+                  <th style={{ width: "58px" }}>Edit</th>
                   <th>Display Name</th>
-                  <th>User Name</th>
+                  <th>Username</th>
                   <th>Role &amp; Features</th>
                   <th>Last Login &amp; IP</th>
                   <th>Timeout &amp; TZ</th>
-                  <th>MFA &amp; OTP Routing</th>
+                  <th>MFA &amp; OTP</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -12359,7 +12331,6 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                         <button
                           type="button"
                           className="icon-action-btn"
-                          title="Edit role, individual features, status & OTP"
                           onClick={() => {
                             setEditUser({
                               ...u,
@@ -12386,11 +12357,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                           <span
                             className="gpt-role-chip"
                             style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              padding: "3px 9px",
+                              padding: "2px 8px",
                               borderRadius: "6px",
-                              fontSize: "0.76rem",
+                              fontSize: "0.75rem",
                               fontWeight: 600,
                               textTransform: "capitalize",
                               border: "1px solid var(--line, #e2e8f0)",
@@ -12399,26 +12368,20 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                           >
                             {u.role}
                           </span>
-                          <small
-                            className="muted"
-                            title={effFeatures.join(", ")}
-                            style={{ fontSize: "0.73rem", cursor: "help" }}
-                          >
-                            {u.role === "superadmin"
-                              ? "All 12 features"
-                              : `${effFeatures.length} features${hasCustomList ? " (Custom)" : ""}`}
+                          <small className="muted" title={effFeatures.join(", ")} style={{ fontSize: "0.72rem" }}>
+                            {u.role === "superadmin" ? "All 12" : `${effFeatures.length}${hasCustomList ? " custom" : ""}`}
                           </small>
                         </div>
                       </td>
                       <td>
                         {u.last_login_at ? (
                           <>
-                            <span style={{ fontWeight: 500 }}>{formatDate(u.last_login_at)}</span>
+                            <span style={{ fontWeight: 500, fontSize: "0.8rem" }}>{formatDate(u.last_login_at)}</span>
                             <br />
                             <small className="muted" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{u.last_login_ip || "—"}</small>
                           </>
                         ) : (
-                          <span className="muted">Never signed in</span>
+                          <span className="muted">Never</span>
                         )}
                       </td>
                       <td>
@@ -12426,33 +12389,28 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                         <br />
                         <small className="muted">{u.timezone || "Asia/Kolkata"}</small>
                       </td>
-                      <td style={{ fontSize: "0.83rem" }}>
+                      <td style={{ fontSize: "0.8rem" }}>
                         {u.mfa_enabled === false ? (
                           <span
                             style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
-                              padding: "2px 8px",
+                              padding: "2px 7px",
                               borderRadius: "6px",
-                              fontSize: "0.75rem",
+                              fontSize: "0.73rem",
                               fontWeight: 600,
                               background: "rgba(245, 158, 11, 0.14)",
                               color: "#b45309",
                             }}
                           >
-                            MFA Off (Username &amp; Password only)
+                            MFA Off (Password only)
                           </span>
                         ) : u.otp_channel === "whatsapp" ? (
-                          <span>WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
+                          <span>WhatsApp · {u.whatsapp_phone || "Admin WA"}</span>
                         ) : u.otp_channel === "both" ? (
-                          <span>Telegram + WhatsApp · <code style={{ fontSize: "0.78rem" }}>{u.whatsapp_phone || "Default Admin WA"}</code></span>
-                        ) : !u.otp_channel && u.role === "superadmin" ? (
-                          <span>Auto (Admin Telegram + Default Admin WA)</span>
+                          <span>TG + WA · {u.whatsapp_phone || "Admin WA"}</span>
                         ) : u.telegram_chat_id ? (
-                          <span>Personal Telegram · <code style={{ fontSize: "0.78rem" }}>{u.telegram_chat_id}</code></span>
+                          <span>TG · {u.telegram_chat_id}</span>
                         ) : (
-                          <span className="muted">Admin Telegram</span>
+                          <span className="muted">Admin TG</span>
                         )}
                       </td>
                       <td>
@@ -12461,16 +12419,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: "6px",
-                            padding: "3px 9px",
+                            gap: "5px",
+                            padding: "2px 8px",
                             borderRadius: "999px",
-                            fontSize: "0.76rem",
+                            fontSize: "0.74rem",
                             fontWeight: 500,
                             border: "1px solid var(--line, #e2e8f0)",
                           }}
                         >
                           <span
-                            className={`gpt-status-dot ${pillStatus}`}
                             style={{
                               width: "6px",
                               height: "6px",
@@ -12495,44 +12452,44 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </>
       )}
 
-      {/* MODAL 1: CREATE NEW CUSTOM ROLE WITH INDIVIDUAL FEATURE CHECKBOXES */}
+      {/* COMPACT CREATE ROLE MODAL (NO `<code>` INSIDE `<label>`!) */}
       {showCreateRoleModal && (
         <div className="modal-backdrop" onClick={() => setShowCreateRoleModal(false)}>
-          <div className="modal-card" style={{ maxWidth: "600px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>🛡️ Create Custom Role</h3>
+          <div className="modal-card" style={{ maxWidth: "480px", width: "100%", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" style={{ marginBottom: "10px" }}>
+              <h3 style={{ fontSize: "1rem", margin: 0 }}>Create Custom Role</h3>
               <button type="button" className="toast-close" onClick={() => setShowCreateRoleModal(false)}>×</button>
             </div>
-            <form onSubmit={handleCreateRoleSubmit}>
-              <label>
-                Role name (e.g. <code>editor</code>, <code>publisher</code>, <code>analyst</code>)
+            <form onSubmit={handleCreateRoleSubmit} style={{ display: "grid", gap: "12px" }}>
+              <label style={{ fontSize: "0.82rem" }}>
+                Role Name
                 <input
                   required
                   autoFocus
                   value={newRoleDraft.name}
                   onChange={(e) => setNewRoleDraft({ ...newRoleDraft, name: e.target.value })}
-                  placeholder="Enter role name…"
+                  placeholder="e.g. editor, publisher, analyst"
                 />
               </label>
 
-              <div style={{ marginTop: "12px" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                  <strong style={{ fontSize: "0.85rem" }}>
-                    Select Individual Features for this Role ({newRoleDraft.features.length} selected)
-                  </strong>
-                  <div style={{ display: "flex", gap: "6px" }}>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                  <span style={{ fontSize: "0.81rem", fontWeight: 600 }}>
+                    Allowed Features ({newRoleDraft.features.length}/{ALL_STUDIO_FEATURES.length})
+                  </span>
+                  <div style={{ display: "flex", gap: "5px" }}>
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                      style={{ padding: "1px 8px", fontSize: "0.72rem", height: "24px" }}
                       onClick={() => setNewRoleDraft((d) => ({ ...d, features: [...ALL_STUDIO_FEATURES] }))}
                     >
-                      Select All
+                      All
                     </button>
                     <button
                       type="button"
                       className="secondary compact-btn"
-                      style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                      style={{ padding: "1px 8px", fontSize: "0.72rem", height: "24px" }}
                       onClick={() => setNewRoleDraft((d) => ({ ...d, features: ["Overview"] }))}
                     >
                       Clear
@@ -12542,11 +12499,11 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
 
                 <div
                   style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(155px, 1fr))",
-                    gap: "8px 12px",
-                    padding: "12px",
-                    borderRadius: "10px",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "6px",
+                    padding: "10px",
+                    borderRadius: "9px",
                     border: "1px solid var(--line, #dbe3f0)",
                     background: "var(--surface-subtle, #f8fafc)",
                   }}
@@ -12554,31 +12511,40 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   {ALL_STUDIO_FEATURES.map((pg) => {
                     const checked = newRoleDraft.features.includes(pg);
                     return (
-                      <label key={pg} className="check" style={{ margin: 0, fontSize: "0.81rem", cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setNewRoleDraft((d) => {
-                              const next = d.features.includes(pg)
-                                ? d.features.filter((x) => x !== pg)
-                                : [...d.features, pg];
-                              return { ...d, features: next.length ? next : ["Overview"] };
-                            })
-                          }
-                        />
-                        <span style={{ fontWeight: checked ? 600 : 400 }}>{pg}</span>
-                      </label>
+                      <button
+                        key={pg}
+                        type="button"
+                        onClick={() =>
+                          setNewRoleDraft((d) => {
+                            const next = d.features.includes(pg)
+                              ? d.features.filter((x) => x !== pg)
+                              : [...d.features, pg];
+                            return { ...d, features: next.length ? next : ["Overview"] };
+                          })
+                        }
+                        style={{
+                          padding: "4px 10px",
+                          borderRadius: "999px",
+                          fontSize: "0.75rem",
+                          fontWeight: checked ? 600 : 500,
+                          border: checked ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
+                          background: checked ? "rgba(37, 99, 235, 0.11)" : "var(--surface, #fff)",
+                          color: checked ? "#1d4ed8" : "var(--muted, #64748b)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {checked ? `✓ ${pg}` : `+ ${pg}`}
+                      </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="button-row form-actions-row" style={{ marginTop: "16px" }}>
-                <button className="primary" disabled={savingMatrix}>
-                  {savingMatrix ? "Creating Role…" : "Create Role & Save Features"}
+              <div className="button-row" style={{ marginTop: "4px" }}>
+                <button className="primary compact-btn" style={{ height: "34px", padding: "0 14px" }} disabled={savingMatrix}>
+                  {savingMatrix ? "Saving…" : "Create Role"}
                 </button>
-                <button type="button" className="secondary" onClick={() => setShowCreateRoleModal(false)}>
+                <button type="button" className="secondary compact-btn" style={{ height: "34px", padding: "0 12px" }} onClick={() => setShowCreateRoleModal(false)}>
                   Cancel
                 </button>
               </div>
@@ -12587,19 +12553,19 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
         </div>
       )}
 
-      {/* MODAL 2: CREATE USER (WITH ROLE PICKER + INDIVIDUAL FEATURE CHECKBOXES) */}
+      {/* COMPACT ADD USER MODAL */}
       {showAddModal && (
         <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
-          <div className="modal-card" style={{ maxWidth: "660px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>Create dashboard user</h3>
+          <div className="modal-card" style={{ maxWidth: "560px", width: "100%", maxHeight: "86vh", overflowY: "auto", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" style={{ marginBottom: "10px" }}>
+              <h3 style={{ fontSize: "1rem", margin: 0 }}>Add User</h3>
               <button type="button" className="toast-close" onClick={() => setShowAddModal(false)}>×</button>
             </div>
             <form onSubmit={create}>
-              <div className="two-col">
+              <div className="two-col" style={{ gap: "10px" }}>
                 <label>Display name<input required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></label>
                 <label>Username<input required pattern="[a-zA-Z0-9._-]{3,40}" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label>
-                <label>Initial password (12+ chars)<input required type="password" minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
+                <label>Password (12+ chars)<input required type="password" minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
                 <label>
                   Role
                   <select
@@ -12619,7 +12585,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   </select>
                 </label>
 
-                {renderFeatureSelectorBox({
+                {renderCompactFeatureChips({
                   roleName: form.role,
                   useCustom: form.use_custom_features,
                   selectedFeatures: form.custom_features,
@@ -12630,11 +12596,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                       const next = currentEffective.includes(pg)
                         ? currentEffective.filter((x) => x !== pg)
                         : [...currentEffective, pg];
-                      return {
-                        ...prev,
-                        use_custom_features: true,
-                        custom_features: next.length ? next : ["Overview"],
-                      };
+                      return { ...prev, use_custom_features: true, custom_features: next.length ? next : ["Overview"] };
                     }),
                   onSelectAll: () =>
                     setForm((prev) => ({ ...prev, use_custom_features: true, custom_features: [...ALL_STUDIO_FEATURES] })),
@@ -12645,9 +12607,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                 <label
                   className="check span-two"
                   style={{
-                    margin: "2px 0",
-                    padding: "10px 12px",
-                    borderRadius: "9px",
+                    margin: 0,
+                    padding: "8px 10px",
+                    borderRadius: "8px",
                     border: "1px solid var(--line, #dbe3f0)",
                     background: "var(--surface-subtle, #f8fafc)",
                     cursor: "pointer",
@@ -12658,17 +12620,17 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     checked={form.mfa_enabled !== false}
                     onChange={(e) => setForm({ ...form, mfa_enabled: e.target.checked })}
                   />
-                  <span style={{ fontSize: "0.82rem" }}>
-                    <strong>Require MFA / OTP on Sign-In</strong> — Untick to allow this user to sign in with <strong>Username &amp; Password only</strong> (only Superadmin can change this; user cannot toggle it).
+                  <span style={{ fontSize: "0.79rem" }}>
+                    <strong>Require MFA / OTP</strong> (Untick for Username &amp; Password only — user cannot change this)
                   </span>
                 </label>
 
                 <label style={{ opacity: form.mfa_enabled === false ? 0.5 : 1 }}>
-                  OTP Verification Channel
+                  OTP Channel
                   <select disabled={form.mfa_enabled === false} value={form.otp_channel} onChange={(e) => setForm({ ...form, otp_channel: e.target.value })}>
-                    <option value="telegram">Telegram (Personal ID or Admin Chat)</option>
-                    <option value="whatsapp">WhatsApp (Free Meta Cloud / Dev Number)</option>
-                    <option value="both">Both (Telegram + WhatsApp)</option>
+                    <option value="telegram">Telegram</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="both">Telegram + WhatsApp</option>
                   </select>
                 </label>
                 <label>
@@ -12680,33 +12642,33 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   </select>
                 </label>
                 <label>
-                  Personal Telegram Chat ID <span className="optional">(optional)</span>
-                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                  Telegram Chat ID (optional)
+                  <input value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} placeholder="Blank = Admin TG" />
                 </label>
                 <label>
-                  WhatsApp Phone <span className="optional">(with country code)</span>
+                  WhatsApp Phone (optional)
                   <input value={form.whatsapp_phone} onChange={(e) => setForm({ ...form, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
                 </label>
               </div>
-              <div className="button-row form-actions-row">
-                <button className="primary" disabled={saving}>Create user</button>
-                <button type="button" className="secondary" onClick={() => setShowAddModal(false)}>Cancel</button>
+              <div className="button-row" style={{ marginTop: "12px" }}>
+                <button className="primary compact-btn" style={{ height: "34px", padding: "0 14px" }} disabled={saving}>Create User</button>
+                <button type="button" className="secondary compact-btn" style={{ height: "34px", padding: "0 12px" }} onClick={() => setShowAddModal(false)}>Cancel</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* MODAL 3: EDIT USER (WITH ROLE PICKER + INDIVIDUAL FEATURE CHECKBOXES) */}
+      {/* COMPACT EDIT USER MODAL */}
       {editUser && (
         <div className="modal-backdrop" onClick={() => setEditUser(null)}>
-          <div className="modal-card" style={{ maxWidth: "660px", width: "100%" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>Manage user @{editUser.username}</h3>
+          <div className="modal-card" style={{ maxWidth: "560px", width: "100%", maxHeight: "86vh", overflowY: "auto", padding: "18px" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" style={{ marginBottom: "10px" }}>
+              <h3 style={{ fontSize: "1rem", margin: 0 }}>Edit @{editUser.username}</h3>
               <button type="button" className="toast-close" onClick={() => setEditUser(null)}>×</button>
             </div>
             <form onSubmit={saveEditUser}>
-              <div className="two-col">
+              <div className="two-col" style={{ gap: "10px" }}>
                 {editUser.role !== "superadmin" && (
                   <>
                     <label>Display name<input required value={editUser.display_name || ""} onChange={(e) => setEditUser({ ...editUser, display_name: e.target.value })} /></label>
@@ -12729,7 +12691,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                       </select>
                     </label>
 
-                    {renderFeatureSelectorBox({
+                    {renderCompactFeatureChips({
                       roleName: editUser.role,
                       useCustom: editUser.use_custom_features,
                       selectedFeatures: editUser.custom_features || getRoleDefaultFeatures(editUser.role),
@@ -12740,11 +12702,7 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                           const next = currentEffective.includes(pg)
                             ? currentEffective.filter((x) => x !== pg)
                             : [...currentEffective, pg];
-                          return {
-                            ...prev,
-                            use_custom_features: true,
-                            custom_features: next.length ? next : ["Overview"],
-                          };
+                          return { ...prev, use_custom_features: true, custom_features: next.length ? next : ["Overview"] };
                         }),
                       onSelectAll: () =>
                         setEditUser((prev) => ({ ...prev, use_custom_features: true, custom_features: [...ALL_STUDIO_FEATURES] })),
@@ -12752,28 +12710,29 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                         setEditUser((prev) => ({ ...prev, use_custom_features: true, custom_features: ["Overview", "History", "Analytics"] })),
                     })}
 
-                    <label className="span-two">
-                      Account status
+                    <label>
+                      Status
                       <select
                         value={editUser.active === false ? "suspended" : "active"}
                         onChange={(e) => setEditUser({ ...editUser, active: e.target.value === "active" })}
                       >
                         <option value="active">Active</option>
-                        <option value="suspended">Suspended (Blocks login &amp; revokes active session)</option>
+                        <option value="suspended">Suspended</option>
                       </select>
                     </label>
-                    <label className="span-two">
-                      Reset password <span className="optional">(optional)</span>
-                      <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Leave blank to keep existing" />
+                    <label>
+                      Reset Password (optional)
+                      <input type="password" minLength="12" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Blank keeps current" />
                     </label>
                   </>
                 )}
+
                 <label
                   className="check span-two"
                   style={{
-                    margin: "2px 0",
-                    padding: "10px 12px",
-                    borderRadius: "9px",
+                    margin: 0,
+                    padding: "8px 10px",
+                    borderRadius: "8px",
                     border: "1px solid var(--line, #dbe3f0)",
                     background: "var(--surface-subtle, #f8fafc)",
                     cursor: "pointer",
@@ -12784,21 +12743,21 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     checked={editUser.mfa_enabled !== false}
                     onChange={(e) => setEditUser({ ...editUser, mfa_enabled: e.target.checked })}
                   />
-                  <span style={{ fontSize: "0.82rem" }}>
-                    <strong>Require MFA / OTP on Sign-In</strong> — Untick to turn off MFA for @{editUser.username} so <strong>Username &amp; Password alone</strong> is enough (managed strictly by Superadmin).
+                  <span style={{ fontSize: "0.79rem" }}>
+                    <strong>Require MFA / OTP</strong> (Untick for Username &amp; Password only — user cannot change this)
                   </span>
                 </label>
 
                 <label style={{ opacity: editUser.mfa_enabled === false ? 0.5 : 1 }}>
                   OTP Channel
                   <select disabled={editUser.mfa_enabled === false} value={editUser.otp_channel || "telegram"} onChange={(e) => setEditUser({ ...editUser, otp_channel: e.target.value })}>
-                    <option value="telegram">Telegram (Personal or Admin)</option>
-                    <option value="whatsapp">WhatsApp (Meta Cloud / Dev)</option>
-                    <option value="both">Both (Telegram + WhatsApp)</option>
+                    <option value="telegram">Telegram</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="both">Telegram + WhatsApp</option>
                   </select>
                 </label>
                 <label>
-                  User Timezone
+                  Timezone
                   <select value={editUser.timezone || "Asia/Kolkata"} onChange={(e) => setEditUser({ ...editUser, timezone: e.target.value })}>
                     {TIMEZONE_OPTIONS.map((tz) => (
                       <option value={tz.value} key={tz.value}>{tz.label}</option>
@@ -12806,15 +12765,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   </select>
                 </label>
                 <label>
-                  Personal Telegram Chat ID
-                  <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} placeholder="Blank uses Admin Telegram" />
+                  Telegram Chat ID
+                  <input value={editUser.telegram_chat_id || ""} onChange={(e) => setEditUser({ ...editUser, telegram_chat_id: e.target.value })} placeholder="Blank = Admin TG" />
                 </label>
                 <label>
-                  WhatsApp Number <span className="optional">(country code)</span>
+                  WhatsApp Number
                   <input value={editUser.whatsapp_phone || ""} onChange={(e) => setEditUser({ ...editUser, whatsapp_phone: e.target.value })} placeholder="e.g. 9198XXXXXXXX" />
                 </label>
                 <label className="span-two">
-                  Session timeout (minutes, 5–720)
+                  Session Timeout (minutes, 5–720)
                   <input
                     type="number"
                     min="5"
@@ -12825,20 +12784,20 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                   />
                 </label>
               </div>
-              <div className="button-row form-actions-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+              <div className="button-row" style={{ marginTop: "12px", justifyContent: "space-between", flexWrap: "wrap" }}>
                 <div className="button-row">
-                  <button className="primary" disabled={saving}>Save changes</button>
+                  <button className="primary compact-btn" style={{ height: "34px", padding: "0 14px" }} disabled={saving}>Save Changes</button>
                   {editUser.is_deleted && (
-                    <button type="button" className="secondary" disabled={saving} onClick={() => restoreUser(editUser)}>
-                      Restore user
+                    <button type="button" className="secondary compact-btn" style={{ height: "34px" }} disabled={saving} onClick={() => restoreUser(editUser)}>
+                      Restore
                     </button>
                   )}
-                  <button type="button" className="secondary" onClick={() => setEditUser(null)}>Cancel</button>
+                  <button type="button" className="secondary compact-btn" style={{ height: "34px", padding: "0 12px" }} onClick={() => setEditUser(null)}>Cancel</button>
                 </div>
                 {editUser.role !== "superadmin" && (
-                  <div className="button-row">
-                    <button type="button" className="danger" disabled={saving} onClick={() => remove(editUser)}>Delete user</button>
-                  </div>
+                  <button type="button" className="danger compact-btn" style={{ height: "34px", padding: "0 12px" }} disabled={saving} onClick={() => remove(editUser)}>
+                    Delete
+                  </button>
                 )}
               </div>
             </form>
@@ -13843,6 +13802,7 @@ function StudioAppInner() {
         callApi={callApi}
         notify={notify}
         formatDate={formatDate}
+        user={activeUserObj}
         settings={store.settings}
         secretDetails={store.secretDetails}
         refreshTick={refreshTick}
