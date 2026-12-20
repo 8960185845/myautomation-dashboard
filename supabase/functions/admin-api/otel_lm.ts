@@ -1,6 +1,7 @@
 // ==============================================================================
 // STANDALONE SUPABASE EDGE FUNCTION: `otel_lm.ts` (`/functions/v1/otel_lm-ts`)
 // Dedicated OpenTelemetry & LogicMonitor APM Microservice for Arshad Media Studio.
+// Supports Per-User Isolated Credentials, Configs & Export Logs!
 // ==============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -174,8 +175,45 @@ function normalizeLmEndpoint(rawEp: string, rawAcc: string): string {
   return "";
 }
 
-async function getStoredApiKeys(): Promise<Record<string, string>> {
-  const { data } = await db.from("state").select("value").eq("key", "admin_provider_keys").maybeSingle();
+type ScopeIdentity = {
+  isSuper: boolean;
+  uname: string;
+  cfgKey: string;
+  credsKey: string;
+  logKey: string;
+  workerDiagKey: string;
+};
+
+function resolveScope(actorUsername: string, actorRole: string): ScopeIdentity {
+  const cleanUser = String(actorUsername || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  const cleanRole = String(actorRole || "").trim().toLowerCase();
+  const isSuper =
+    cleanRole === "superadmin" ||
+    (!cleanRole && (!cleanUser || cleanUser === "superadmin" || cleanUser === "system" || cleanUser === "scheduler"));
+
+  if (isSuper) {
+    return {
+      isSuper: true,
+      uname: cleanUser || "superadmin",
+      cfgKey: "lm_tracing_config",
+      credsKey: "admin_provider_keys",
+      logKey: "lm_trace_export_log",
+      workerDiagKey: "lm_worker_last_export",
+    };
+  }
+  const u = cleanUser || "user";
+  return {
+    isSuper: false,
+    uname: u,
+    cfgKey: `lm_tracing_config:${u}`,
+    credsKey: `lm_user_creds:${u}`,
+    logKey: `lm_trace_export_log:${u}`,
+    workerDiagKey: `lm_worker_last_export:${u}`,
+  };
+}
+
+async function getStoredKeysForScope(scope: ScopeIdentity): Promise<Record<string, string>> {
+  const { data } = await db.from("state").select("value").eq("key", scope.credsKey).maybeSingle();
   try {
     return JSON.parse(data?.value || "{}");
   } catch {
@@ -183,8 +221,31 @@ async function getStoredApiKeys(): Promise<Record<string, string>> {
   }
 }
 
-async function readUiTracingConfig(): Promise<LmTracingUiConfig> {
+async function readUiTracingConfig(scope: ScopeIdentity): Promise<LmTracingUiConfig> {
   try {
+    if (!scope.isSuper) {
+      const { data } = await db.from("state").select("value").eq("key", scope.cfgKey).maybeSingle();
+      let parsed: any = null;
+      try {
+        parsed = data?.value ? JSON.parse(data.value) : null;
+      } catch {}
+      const userDefaults: LmTracingUiConfig = {
+        ...DEFAULT_TRACING_CONFIG,
+        service_namespace: `${scope.uname}-media-studio`,
+        edge_service_name: `${scope.uname}-edge-api`,
+        worker_service_name: `${scope.uname}-worker`,
+      };
+      return {
+        ...userDefaults,
+        ...(parsed && typeof parsed === "object" ? parsed : {}),
+        mirror_worker_to_edge_service:
+          parsed?.mirror_worker_to_edge_service !== undefined ? Boolean(parsed.mirror_worker_to_edge_service) : true,
+        poll_sample_seconds: Number.isFinite(Number(parsed?.poll_sample_seconds))
+          ? Number(parsed.poll_sample_seconds)
+          : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
+      };
+    }
+
     const [stateRes, appSetRes] = await Promise.all([
       db.from("state").select("value").eq("key", "lm_tracing_config").maybeSingle(),
       db.from("app_settings").select("settings").eq("id", "default").maybeSingle(),
@@ -239,9 +300,9 @@ function summarizeSpanBreakdown(spans: OtelSpanRecord[]) {
   });
 }
 
-async function appendTraceExportLog(entry: Record<string, unknown>) {
+async function appendTraceExportLog(logKey: string, entry: Record<string, unknown>) {
   try {
-    const { data } = await db.from("state").select("value").eq("key", "lm_trace_export_log").maybeSingle();
+    const { data } = await db.from("state").select("value").eq("key", logKey).maybeSingle();
     let list: any[] = [];
     try {
       list = JSON.parse(data?.value || "[]");
@@ -249,37 +310,45 @@ async function appendTraceExportLog(entry: Record<string, unknown>) {
     } catch {
       list = [];
     }
-    const next = [{ ...entry, at: new Date().toISOString() }, ...list].slice(0, 250);
-    await db.from("state").upsert({ key: "lm_trace_export_log", value: JSON.stringify(next) });
+    const next = [{ ...entry, at: new Date().toISOString() }, ...list].slice(0, 200);
+    await db.from("state").upsert({ key: logKey, value: JSON.stringify(next) });
   } catch {}
 }
 
-let _resolvedCache: { ts: number; data: any } = { ts: 0, data: null };
+const _resolvedCacheMap: Record<string, { ts: number; data: any }> = {};
 const _lmPollSampleMap: Record<string, number> = {};
 
-function invalidateCache() {
-  _resolvedCache = { ts: 0, data: null };
+function invalidateCache(scopeKey?: string) {
+  if (scopeKey) delete _resolvedCacheMap[scopeKey];
+  else {
+    for (const k of Object.keys(_resolvedCacheMap)) delete _resolvedCacheMap[k];
+  }
 }
 
-async function resolveFullTracingConfig(forceRefresh = false) {
-  if (!forceRefresh && _resolvedCache.data && Date.now() - _resolvedCache.ts < 30_000) {
-    return _resolvedCache.data;
+async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = false) {
+  const cacheEntry = _resolvedCacheMap[scope.cfgKey];
+  if (!forceRefresh && cacheEntry?.data && Date.now() - cacheEntry.ts < 30_000) {
+    return cacheEntry.data;
   }
   const [stored, uiCfg] = await Promise.all([
-    getStoredApiKeys().catch(() => ({} as Record<string, string>)),
-    readUiTracingConfig(),
+    getStoredKeysForScope(scope).catch(() => ({} as Record<string, string>)),
+    readUiTracingConfig(scope),
   ]);
 
   const upperMap: Record<string, string> = {};
   for (const [k, v] of Object.entries(stored || {})) {
     if (v) upperMap[k.trim().toUpperCase()] = String(v).trim();
   }
+  // Strict User Isolation: Non-superadmin users ONLY read their own personal saved credentials (`lm_user_creds:<username>`),
+  // NEVER falling back to Superadmin's `Deno.env` or `admin_provider_keys`!
   const pick = (cands: string[]) => {
     for (const c of cands) {
       const cu = c.toUpperCase();
       if (upperMap[cu]) return upperMap[cu];
-      const ev = env(cu) || env(c);
-      if (ev) return ev;
+      if (scope.isSuper) {
+        const ev = env(cu) || env(c);
+        if (ev) return ev;
+      }
     }
     return "";
   };
@@ -331,6 +400,7 @@ async function resolveFullTracingConfig(forceRefresh = false) {
     "arshad-studio-worker";
 
   const resolved = {
+    scope,
     ui: uiCfg,
     stored,
     endpoint,
@@ -350,11 +420,13 @@ async function resolveFullTracingConfig(forceRefresh = false) {
         ? uiCfg.environment
         : pick(["DEPLOYMENT_ENVIRONMENT"]) || uiCfg.environment) || "production",
     inVault: Boolean(stored.LOGICMONITOR_BEARER_TOKEN || stored.LOGICMONITOR_ACCESS_KEY),
-    inEdgeEnv: Boolean(env("LOGICMONITOR_BEARER_TOKEN") || env("LM_BEARER_TOKEN") || env("LOGICMONITOR_ACCESS_KEY")),
+    inEdgeEnv: scope.isSuper
+      ? Boolean(env("LOGICMONITOR_BEARER_TOKEN") || env("LM_BEARER_TOKEN") || env("LOGICMONITOR_ACCESS_KEY"))
+      : false,
   };
 
   if (resolved.endpoint && (resolved.bearer || (resolved.accessId && resolved.accessKey))) {
-    _resolvedCache = { ts: Date.now(), data: resolved };
+    _resolvedCacheMap[scope.cfgKey] = { ts: Date.now(), data: resolved };
   }
   return resolved;
 }
@@ -392,10 +464,11 @@ async function exportSpansToLogicMonitor(
   if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
     return {
       ok: false,
-      error: "LogicMonitor account/endpoint or Bearer token is missing in Traces & APM settings.",
+      error: "LogicMonitor account/endpoint or Bearer token is not configured for your account yet.",
     };
   }
 
+  const logKey = cfg.scope?.logKey || "lm_trace_export_log";
   const exportStartMs = Date.now();
   const filteredBatch = spansInput.filter((sp, idx) => {
     if (idx === 0 || !sp.parentSpanId) return true;
@@ -408,10 +481,6 @@ async function exportSpansToLogicMonitor(
   const mirrorMode = cfg.ui?.mirror_worker_to_edge_service !== false;
   const lmSvcName = overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName;
   const displaySvcName = overrideService?.displayServiceName || lmSvcName;
-  // CRITICAL FOR LOGICMONITOR RESOURCE IDENTITY:
-  // LogicMonitor binds an APM Service (`service.name`) to its initial `host.name` + `cloud.provider` resource signature.
-  // When mirroring worker spans into the active Edge service, the OTLP `resource.attributes` MUST match the Edge resource
-  // byte-for-byte (no extra/conflicting resource keys!), while worker metadata lives on the span attributes!
   const hostSuffix = overrideService && !mirrorMode ? overrideService.hostSuffix : "supabase-edge";
   const cloudProv = overrideService && !mirrorMode ? overrideService.cloudProvider : "supabase-edge";
   const rootOp = String(filteredBatch[0]?.name || `edge.${actionName}`);
@@ -458,7 +527,7 @@ async function exportSpansToLogicMonitor(
   const bodyStr = JSON.stringify(payload);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    "User-Agent": "ArshadMediaStudio-OTel/3.4",
+    "User-Agent": "ArshadMediaStudio-OTel/3.5",
   };
   if (cfg.ui.auth_mode === "lmv1" && cfg.accessId && cfg.accessKey) {
     const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
@@ -482,8 +551,9 @@ async function exportSpansToLogicMonitor(
     lastStatus = res.status;
     if (res.ok) {
       if (recordLog && !READ_POLL_ACTIONS.has(actionName.toLowerCase())) {
-        await appendTraceExportLog({
+        await appendTraceExportLog(logKey, {
           ok: true,
+          owner: cfg.scope?.uname || "superadmin",
           source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
           service: displaySvcName,
           lm_service: lmSvcName,
@@ -508,8 +578,9 @@ async function exportSpansToLogicMonitor(
   }
 
   if (recordLog) {
-    await appendTraceExportLog({
+    await appendTraceExportLog(logKey, {
       ok: false,
+      owner: cfg.scope?.uname || "superadmin",
       source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
       service: displaySvcName,
       lm_service: lmSvcName,
@@ -540,6 +611,8 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || "");
     const actorUsername = String(body.actor_username || "superadmin");
+    const actorRole = String(body.actor_role || "");
+    const scope = resolveScope(actorUsername, actorRole);
 
     if (action === "invalidate_cache") {
       invalidateCache();
@@ -547,16 +620,22 @@ Deno.serve(async (req) => {
     }
 
     if (action === "ingest_edge_spans") {
-      const cfg = await resolveFullTracingConfig(false);
+      const cfg = await resolveFullTracingConfig(scope, false);
+      // If a non-superadmin user hasn't configured their own LM credentials yet, silently skip without polluting superadmin's trace log!
+      if (!scope.isSuper && (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey)))) {
+        return json({ ok: true, skipped: "user_unconfigured" });
+      }
       if (!cfg.ui.enabled || !cfg.ui.edge_enabled) {
         return json({
           ok: true,
           skipped: "disabled",
-          ui_summary: {
-            enabled: cfg.ui.enabled,
-            edge_enabled: cfg.ui.edge_enabled,
-            poll_sample_seconds: cfg.ui.poll_sample_seconds,
-          },
+          ui_summary: scope.isSuper
+            ? {
+                enabled: cfg.ui.enabled,
+                edge_enabled: cfg.ui.edge_enabled,
+                poll_sample_seconds: cfg.ui.poll_sample_seconds,
+              }
+            : undefined,
         });
       }
       const actName = String(body.action_name || "http.post");
@@ -572,11 +651,12 @@ Deno.serve(async (req) => {
       if (isReadPoll) {
         if (pollSec < 0) return json({ ok: true, skipped: "muted_poll" });
         if (pollSec > 0) {
-          const lastTs = _lmPollSampleMap[actLow] || 0;
+          const sampleKey = `${scope.uname}:${actLow}`;
+          const lastTs = _lmPollSampleMap[sampleKey] || 0;
           if (Date.now() - lastTs < pollSec * 1000) {
             return json({ ok: true, skipped: "sampled_out" });
           }
-          _lmPollSampleMap[actLow] = Date.now();
+          _lmPollSampleMap[sampleKey] = Date.now();
         }
       }
 
@@ -584,16 +664,34 @@ Deno.serve(async (req) => {
       const expRes = await exportSpansToLogicMonitor(spans, actName, cfg, undefined, true);
       return json({
         ...expRes,
-        ui_summary: {
-          enabled: cfg.ui.enabled,
-          edge_enabled: cfg.ui.edge_enabled,
-          poll_sample_seconds: cfg.ui.poll_sample_seconds,
-        },
+        ui_summary: scope.isSuper
+          ? {
+              enabled: cfg.ui.enabled,
+              edge_enabled: cfg.ui.edge_enabled,
+              poll_sample_seconds: cfg.ui.poll_sample_seconds,
+            }
+          : undefined,
       });
     }
 
     if (action === "ingest_worker_spans") {
-      const cfg = await resolveFullTracingConfig(false);
+      // Determine which user triggered this worker job (via explicit `actor_username` or `generation_active_meta` lookup)
+      let workerScope = scope;
+      if (scope.isSuper && (!body.actor_username || body.actor_username === "superadmin" || body.actor_username === "system")) {
+        try {
+          const { data: metaRow } = await db.from("state").select("value").eq("key", "generation_active_meta").maybeSingle();
+          const meta = metaRow?.value ? JSON.parse(metaRow.value) : null;
+          if (meta?.username && meta?.user_role && meta.user_role !== "superadmin") {
+            workerScope = resolveScope(String(meta.username), String(meta.user_role));
+          }
+        } catch {}
+      }
+
+      let cfg = await resolveFullTracingConfig(workerScope, false);
+      // If a non-superadmin user triggered a worker job without setting up personal LM credentials, skip cleanly without leaking into superadmin's personal view unless fallback is desired
+      if (!workerScope.isSuper && (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey)))) {
+        return json({ ok: true, skipped: "user_worker_unconfigured" });
+      }
       if (!cfg.ui.enabled || !cfg.ui.worker_enabled) {
         return json({ ok: true, skipped: "worker_disabled" });
       }
@@ -617,9 +715,9 @@ Deno.serve(async (req) => {
 
     if (action === "get_tracing_config") {
       const [cfg, logRow, workerDiagRow] = await Promise.all([
-        resolveFullTracingConfig(true),
-        db.from("state").select("value").eq("key", "lm_trace_export_log").maybeSingle(),
-        db.from("state").select("value").eq("key", "lm_worker_last_export").maybeSingle(),
+        resolveFullTracingConfig(scope, true),
+        db.from("state").select("value").eq("key", scope.logKey).maybeSingle(),
+        db.from("state").select("value").eq("key", scope.workerDiagKey).maybeSingle(),
       ]);
 
       let exportLog: any[] = [];
@@ -642,6 +740,8 @@ Deno.serve(async (req) => {
 
       return json({
         ok: true,
+        user_scope: scope.isSuper ? "superadmin" : scope.uname,
+        is_personal_workspace: !scope.isSuper,
         config: {
           ...cfg.ui,
           account: cfg.ui.account || cfg.account || "",
@@ -661,8 +761,6 @@ Deno.serve(async (req) => {
           access_id_hint: maskSecret(cfg.accessId),
           in_vault: cfg.inVault,
           in_edge_env: cfg.inEdgeEnv,
-          vault_account: String(cfg.stored?.LOGICMONITOR_ACCOUNT || ""),
-          vault_endpoint: String(cfg.stored?.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || ""),
         },
         last_worker_export: lastWorkerExport,
         export_log: exportLog,
@@ -671,18 +769,21 @@ Deno.serve(async (req) => {
 
     if (action === "clear_trace_export_log") {
       await db.from("state").upsert([
-        { key: "lm_trace_export_log", value: "[]" },
-        { key: "lm_worker_last_export", value: "" },
+        { key: scope.logKey, value: "[]" },
+        { key: scope.workerDiagKey, value: "" },
       ]);
-      return json({ ok: true, message: "Cleared local trace export log." });
+      return json({ ok: true, message: "Cleared your trace export log." });
     }
 
     if (action === "sync_lm_secrets_now") {
-      const cfg = await resolveFullTracingConfig(true);
+      if (!scope.isSuper) {
+        return json({ ok: true, keys_to_sync: {}, message: "Your personal LogicMonitor credentials are saved in your isolated user workspace!" });
+      }
+      const cfg = await resolveFullTracingConfig(scope, true);
       if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
         return json({ error: "Save your LogicMonitor Account and Bearer Token first before syncing." }, 400);
       }
-      invalidateCache();
+      invalidateCache(scope.cfgKey);
       return json({
         ok: true,
         keys_to_sync: buildBridgeKeys(cfg),
@@ -692,7 +793,7 @@ Deno.serve(async (req) => {
 
     if (action === "save_tracing_config") {
       const incoming = body.config && typeof body.config === "object" ? body.config : {};
-      const prev = await readUiTracingConfig();
+      const prev = await readUiTracingConfig(scope);
 
       const cleanAcc = String(incoming.account ?? prev.account ?? "")
         .trim()
@@ -712,9 +813,9 @@ Deno.serve(async (req) => {
         account: cleanAcc,
         custom_endpoint: cleanCustomEp,
         auth_mode: incoming.auth_mode === "lmv1" ? "lmv1" : "bearer",
-        service_namespace: String(incoming.service_namespace || prev.service_namespace || "arshad-media-studio").trim(),
-        edge_service_name: String(incoming.edge_service_name || prev.edge_service_name || "arshad-studio-edge-api").trim(),
-        worker_service_name: String(incoming.worker_service_name || prev.worker_service_name || "arshad-studio-worker").trim(),
+        service_namespace: String(incoming.service_namespace || prev.service_namespace || (scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`)).trim(),
+        edge_service_name: String(incoming.edge_service_name || prev.edge_service_name || (scope.isSuper ? "arshad-studio-edge-api" : `${scope.uname}-edge-api`)).trim(),
+        worker_service_name: String(incoming.worker_service_name || prev.worker_service_name || (scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`)).trim(),
         environment: String(incoming.environment || prev.environment || "production").trim(),
         poll_sample_seconds: Number.isFinite(Number(incoming.poll_sample_seconds))
           ? Number(incoming.poll_sample_seconds)
@@ -727,9 +828,41 @@ Deno.serve(async (req) => {
       };
 
       await db.from("state").upsert({
-        key: "lm_tracing_config",
+        key: scope.cfgKey,
         value: JSON.stringify(nextUi),
       });
+
+      const rawBearer = String(body.bearer_token || "").trim().replace(/^bearer\s+/i, "").trim();
+      const rawAccessId = String(body.access_id || "").trim();
+      const rawAccessKey = String(body.access_key || "").trim();
+      const computedEp = normalizeLmEndpoint(cleanCustomEp, cleanAcc);
+
+      if (!scope.isSuper) {
+        // Save strictly inside this user's personal isolated credential vault (`lm_user_creds:<username>`)!
+        const curUserCreds = await getStoredKeysForScope(scope);
+        if (cleanAcc) curUserCreds.LOGICMONITOR_ACCOUNT = cleanAcc;
+        if (computedEp) curUserCreds.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = computedEp;
+        if (rawBearer) curUserCreds.LOGICMONITOR_BEARER_TOKEN = rawBearer;
+        if (rawAccessId) curUserCreds.LOGICMONITOR_ACCESS_ID = rawAccessId;
+        if (rawAccessKey) curUserCreds.LOGICMONITOR_ACCESS_KEY = rawAccessKey;
+        curUserCreds.OTEL_SERVICE_NAMESPACE = nextUi.service_namespace;
+        curUserCreds.OTEL_SERVICE_NAME = nextUi.edge_service_name;
+        curUserCreds.OTEL_WORKER_LOGICAL_NAME = nextUi.worker_service_name;
+        curUserCreds.DEPLOYMENT_ENVIRONMENT = nextUi.environment;
+
+        await db.from("state").upsert({
+          key: scope.credsKey,
+          value: JSON.stringify(curUserCreds),
+        });
+        invalidateCache(scope.cfgKey);
+        return json({
+          ok: true,
+          config: nextUi,
+          keys_to_sync: {},
+          message: `Saved personal LogicMonitor settings for @${scope.uname}!`,
+        });
+      }
+
       try {
         const { data: appSetRow } = await db.from("app_settings").select("settings").eq("id", "default").maybeSingle();
         const curSettings = appSetRow?.settings && typeof appSetRow.settings === "object" ? appSetRow.settings : {};
@@ -749,32 +882,27 @@ Deno.serve(async (req) => {
         DEPLOYMENT_ENVIRONMENT: nextUi.environment,
       };
       if (cleanAcc) keysToSync.LOGICMONITOR_ACCOUNT = cleanAcc;
-      const computedEp = normalizeLmEndpoint(cleanCustomEp, cleanAcc);
       if (computedEp) keysToSync.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = computedEp;
-
-      const rawBearer = String(body.bearer_token || "").trim().replace(/^bearer\s+/i, "").trim();
-      const rawAccessId = String(body.access_id || "").trim();
-      const rawAccessKey = String(body.access_key || "").trim();
       if (rawBearer) keysToSync.LOGICMONITOR_BEARER_TOKEN = rawBearer;
       if (rawAccessId) keysToSync.LOGICMONITOR_ACCESS_ID = rawAccessId;
       if (rawAccessKey) keysToSync.LOGICMONITOR_ACCESS_KEY = rawAccessKey;
 
-      invalidateCache();
+      invalidateCache(scope.cfgKey);
       return json({
         ok: true,
         config: nextUi,
         keys_to_sync: keysToSync,
-        message: `Saved Traces & APM configuration (${nextUi.service_namespace} · LM Indexed Service: ${effectiveWorkerLm})!`,
+        message: `Saved Traces & APM configuration (${nextUi.service_namespace})!`,
       });
     }
 
     if (action === "test_logicmonitor_traces") {
-      const cfg = await resolveFullTracingConfig(true);
+      const cfg = await resolveFullTracingConfig(scope, true);
       if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
         return json(
           {
             error:
-              "LogicMonitor credentials not found. Enter your LogicMonitor Account (e.g. lmarshadkamal) and Bearer Token in Traces & APM.",
+              "Enter your LogicMonitor Account subdomain and Bearer Token in Configuration first, click Save, then run Test.",
           },
           400
         );
@@ -800,7 +928,7 @@ Deno.serve(async (req) => {
                   toOtlpAttr("http.method", "POST"),
                   toOtlpAttr("http.status_code", 200),
                   toOtlpAttr("studio.action", "test_logicmonitor_traces"),
-                  toOtlpAttr("studio.user", actorUsername),
+                  toOtlpAttr("studio.user", scope.uname),
                   toOtlpAttr("service.namespace", cfg.serviceNamespace),
                 ],
                 status: { code: 1 },
@@ -864,7 +992,7 @@ Deno.serve(async (req) => {
               toOtlpAttr("studio.logical_service", cfg.workerServiceName),
               toOtlpAttr("studio.action", "worker.healthcheck_ping"),
               toOtlpAttr("studio.trigger_edge_trace_id", edgeTraceId),
-              toOtlpAttr("studio.user", actorUsername),
+              toOtlpAttr("studio.user", scope.uname),
               toOtlpAttr("service.namespace", cfg.serviceNamespace),
             ],
             status: { code: 1 },
@@ -902,7 +1030,7 @@ Deno.serve(async (req) => {
         workerPingOk = wRes.ok;
       }
 
-      const keysToBridge = !cfg.inVault ? buildBridgeKeys(cfg) : {};
+      const keysToBridge = scope.isSuper && !cfg.inVault ? buildBridgeKeys(cfg) : {};
 
       return json({
         ok: true,
@@ -911,7 +1039,7 @@ Deno.serve(async (req) => {
         worker_ping_ok: workerPingOk,
         endpoint: cfg.endpoint,
         keys_to_sync: keysToBridge,
-        message: `✅ Verified [${cfg.serviceNamespace}] Edge (${edgeTraceId}) + Worker (${workerTraceId} -> LM Service: ${cfg.effectiveLmWorkerService}) HTTP 200!`,
+        message: `✅ Verified [${cfg.serviceNamespace}] Edge (${edgeTraceId}) + Worker (${workerTraceId}) -> HTTP 200!`,
       });
     }
 
