@@ -8703,16 +8703,24 @@ Deno.serve(async (req) => {
       const isSelfConfigRead = actLow === "get_tracing_config" && res.status < 400;
       const isReadPoll = OTEL_READ_POLLS.has(actLow) && res.status < 400;
 
-      let shouldForward = !isSelfConfigRead && _otelUiSummary.enabled && _otelUiSummary.edge_enabled;
+      const isNonSuperUser =
+        Boolean(traceSess.username) &&
+        Boolean(traceSess.userRole) &&
+        traceSess.userRole.toLowerCase() !== "superadmin";
+
+      // Non-superadmin users have their own isolated `lm_tracing_config:<username>` in `otel_lm-ts`,
+      // so NEVER block them based on Superadmin's `_otelUiSummary` cache!
+      let shouldForward = !isSelfConfigRead && (isNonSuperUser || (_otelUiSummary.enabled && _otelUiSummary.edge_enabled));
       if (shouldForward && isReadPoll) {
-        const pollSec = Number(_otelUiSummary.poll_sample_seconds ?? 180);
+        const pollSec = isNonSuperUser ? 180 : Number(_otelUiSummary.poll_sample_seconds ?? 180);
         if (pollSec < 0) {
           shouldForward = false;
         } else if (pollSec > 0) {
+          const sampleBucket = `${traceSess.username || "superadmin"}:${actLow}`;
           const nowTs = Date.now();
-          const lastTs = _localPollSampleMap[actLow] || 0;
+          const lastTs = _localPollSampleMap[sampleBucket] || 0;
           shouldForward = nowTs - lastTs >= pollSec * 1000;
-          if (shouldForward) _localPollSampleMap[actLow] = nowTs;
+          if (shouldForward) _localPollSampleMap[sampleBucket] = nowTs;
         }
       }
 
