@@ -71,15 +71,45 @@ const validPages = new Set([
   "Security audit",
 ]);
 
-const getAllowedPagesForRole = (role) => {
-  if (role === "superadmin") {
-    return [...baseNav.slice(0, 2), "Schedule", ...baseNav.slice(2), "Traces & APM", "Users & roles", "Security audit"];
+const ALL_STUDIO_FEATURES = [
+  "Overview",
+  "Generate",
+  "Schedule",
+  "Manual upload",
+  "History",
+  "Analytics",
+  "Voice profiles",
+  "Customization",
+  "Secrets",
+  "Traces & APM",
+  "Users & roles",
+  "Security audit",
+];
+
+const DEFAULT_ROLE_PERMISSIONS = {
+  operator: ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"],
+  viewer: ["Overview", "History", "Analytics"],
+};
+
+const readRolePermissionsMap = (settingsObj = null) => {
+  try {
+    if (settingsObj?.role_permissions && typeof settingsObj.role_permissions === "object") {
+      localStorage.setItem("studio_role_permissions", JSON.stringify(settingsObj.role_permissions));
+      return { ...DEFAULT_ROLE_PERMISSIONS, ...settingsObj.role_permissions };
+    }
+    const cached = JSON.parse(localStorage.getItem("studio_role_permissions") || "{}");
+    return { ...DEFAULT_ROLE_PERMISSIONS, ...(cached && typeof cached === "object" ? cached : {}) };
+  } catch {
+    return { ...DEFAULT_ROLE_PERMISSIONS };
   }
-  if (role === "operator") {
-    return baseNav.filter((x) => !["Customization", "Secrets"].includes(x));
-  }
-  // viewer OR unverified/loading session: strictly read-only pages only
-  return ["Overview", "History", "Analytics"];
+};
+
+const getAllowedPagesForRole = (role, settingsObj = null) => {
+  const r = String(role || "viewer").toLowerCase();
+  if (r === "superadmin") return [...ALL_STUDIO_FEATURES];
+  const map = readRolePermissionsMap(settingsObj);
+  const list = Array.isArray(map[r]) ? map[r].filter((p) => validPages.has(p)) : DEFAULT_ROLE_PERMISSIONS[r] || ["Overview"];
+  return list.length > 0 ? list : ["Overview"];
 };
 
 const PAGE_TO_SLUG = {
@@ -2663,6 +2693,9 @@ function Login({ onLogin }) {
         setNextPassword({ password: "", confirm: "" });
         setNotice("Password changed and notified on Telegram. Sign in with your new password.");
         return;
+      }
+      if (data?.role_permissions) {
+        localStorage.setItem("studio_role_permissions", JSON.stringify(data.role_permissions));
       }
       onLogin(data.session_token, data.user, data.session_timeout_minutes || 15);
     } catch (e) {
@@ -11424,6 +11457,104 @@ function Secrets({ details = {}, checkedAt, session, onCheckLive, notify, user, 
   );
 }
 
+function RolePermissionsEditor({ session, notify, onSaved }) {
+  const [matrix, setMatrix] = useState(() => readRolePermissionsMap());
+  const [newRole, setNewRole] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    callApi("settings", {}, session)
+      .then((r) => {
+        if (r?.settings?.role_permissions) setMatrix(readRolePermissionsMap(r.settings));
+      })
+      .catch(() => {});
+  }, [session]);
+
+  const togglePage = (roleKey, pageName) => {
+    setMatrix((prev) => {
+      const cur = Array.isArray(prev[roleKey]) ? prev[roleKey] : [];
+      const next = cur.includes(pageName) ? cur.filter((p) => p !== pageName) : [...cur, pageName];
+      return { ...prev, [roleKey]: next.length ? next : ["Overview"] };
+    });
+  };
+
+  const addRole = () => {
+    const slug = newRole.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!slug || slug === "superadmin" || matrix[slug]) return;
+    setMatrix((prev) => ({ ...prev, [slug]: ["Overview", "History", "Analytics"] }));
+    setNewRole("");
+  };
+
+  const removeCustomRole = (slug) => {
+    if (["operator", "viewer"].includes(slug)) return;
+    setMatrix((prev) => {
+      const copy = { ...prev };
+      delete copy[slug];
+      return copy;
+    });
+  };
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const res = await callApi("save_role_permissions", { role_permissions: matrix }, session);
+      localStorage.setItem("studio_role_permissions", JSON.stringify(res.role_permissions || matrix));
+      notify(res.message || "Saved role-based feature permissions!");
+      onSaved?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <details style={{ margin: "10px 0 12px", padding: "11px 14px", borderRadius: "10px", border: "1px solid var(--line, #e2e8f0)", background: "var(--surface-subtle, #f8fafc)" }}>
+      <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.83rem" }}>
+        🛡️ Role-Based Feature Access Matrix (Assign specific pages &amp; features to each role)
+      </summary>
+      <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
+        {Object.entries(matrix).map(([roleKey, pages]) => (
+          <div key={roleKey} style={{ padding: "10px 12px", borderRadius: "9px", border: "1px solid var(--line, #e2e8f0)", background: "var(--surface, #fff)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <strong style={{ fontSize: "0.83rem", textTransform: "capitalize" }}>
+                Role: {roleKey} ({(pages || []).length} features enabled)
+              </strong>
+              {!["operator", "viewer"].includes(roleKey) && (
+                <button type="button" className="secondary compact-btn" style={{ fontSize: "0.73rem", padding: "2px 8px" }} onClick={() => removeCustomRole(roleKey)}>
+                  Remove Role
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px" }}>
+              {ALL_STUDIO_FEATURES.map((pg) => (
+                <label key={pg} className="check" style={{ margin: 0, fontSize: "0.78rem" }}>
+                  <input type="checkbox" checked={(pages || []).includes(pg)} onChange={() => togglePage(roleKey, pg)} />
+                  <span>{pg}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+            <input
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value)}
+              placeholder="New custom role (e.g. editor)…"
+              style={{ height: "32px", width: "215px", padding: "4px 10px", fontSize: "0.8rem", borderRadius: "7px" }}
+            />
+            <button type="button" className="secondary compact-btn" onClick={addRole}>+ Add Role</button>
+          </div>
+          <button type="button" className="primary compact-btn" disabled={busy} onClick={save}>
+            {busy ? "Saving…" : "Save Role Features"}
+          </button>
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusyChange }) {
   const empty = {
     display_name: "",
@@ -11700,8 +11831,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
             <select style={liteSelectStyle} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
               <option value="all">All</option>
               <option value="superadmin">Superadmin</option>
-              <option value="operator">Operator</option>
-              <option value="viewer">Viewer</option>
+              {Object.keys(readRolePermissionsMap()).map((rk) => (
+                <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
+              ))}
             </select>
           </div>
           <div style={litePillStyle}>
@@ -11778,6 +11910,15 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
           </button>
         </div>
       </div>
+
+      <RolePermissionsEditor
+        session={session}
+        notify={notify}
+        onSaved={() => {
+          onTimeoutUpdated?.();
+          load();
+        }}
+      />
 
       <div className="table-scroll">
         <table className="lm-table">
@@ -11940,8 +12081,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                 <label>
                   Role
                   <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                    <option value="operator">Operator</option>
-                    <option value="viewer">Viewer</option>
+                    {Object.keys(readRolePermissionsMap()).map((rk) => (
+                      <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
+                    ))}
                   </select>
                 </label>
                 <label>
@@ -11993,8 +12135,9 @@ function UsersRolesPage({ session, notify, onTimeoutUpdated, refreshTick, onBusy
                     <label>
                       Role
                       <select value={editUser.role} onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}>
-                        <option value="operator">Operator</option>
-                        <option value="viewer">Viewer</option>
+                        {Object.keys(readRolePermissionsMap()).map((rk) => (
+                          <option value={rk} key={rk}>{rk.charAt(0).toUpperCase() + rk.slice(1)}</option>
+                        ))}
                       </select>
                     </label>
                     <label className="span-two">
@@ -12673,10 +12816,13 @@ function StudioAppInner() {
           actions.map((actName, idx) => [actName, results[idx]?.status === "fulfilled" ? results[idx].value : null])
         );
 
+        if (byAction.me?.role_permissions) {
+          localStorage.setItem("studio_role_permissions", JSON.stringify(byAction.me.role_permissions));
+        }
         if (byAction.me?.user) {
           const freshUser = byAction.me.user;
           localStorage.setItem("admin_user", JSON.stringify(freshUser));
-          const allowedForMe = getAllowedPagesForRole(freshUser.role);
+          const allowedForMe = getAllowedPagesForRole(freshUser.role, byAction.settings?.settings || byAction.settings);
           const mePrefs = readPrefs(freshUser);
           if (!allowedForMe.includes(mePrefs.landingPage)) {
             const fixedP = { ...mePrefs, landingPage: allowedForMe[0] || "Overview" };
@@ -12892,14 +13038,14 @@ function StudioAppInner() {
 
   const activeUserObj = store.user || readCachedUser();
   const effectiveRole = activeUserObj?.role || "viewer";
-  const navItems = getAllowedPagesForRole(effectiveRole);
+  const navItems = getAllowedPagesForRole(effectiveRole, store.settings);
   const safeActivePage = navItems.includes(page) ? page : (navItems[0] || "Overview");
 
   // CRITICAL: Keep ALL React hooks ABOVE `if (!session) return <Login ... />` so signing in (session "" -> token)
   // or auto-logging out on timeout (session token -> "") NEVER changes the hook count and NEVER blanks the screen!
   useEffect(() => {
     if (!session) return;
-    const allowedNow = getAllowedPagesForRole(effectiveRole);
+    const allowedNow = getAllowedPagesForRole(effectiveRole, store.settings);
     if (!allowedNow.includes(page)) {
       const fallbackPage = allowedNow.includes(prefs?.landingPage) ? prefs.landingPage : (allowedNow[0] || "Overview");
       setPage(fallbackPage);
