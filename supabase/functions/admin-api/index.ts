@@ -6885,7 +6885,8 @@ async function callOtelMicroservice(
   action: string,
   payload: Record<string, unknown> = {},
   actorUsername = "superadmin",
-  timeoutMs = 12000
+  timeoutMs = 12000,
+  actorRole = ""
 ): Promise<any> {
   const internalSecret = await digest(serviceKey());
   const gwJwt = gatewayJwtForInternalFn();
@@ -6897,7 +6898,7 @@ async function callOtelMicroservice(
       apikey: gwJwt,
       "x-internal-otel-secret": internalSecret,
     },
-    body: JSON.stringify({ action, actor_username: actorUsername, ...payload }),
+    body: JSON.stringify({ action, actor_username: actorUsername, actor_role: actorRole, ...payload }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await res.json().catch(() => ({}));
@@ -7131,7 +7132,8 @@ class EdgeTraceSession {
         "ingest_edge_spans",
         { action_name: this.actionName, status_code: statusCode, spans: batch },
         this.username || "system",
-        6500
+        6500,
+        this.userRole || ""
       );
     } catch {
       // Fail-open: never break `admin-api` if `otel_lm-ts` is unreachable
@@ -8419,8 +8421,15 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         traceSess.spans = [];
       }
 
-      const otelRes = await callOtelMicroservice(action, extraPayload, session.user?.username || "superadmin", 25000);
+      const otelRes = await callOtelMicroservice(
+        action,
+        extraPayload,
+        session.user?.username || "superadmin",
+        25000,
+        session.user?.role || ""
+      );
       if (
+        session.user?.role === "superadmin" &&
         otelRes?.keys_to_sync &&
         typeof otelRes.keys_to_sync === "object" &&
         Object.keys(otelRes.keys_to_sync).length > 0 &&
@@ -8435,7 +8444,13 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
           session,
           req
         );
-        await callOtelMicroservice("invalidate_cache", {}, session.user?.username || "superadmin", 5000).catch(() => {});
+        await callOtelMicroservice(
+          "invalidate_cache",
+          {},
+          session.user?.username || "superadmin",
+          5000,
+          session.user?.role || ""
+        ).catch(() => {});
       }
       return json(otelRes);
     }
