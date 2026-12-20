@@ -405,12 +405,28 @@ async function exportSpansToLogicMonitor(
     return true;
   });
 
-  const lmSvcName = overrideService?.lmServiceName || cfg.serviceName;
+  const mirrorMode = cfg.ui?.mirror_worker_to_edge_service !== false;
+  const lmSvcName = overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName;
   const displaySvcName = overrideService?.displayServiceName || lmSvcName;
-  const hostSuffix = overrideService?.hostSuffix || "supabase-edge";
-  const cloudProv = overrideService?.cloudProvider || "supabase-edge";
+  // CRITICAL FOR LOGICMONITOR RESOURCE IDENTITY:
+  // LogicMonitor binds an APM Service (`service.name`) to its initial `host.name` + `cloud.provider` resource signature.
+  // When mirroring worker spans into the active Edge service, the OTLP `resource.attributes` MUST match the Edge resource
+  // byte-for-byte (no extra/conflicting resource keys!), while worker metadata lives on the span attributes!
+  const hostSuffix = overrideService && !mirrorMode ? overrideService.hostSuffix : "supabase-edge";
+  const cloudProv = overrideService && !mirrorMode ? overrideService.cloudProvider : "supabase-edge";
   const rootOp = String(filteredBatch[0]?.name || `edge.${actionName}`);
   const traceId = String(filteredBatch[0]?.traceId || "");
+
+  const taggedSpans = overrideService
+    ? filteredBatch.map((sp) => ({
+        ...sp,
+        attributes: [
+          ...(Array.isArray(sp.attributes) ? sp.attributes : []),
+          toOtlpAttr("studio.node", "github-worker"),
+          toOtlpAttr("studio.worker_service", displaySvcName),
+        ],
+      }))
+    : filteredBatch;
 
   const payload = {
     resourceSpans: [
@@ -422,7 +438,6 @@ async function exportSpansToLogicMonitor(
             toOtlpAttr("host.name", `${cfg.serviceNamespace}-${hostSuffix}`),
             toOtlpAttr("cloud.provider", cloudProv),
             toOtlpAttr("deployment.environment", cfg.environment),
-            toOtlpAttr("studio.logical_service", displaySvcName),
             toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
             toOtlpAttr("telemetry.sdk.language", "typescript"),
           ],
@@ -431,9 +446,9 @@ async function exportSpansToLogicMonitor(
           {
             scope: {
               name: "arshad.media.studio.edge",
-              version: "3.4.0",
+              version: "3.2.0",
             },
-            spans: filteredBatch,
+            spans: taggedSpans,
           },
         ],
       },
@@ -832,14 +847,14 @@ Deno.serve(async (req) => {
         workerTraceId = genHexId(16);
         const wRootId = genHexId(8);
         const wChildId = genHexId(8);
-        const wNow = Date.now() + 25;
+        const wNow = Date.now() - 5;
         const workerSpans: OtelSpanRecord[] = [
           {
             traceId: workerTraceId,
             spanId: wRootId,
             name: "worker.healthcheck_ping",
             kind: 2,
-            startTimeUnixNano: `${wNow - 36}000000`,
+            startTimeUnixNano: `${wNow - 48}000000`,
             endTimeUnixNano: `${wNow}000000`,
             attributes: [
               toOtlpAttr("http.method", "POST"),

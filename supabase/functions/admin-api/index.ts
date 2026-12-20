@@ -153,7 +153,7 @@ async function getUserTimezone(userId: string): Promise<string> {
   return safeTimeZone(uTz || cfg.default_timezone, "Asia/Kolkata");
 }
 
-type UserOtpPref = { whatsapp_phone?: string; otp_channel?: "telegram" | "whatsapp" | "both" };
+type UserOtpPref = { whatsapp_phone?: string; otp_channel?: "telegram" | "whatsapp" | "both"; mfa_enabled?: boolean };
 async function getUserOtpPrefs(): Promise<Record<string, UserOtpPref>> {
   const { data } = await db.from("state").select("value").eq("key", "admin_user_otp_prefs").maybeSingle();
   try {
@@ -3207,12 +3207,14 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
     return { __suspended: true, reason: isDeleted ? "Account has been removed." : "Your account is suspended. Contact the superadmin." } as any;
   }
 
-  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz, customRoles, featOverrides] = await Promise.all([
+  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz, customRoles, featOverrides, otpPrefs] = await Promise.all([
     getUserIdleSeconds(user.id),
     getUserTimezone(user.id),
     getCustomUserRoles(),
     getUserFeatureOverrides(),
+    getUserOtpPrefs(),
   ]);
+  const mfaEnabled = otpPrefs[String(user.id)]?.mfa_enabled !== false;
   const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
   const { customFeatures, effectiveFeatures } = await resolveEffectiveFeaturesForUser(
     String(user.id),
@@ -3229,6 +3231,7 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
       ...user,
       role: effectiveRole,
       timezone: userTz,
+      mfa_enabled: mfaEnabled,
       custom_features: customFeatures,
       effective_features: effectiveFeatures,
     },
@@ -3400,6 +3403,7 @@ async function listUsers() {
       timezone: tzCfg.users?.[String(u.id)] || tzCfg.default_timezone || "Asia/Kolkata",
       whatsapp_phone: otpPrefs[String(u.id)]?.whatsapp_phone || "",
       otp_channel: otpPrefs[String(u.id)]?.otp_channel || "",
+      mfa_enabled: otpPrefs[String(u.id)]?.mfa_enabled !== false,
     };
   });
 
@@ -3471,8 +3475,9 @@ async function createUser(body: any, session: any, req: Request) {
     : waPhone && !chatId
     ? "whatsapp"
     : "telegram";
+  const mfaEnabled = body.mfa_enabled !== false;
   const prefs = await getUserOtpPrefs();
-  prefs[String(data.id)] = { whatsapp_phone: waPhone, otp_channel: otpChannel };
+  prefs[String(data.id)] = { whatsapp_phone: waPhone, otp_channel: otpChannel, mfa_enabled: mfaEnabled };
   await saveUserOtpPrefs(prefs);
 
   if (body.timezone) {
@@ -3482,7 +3487,7 @@ async function createUser(body: any, session: any, req: Request) {
   }
 
   await audit(req, session.user, "user_created", true, body.device || {}, `@${username} (${role} · OTP: ${otpChannel})`);
-  return { ok: true, user: { ...data, whatsapp_phone: waPhone, otp_channel: otpChannel } };
+  return { ok: true, user: { ...data, whatsapp_phone: waPhone, otp_channel: otpChannel, mfa_enabled: mfaEnabled } };
 }
 
 async function updateUser(body: any, session: any, _req?: Request) {
@@ -3540,10 +3545,11 @@ async function updateUser(body: any, session: any, _req?: Request) {
     await db.from("admin_users").update({ active: true }).eq("id", userId);
   }
 
-  if (body.whatsapp_phone !== undefined || body.otp_channel !== undefined) {
+  if (body.whatsapp_phone !== undefined || body.otp_channel !== undefined || body.mfa_enabled !== undefined) {
     const prefs = await getUserOtpPrefs();
     const cur = prefs[userId] || {};
     prefs[userId] = {
+      ...cur,
       whatsapp_phone:
         body.whatsapp_phone !== undefined
           ? String(body.whatsapp_phone || "").replace(/[^\d+]/g, "").trim()
@@ -3551,6 +3557,7 @@ async function updateUser(body: any, session: any, _req?: Request) {
       otp_channel: ["telegram", "whatsapp", "both"].includes(body.otp_channel)
         ? body.otp_channel
         : cur.otp_channel || "telegram",
+      mfa_enabled: body.mfa_enabled !== undefined ? Boolean(body.mfa_enabled) : cur.mfa_enabled !== false,
     };
     await saveUserOtpPrefs(prefs);
   }
@@ -3629,7 +3636,9 @@ async function changeOwnPassword(body: any, session: any, _req?: Request) {
   const valid = Boolean(user) && secureEqual(await passwordHash(current, user.password_salt, user.password_iterations), user.password_hash);
   if (!valid) throw new Error("Current password is incorrect.");
 
-  if (body.challenge_id || body.require_otp) {
+  const otpPrefsForPwd = await getUserOtpPrefs();
+  const userNeedsMfa = otpPrefsForPwd[String(user.id)]?.mfa_enabled !== false;
+  if (userNeedsMfa && (body.challenge_id || body.require_otp)) {
     const cid = String(body.challenge_id || "");
     const code = String(body.code || "");
     if (!/^\d{6}$/.test(code) || !cid) throw new Error("Enter the 6-digit Telegram OTP code.");
@@ -3647,7 +3656,7 @@ async function changeOwnPassword(body: any, session: any, _req?: Request) {
   return { ok: true };
 }
 
-async function requestOtp(req: Request, device: any = {}, username = "", password = "") {
+async function requestOtp(req: Request, device: any = {}, username = "", password = "", takeover = false) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const userAgent = req.headers.get("user-agent") || "";
   const deviceHash = await hmac(`${String(device.id || "")}|${userAgent}`, env("OTP_HASH_SECRET"));
@@ -3738,6 +3747,113 @@ async function requestOtp(req: Request, device: any = {}, username = "", passwor
       audit(req, user, "password_login", false, metadata, "Invalid username or password"),
     ]);
     return json({ error: "Invalid login details." }, 401);
+  }
+
+  const otpPrefsMap = await getUserOtpPrefs();
+  const isMfaRequired = otpPrefsMap[String(user.id)]?.mfa_enabled !== false;
+
+  if (!isMfaRequired) {
+    const nowDirectIso = new Date().toISOString();
+    const { data: activeSessions = [] } = await db
+      .from("admin_sessions")
+      .select("id,created_at,last_seen_at")
+      .eq("user_id", user.id)
+      .is("revoked_at", null)
+      .gt("expires_at", nowDirectIso)
+      .order("last_seen_at", { ascending: false });
+
+    if (activeSessions.length > 0 && !takeover) {
+      let existingDeviceInfo = "another browser or device";
+      try {
+        const { data: metaRow } = await db
+          .from("state")
+          .select("value")
+          .eq("key", `admin_security:session:${activeSessions[0].id}`)
+          .maybeSingle();
+        if (metaRow?.value) {
+          const parsed = JSON.parse(metaRow.value);
+          if (parsed.platform || parsed.browser) {
+            existingDeviceInfo = `${parsed.platform || "Device"} · ${String(parsed.browser || "").slice(0, 60)}`;
+          }
+        }
+      } catch {}
+
+      return json({
+        direct_session_conflict: true,
+        session_conflict: true,
+        mfa_disabled: true,
+        active_count: activeSessions.length,
+        existing_device: existingDeviceInfo,
+        last_seen_at: activeSessions[0].last_seen_at || activeSessions[0].created_at,
+        message: `Account @${user.username} is already signed in on ${existingDeviceInfo}. Do you want to take over the session or cancel?`,
+      });
+    }
+
+    if (activeSessions.length > 0) {
+      await db.from("admin_sessions").update({ revoked_at: nowDirectIso }).eq("user_id", user.id).is("revoked_at", null);
+    }
+
+    const token = randomToken();
+    const tokenHash = await digest(`${token}|${deviceHash}`);
+    const { seconds: userIdleSec, minutes: timeoutMinutes } = await getUserIdleSeconds(user.id);
+    const expires = new Date(Date.now() + userIdleSec * 1000).toISOString();
+    const { data: sessionRow, error: sessErr } = await db
+      .from("admin_sessions")
+      .insert({ token_hash: tokenHash, expires_at: expires, user_id: user.id })
+      .select("id")
+      .single();
+    if (sessErr) throw sessErr;
+
+    await db.from("state").upsert({
+      key: `admin_security:session:${sessionRow.id}`,
+      value: JSON.stringify({
+        created_at: nowDirectIso,
+        device_bound: true,
+        platform: String(device?.platform || "").slice(0, 60),
+        browser: String(device?.browser || "").slice(0, 120),
+      }),
+    });
+
+    const [userTz, customRoles, rolePerms, featOverrides] = await Promise.all([
+      getUserTimezone(user.id),
+      getCustomUserRoles(),
+      getRolePermissionsMap(),
+      getUserFeatureOverrides(),
+      audit(
+        req,
+        user,
+        takeover ? "session_takeover" : "login_completed",
+        true,
+        metadata,
+        takeover ? "Direct password login (MFA off · took over session)" : "Direct password login (MFA off by superadmin)"
+      ),
+    ]);
+    const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
+    const { customFeatures, effectiveFeatures } = await resolveEffectiveFeaturesForUser(
+      String(user.id),
+      effectiveRole,
+      undefined,
+      featOverrides
+    );
+
+    return json({
+      direct_login: true,
+      session_token: token,
+      expires_in: userIdleSec,
+      session_timeout_minutes: timeoutMinutes,
+      expires_at: expires,
+      role_permissions: rolePerms,
+      user: {
+        id: user.id,
+        username: user.username,
+        display_name: user.display_name,
+        role: effectiveRole,
+        timezone: userTz,
+        mfa_enabled: false,
+        custom_features: customFeatures,
+        effective_features: effectiveFeatures,
+      },
+    });
   }
 
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
@@ -3895,6 +4011,7 @@ async function verifyOtp(body: any, req: Request) {
       display_name: user.display_name,
       role: effectiveRole,
       timezone: userTz,
+      mfa_enabled: true,
       custom_features: customFeatures,
       effective_features: effectiveFeatures,
     },
@@ -7064,7 +7181,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     if (!isAllowedRequestOrigin(req.headers.get("origin"))) return json({ error: "Origin not allowed. Add your domain to ALLOWED_ORIGIN." }, 403);
 
     body.__device_hash = await hmac(`${String(body.device?.id || "")}|${req.headers.get("user-agent") || ""}`, env("OTP_HASH_SECRET"));
-    if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""));
+    if (action === "request_otp") return requestOtp(req, body.device || {}, String(body.username || ""), String(body.password || ""), Boolean(body.takeover));
     if (action === "verify_otp") return verifyOtp(body, req);
 
     const session: any = await traceSess.span(
