@@ -5138,7 +5138,20 @@ async function dispatch(inputs: any, triggerLabel = "Admin dashboard", actorUser
   };
 }
 
-async function approveAndUploadJob(jobId: string) {
+async function approveAndUploadJob(jobId: string, actorUser?: any) {
+  if (actorUser?.username) {
+    await recordJobOwner(jobId, actorUser).catch(() => {});
+    await db.from("state").upsert({
+      key: "upload_active_meta",
+      value: JSON.stringify({
+        job_id: jobId,
+        username: String(actorUser.username),
+        user_role: String(actorUser.role || "operator"),
+        user_id: actorUser.id ? String(actorUser.id) : null,
+        started_at: new Date().toISOString(),
+      }),
+    });
+  }
   const { data: job } = await db
     .from("jobs")
     .select("id,title,status,publish_to_youtube,publish_to_instagram")
@@ -5577,7 +5590,20 @@ async function testInstagramToken() {
   };
 }
 
-async function retryUpload(jobId: string) {
+async function retryUpload(jobId: string, actorUser?: any) {
+  if (actorUser?.username) {
+    await recordJobOwner(jobId, actorUser).catch(() => {});
+    await db.from("state").upsert({
+      key: "upload_active_meta",
+      value: JSON.stringify({
+        job_id: jobId,
+        username: String(actorUser.username),
+        user_role: String(actorUser.role || "operator"),
+        user_id: actorUser.id ? String(actorUser.id) : null,
+        started_at: new Date().toISOString(),
+      }),
+    });
+  }
   const { data: job } = await db.from("jobs").select("id,title,status").eq("id", jobId).maybeSingle();
   if (!job) throw new Error("Video record was not found.");
   if (!["approved", "upload_failed"].includes(job.status)) {
@@ -7744,7 +7770,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     }
     if (action === "approve_and_upload") {
       if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
-      return json(await approveAndUploadJob(String(body.job_id || "")));
+      return json(await approveAndUploadJob(String(body.job_id || ""), session.user));
     }
     if (action === "test_instagram_token") {
       return json(await testInstagramToken());
@@ -8780,7 +8806,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     }
     if (action === "generate") return json(await dispatch(body.inputs || {}, "Admin dashboard", session.user));
     if (action === "regenerate_job") return json(await regenerateJob(body, session));
-    if (action === "retry_upload") return json(await retryUpload(String(body.job_id || "")));
+    if (action === "retry_upload") return json(await retryUpload(String(body.job_id || ""), session.user));
     if (action === "resend_approval") return json(await resend(String(body.job_id || "")));
     if (action === "delete_job") {
       return json(await deleteJobAndOptionalYoutube(String(body.job_id || ""), Boolean(body.delete_from_youtube), session));

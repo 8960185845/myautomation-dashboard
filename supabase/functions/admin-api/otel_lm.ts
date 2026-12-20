@@ -1,10 +1,6 @@
 // ==============================================================================
 // STANDALONE SUPABASE EDGE FUNCTION: `otel_lm.ts` (`/functions/v1/otel_lm-ts`)
 // Dedicated OpenTelemetry & LogicMonitor APM Microservice for Arshad Media Studio.
-// - Unlimited Credential Scaling: Non-superadmin user keys (`<USERNAME>_LOGICMONITOR_*`)
-//   are stored in Studio Vault (`admin_provider_keys` in Postgres — unlimited rows/keys!)
-//   and visible in Studio -> Secrets WITHOUT consuming GitHub's or Supabase's 100-secret cap!
-// - Exact 7-Attribute OTLP Resource Schema proven to index in LogicMonitor APM.
 // ==============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -123,6 +119,22 @@ function genHexId(bytesLen: number): string {
   return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function cleanLmName(raw: string, fallback: string): string {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || fallback;
+}
+
+function buildUniqueHostName(namespace: string, serviceName: string): string {
+  const ns = cleanLmName(namespace, "studio").toLowerCase();
+  const svc = cleanLmName(serviceName, "service").toLowerCase();
+  return `${ns}-${svc}`.slice(0, 120);
+}
+
 function toOtlpAttr(key: string, val: unknown): { key: string; value: Record<string, unknown> } {
   if (typeof val === "boolean") return { key, value: { boolValue: val } };
   if (typeof val === "number" && Number.isFinite(val)) {
@@ -181,7 +193,7 @@ function normalizeLmEndpoint(rawEp: string, rawAcc: string): string {
 type ScopeIdentity = {
   isSuper: boolean;
   uname: string;
-  secretPrefix: string; // "" for superadmin, "JAMAL_" for @jamal
+  secretPrefix: string;
   cfgKey: string;
   legacyCredsKey: string;
   logKey: string;
@@ -440,16 +452,18 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
   const defaultWorkerName = scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`;
   const defaultNs = scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`;
 
-  const edgeSvc =
-    (uiCfg.edge_service_name && uiCfg.edge_service_name !== DEFAULT_TRACING_CONFIG.edge_service_name
-      ? uiCfg.edge_service_name
-      : pick(["OTEL_SERVICE_NAME"]) || uiCfg.edge_service_name) || defaultEdgeName;
-
-  const logicalWorkerSvc =
-    (uiCfg.worker_service_name && uiCfg.worker_service_name !== DEFAULT_TRACING_CONFIG.worker_service_name
-      ? uiCfg.worker_service_name
-      : pick(["OTEL_WORKER_LOGICAL_NAME", "OTEL_WORKER_SERVICE_NAME"]) || uiCfg.worker_service_name) ||
-    defaultWorkerName;
+  const edgeSvc = cleanLmName(
+    uiCfg.edge_service_name || pick(["OTEL_SERVICE_NAME"]) || defaultEdgeName,
+    defaultEdgeName
+  );
+  const logicalWorkerSvc = cleanLmName(
+    uiCfg.worker_service_name || pick(["OTEL_WORKER_LOGICAL_NAME", "OTEL_WORKER_SERVICE_NAME"]) || defaultWorkerName,
+    defaultWorkerName
+  );
+  const cleanNs = cleanLmName(
+    uiCfg.service_namespace || pick(["OTEL_SERVICE_NAMESPACE"]) || defaultNs,
+    defaultNs
+  );
 
   const bearerKeyName = scopedSecretName(scope, "LOGICMONITOR_BEARER_TOKEN");
   const accessKeyName = scopedSecretName(scope, "LOGICMONITOR_ACCESS_KEY");
@@ -468,14 +482,8 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
     serviceName: edgeSvc,
     workerServiceName: logicalWorkerSvc,
     effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service === true ? edgeSvc : logicalWorkerSvc,
-    serviceNamespace:
-      (uiCfg.service_namespace && uiCfg.service_namespace !== DEFAULT_TRACING_CONFIG.service_namespace
-        ? uiCfg.service_namespace
-        : pick(["OTEL_SERVICE_NAMESPACE"]) || uiCfg.service_namespace) || defaultNs,
-    environment:
-      (uiCfg.environment && uiCfg.environment !== DEFAULT_TRACING_CONFIG.environment
-        ? uiCfg.environment
-        : pick(["DEPLOYMENT_ENVIRONMENT"]) || uiCfg.environment) || "production",
+    serviceNamespace: cleanNs,
+    environment: cleanLmName(uiCfg.environment || pick(["DEPLOYMENT_ENVIRONMENT"]) || "production", "production"),
     inVault: Boolean(upperVault[bearerKeyName] || (upperVault[accessIdKeyName] && upperVault[accessKeyName])),
     inEdgeEnv: Boolean(env(bearerKeyName) || env(accessKeyName)),
     secret_key_names: {
@@ -496,118 +504,6 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
   return resolved;
 }
 
-
-async function exportResourceSpansBatch(
-  entries: Array<{
-    serviceName: string;
-    hostName: string;
-    spans: OtelSpanRecord[];
-    sourceTag: string;
-    operation: string;
-    traceId: string;
-  }>,
-  cfg: any
-): Promise<{ ok: boolean; status?: number; error?: string }> {
-  if (!entries.length) return { ok: true };
-  if (!cfg.endpoint || (!cfg.bearer && !(cfg.accessId && cfg.accessKey))) {
-    return { ok: false, error: "LogicMonitor Account or Bearer Token / LMv1 Access Key is not configured yet." };
-  }
-  const logKey = cfg.scope?.logKey || "lm_trace_export_log";
-  const exportStartMs = Date.now();
-
-  const resourceSpans = entries.map((e) => ({
-    resource: {
-      attributes: [
-        toOtlpAttr("service.name", e.serviceName),
-        toOtlpAttr("service.namespace", cfg.serviceNamespace),
-        toOtlpAttr("host.name", e.hostName),
-        toOtlpAttr("cloud.provider", "supabase-edge"),
-        toOtlpAttr("deployment.environment", cfg.environment),
-        toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
-        toOtlpAttr("telemetry.sdk.language", "typescript"),
-      ],
-    },
-    scopeSpans: [
-      {
-        scope: { name: "arshad.media.studio.edge", version: "3.2.0" },
-        spans: e.spans,
-      },
-    ],
-  }));
-
-  const bodyStr = JSON.stringify({ resourceSpans });
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "User-Agent": "ArshadMediaStudio-OTel/3.7",
-  };
-  const useLmv1 =
-    (cfg.ui.auth_mode === "lmv1" && cfg.accessId && cfg.accessKey) ||
-    (!cfg.bearer && cfg.accessId && cfg.accessKey);
-
-  let lastStatus = 0;
-  let lastErr = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (useLmv1) {
-      const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
-      headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
-    } else {
-      headers["Authorization"] = `Bearer ${cfg.bearer}`;
-    }
-    const res = await fetch(cfg.endpoint, {
-      method: "POST",
-      headers,
-      body: bodyStr,
-      signal: AbortSignal.timeout(6500),
-    });
-    lastStatus = res.status;
-    if (res.ok) {
-      for (const e of entries) {
-        await appendTraceExportLog(logKey, {
-          ok: true,
-          owner: cfg.scope?.uname || "superadmin",
-          source: e.sourceTag,
-          service: e.serviceName,
-          lm_service: e.serviceName,
-          operation: e.operation,
-          spans: e.spans.length,
-          duration_ms: Math.max(1, Date.now() - exportStartMs),
-          status: res.status,
-          trace_id: e.traceId,
-          endpoint: cfg.endpoint,
-          span_breakdown: summarizeSpanBreakdown(e.spans),
-        });
-      }
-      return { ok: true, status: res.status };
-    }
-    const errTxt = await res.text().catch(() => "");
-    lastErr = `HTTP ${res.status}: ${errTxt.slice(0, 200)}`;
-    if ([429, 500, 502, 503, 504].includes(res.status) && attempt < 2) {
-      await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-      continue;
-    }
-    break;
-  }
-
-  for (const e of entries) {
-    await appendTraceExportLog(logKey, {
-      ok: false,
-      owner: cfg.scope?.uname || "superadmin",
-      source: e.sourceTag,
-      service: e.serviceName,
-      lm_service: e.serviceName,
-      operation: e.operation,
-      spans: e.spans.length,
-      duration_ms: Math.max(1, Date.now() - exportStartMs),
-      status: lastStatus,
-      trace_id: e.traceId,
-      endpoint: cfg.endpoint,
-      error: lastErr,
-      span_breakdown: summarizeSpanBreakdown(e.spans),
-    });
-  }
-  return { ok: false, status: lastStatus, error: lastErr };
-}
-
 async function exportSpansToLogicMonitor(
   spansInput: OtelSpanRecord[],
   actionName: string,
@@ -615,8 +511,6 @@ async function exportSpansToLogicMonitor(
   overrideService?: {
     lmServiceName: string;
     displayServiceName?: string;
-    hostSuffix: string;
-    cloudProvider: string;
     sourceTag?: string;
   },
   recordLog = true
@@ -640,15 +534,14 @@ async function exportSpansToLogicMonitor(
   });
 
   const mirrorMode = cfg.ui?.mirror_worker_to_edge_service === true;
-  const lmSvcName = overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName;
+  const lmSvcName = cleanLmName(
+    overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName,
+    cfg.serviceName
+  );
   const displaySvcName = overrideService?.displayServiceName || lmSvcName;
   const rootOp = String(filteredBatch[0]?.name || `edge.${actionName}`);
   const traceId = String(filteredBatch[0]?.traceId || "");
-
-  // EXACT 7-KEY OTLP RESOURCE SCHEMA PROVEN TO INDEX IN LOGICMONITOR (NO `service.instance.id`!)
-  // For Edge OR Mirrored Worker: `host.name = "<ns>-supabase-edge"`.
-  // For Separate Worker Service: `host.name = "<ns>-supabase-edge"` when same host signature is needed, or `"<ns>-worker"` so it matches `supabase-edge` cloud provider cleanly!
-  const hostSuffix = overrideService && !mirrorMode ? "worker-edge" : "supabase-edge";
+  const uniqueHostName = buildUniqueHostName(cfg.serviceNamespace, lmSvcName);
 
   const taggedSpans = overrideService
     ? filteredBatch.map((sp) => ({
@@ -668,7 +561,7 @@ async function exportSpansToLogicMonitor(
           attributes: [
             toOtlpAttr("service.name", lmSvcName),
             toOtlpAttr("service.namespace", cfg.serviceNamespace),
-            toOtlpAttr("host.name", `${cfg.serviceNamespace}-${hostSuffix}`),
+            toOtlpAttr("host.name", uniqueHostName),
             toOtlpAttr("cloud.provider", "supabase-edge"),
             toOtlpAttr("deployment.environment", cfg.environment),
             toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
@@ -691,25 +584,20 @@ async function exportSpansToLogicMonitor(
   const bodyStr = JSON.stringify(payload);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    "User-Agent": "ArshadMediaStudio-OTel/3.5",
+    "User-Agent": "ArshadMediaStudio-OTel/3.8",
   };
   const useLmv1 =
     (cfg.ui.auth_mode === "lmv1" && cfg.accessId && cfg.accessKey) ||
     (!cfg.bearer && cfg.accessId && cfg.accessKey);
-
-  if (useLmv1) {
-    const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
-    headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
-  } else {
-    headers["Authorization"] = `Bearer ${cfg.bearer}`;
-  }
+  const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
 
   let lastStatus = 0;
   let lastErr = "";
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0 && useLmv1) {
-      const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
+    if (useLmv1) {
       headers["Authorization"] = await signLmV1Header(cfg.accessId, cfg.accessKey, "POST", resPath, bodyStr);
+    } else {
+      headers["Authorization"] = `Bearer ${cfg.bearer}`;
     }
     const res = await fetch(cfg.endpoint, {
       method: "POST",
@@ -726,6 +614,7 @@ async function exportSpansToLogicMonitor(
           source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
           service: displaySvcName,
           lm_service: lmSvcName,
+          host_name: uniqueHostName,
           operation: rootOp,
           spans: filteredBatch.length,
           duration_ms: Math.max(1, Date.now() - exportStartMs),
@@ -753,6 +642,7 @@ async function exportSpansToLogicMonitor(
       source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
       service: displaySvcName,
       lm_service: lmSvcName,
+      host_name: uniqueHostName,
       operation: rootOp,
       spans: filteredBatch.length,
       duration_ms: Math.max(1, Date.now() - exportStartMs),
@@ -870,8 +760,6 @@ Deno.serve(async (req) => {
         {
           lmServiceName: cfg.effectiveLmWorkerService,
           displayServiceName: String(body.logical_service || cfg.workerServiceName),
-          hostSuffix: "worker-edge",
-          cloudProvider: "supabase-edge",
           sourceTag: "worker",
         },
         body.record_log !== false
@@ -964,7 +852,7 @@ Deno.serve(async (req) => {
         keys_to_sync: bridgeKeys,
         message: scope.isSuper
           ? "Synced LogicMonitor secrets (unprefixed) to Studio Vault, Supabase Edge & GitHub!"
-          : `Saved ${Object.keys(bridgeKeys).join(", ")} in Unlimited Studio Vault (visible in Secrets, 0 GitHub/Edge slots used)!`,
+          : `Saved ${Object.keys(bridgeKeys).join(", ")} in Unlimited Studio Vault!`,
       });
     }
 
@@ -991,16 +879,19 @@ Deno.serve(async (req) => {
         account: cleanAcc,
         custom_endpoint: cleanCustomEp,
         auth_mode: incoming.auth_mode === "lmv1" ? "lmv1" : "bearer",
-        service_namespace: String(
-          incoming.service_namespace || prev.service_namespace || (scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`)
-        ).trim(),
-        edge_service_name: String(
-          incoming.edge_service_name || prev.edge_service_name || (scope.isSuper ? "arshad-studio-edge-api" : `${scope.uname}-edge-api`)
-        ).trim(),
-        worker_service_name: String(
-          incoming.worker_service_name || prev.worker_service_name || (scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`)
-        ).trim(),
-        environment: String(incoming.environment || prev.environment || "production").trim(),
+        service_namespace: cleanLmName(
+          incoming.service_namespace || prev.service_namespace || (scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`),
+          scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`
+        ),
+        edge_service_name: cleanLmName(
+          incoming.edge_service_name || prev.edge_service_name || (scope.isSuper ? "arshad-studio-edge-api" : `${scope.uname}-edge-api`),
+          scope.isSuper ? "arshad-studio-edge-api" : `${scope.uname}-edge-api`
+        ),
+        worker_service_name: cleanLmName(
+          incoming.worker_service_name || prev.worker_service_name || (scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`),
+          scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`
+        ),
+        environment: cleanLmName(incoming.environment || prev.environment || "production", "production"),
         poll_sample_seconds: Number.isFinite(Number(incoming.poll_sample_seconds))
           ? Number(incoming.poll_sample_seconds)
           : prev.poll_sample_seconds,
@@ -1051,15 +942,12 @@ Deno.serve(async (req) => {
       );
 
       invalidateCache(scope.cfgKey);
-      const prefixLabel = scope.isSuper
-        ? "Secrets (Unprefixed)"
-        : `Unlimited Studio Vault (${scope.secretPrefix}LOGICMONITOR_* — 0 GitHub/Edge slots used)`;
       return json({
         ok: true,
         config: nextUi,
         vault_only_sync: !scope.isSuper,
         keys_to_sync: keysToSync,
-        message: `Saved Traces & APM configuration in ${prefixLabel}!`,
+        message: `Saved Traces & APM configuration (Edge: ${nextUi.edge_service_name}, Worker: ${effectiveWorkerLm}, Namespace: ${nextUi.service_namespace})!`,
       });
     }
 
@@ -1080,6 +968,7 @@ Deno.serve(async (req) => {
       const rootSpanId = genHexId(8);
       const childSpanId = genHexId(8);
       const nowMs = Date.now();
+      const supaBaseUrl = env("SUPABASE_URL").replace(/\/+$/, "") || "https://studio.supabase.co";
 
       if (testScope !== "worker") {
         const incomingEdgeSpans: OtelSpanRecord[] =
@@ -1091,14 +980,15 @@ Deno.serve(async (req) => {
                   spanId: rootSpanId,
                   name: "edge.test_logicmonitor_traces",
                   kind: 2,
-                  startTimeUnixNano: `${nowMs - 48}000000`,
-                  endTimeUnixNano: `${nowMs}000000`,
+                  startTimeUnixNano: `${nowMs - 95}000000`,
+                  endTimeUnixNano: `${nowMs - 10}000000`,
                   attributes: [
                     toOtlpAttr("http.method", "POST"),
                     toOtlpAttr("http.status_code", 200),
+                    toOtlpAttr("http.url", `${supaBaseUrl}/functions/v1/admin-api`),
                     toOtlpAttr("studio.action", "test_logicmonitor_traces"),
                     toOtlpAttr("studio.user", scope.uname),
-                    toOtlpAttr("service.namespace", cfg.serviceNamespace),
+                    toOtlpAttr("studio.child_spans_count", 1),
                   ],
                   status: { code: 1 },
                 },
@@ -1106,106 +996,130 @@ Deno.serve(async (req) => {
                   traceId: edgeTraceId,
                   spanId: childSpanId,
                   parentSpanId: rootSpanId,
-                  name: "lm.healthcheck_db_and_vault",
+                  name: "db.postgres.select.app_settings",
                   kind: 3,
-                  startTimeUnixNano: `${nowMs - 32}000000`,
-                  endTimeUnixNano: `${nowMs - 5}000000`,
+                  startTimeUnixNano: `${nowMs - 78}000000`,
+                  endTimeUnixNano: `${nowMs - 22}000000`,
                   attributes: [
-                    toOtlpAttr("db.system", "postgresql"),
                     toOtlpAttr("http.method", "GET"),
+                    toOtlpAttr("http.url", `${supaBaseUrl}/rest/v1/app_settings`),
                     toOtlpAttr("http.status_code", 200),
-                    toOtlpAttr("lm.endpoint", cfg.endpoint),
+                    toOtlpAttr("peer.service", "supabase-postgres"),
+                    toOtlpAttr("db.system", "postgresql"),
+                    toOtlpAttr("db.sql.table", "app_settings"),
                   ],
                   status: { code: 1 },
                 },
               ];
 
-      const batchEntries: Array<{
-        serviceName: string;
-        hostName: string;
-        spans: OtelSpanRecord[];
-        sourceTag: string;
-        operation: string;
-        traceId: string;
-      }> = [];
-
-      if (testScope !== "worker") {
-        batchEntries.push({
-          serviceName: cfg.serviceName,
-          hostName: `${cfg.serviceNamespace}-supabase-edge`,
-          spans: incomingEdgeSpans,
-          sourceTag: "edge",
-          operation: "edge.test_logicmonitor_traces",
-          traceId: edgeTraceId,
-        });
+        const edgeRes = await exportSpansToLogicMonitor(incomingEdgeSpans, "test_logicmonitor_traces", cfg, undefined, true);
+        if (!edgeRes.ok) {
+          return json({ error: `LogicMonitor rejected Edge OTLP trace at ${cfg.endpoint}: ${edgeRes.error}` }, 400);
+        }
       }
 
-      const workerTraceId = genHexId(16);
+      let workerTraceId = "";
       if (testScope !== "edge") {
+        await new Promise((r) => setTimeout(r, 600));
+        workerTraceId = genHexId(16);
         const wRootId = genHexId(8);
-        const wChildId = genHexId(8);
-        const wNow = Date.now() - 3;
+        const wInternalId = genHexId(8);
+        const wDbChildId = genHexId(8);
+        const wApiChildId = genHexId(8);
+        const wNow = Date.now() - 5;
+
         const workerSpans: OtelSpanRecord[] = [
           {
             traceId: workerTraceId,
             spanId: wRootId,
             name: "worker.healthcheck_ping",
             kind: 2,
-            startTimeUnixNano: `${wNow - 52}000000`,
+            startTimeUnixNano: `${wNow - 185}000000`,
             endTimeUnixNano: `${wNow}000000`,
             attributes: [
               toOtlpAttr("http.method", "POST"),
               toOtlpAttr("http.status_code", 200),
-              toOtlpAttr("http.route", "/worker/healthcheck_ping"),
-              toOtlpAttr("studio.node", "github-worker"),
-              toOtlpAttr("studio.logical_service", cfg.workerServiceName),
+              toOtlpAttr("http.origin", supaBaseUrl),
               toOtlpAttr("studio.action", "worker.healthcheck_ping"),
-              toOtlpAttr("studio.trigger_edge_trace_id", edgeTraceId),
               toOtlpAttr("studio.user", scope.uname),
-              toOtlpAttr("service.namespace", cfg.serviceNamespace),
+              toOtlpAttr("studio.trigger_edge_trace_id", edgeTraceId),
+              toOtlpAttr("studio.child_spans_count", 3),
             ],
             status: { code: 1 },
           },
           {
             traceId: workerTraceId,
-            spanId: wChildId,
+            spanId: wInternalId,
+            parentSpanId: wRootId,
+            name: "worker.init_pipeline_context",
+            kind: 1,
+            startTimeUnixNano: `${wNow - 170}000000`,
+            endTimeUnixNano: `${wNow - 125}000000`,
+            attributes: [
+              toOtlpAttr("studio.action", "worker.healthcheck_ping"),
+              toOtlpAttr("studio.user", scope.uname),
+            ],
+            status: { code: 1 },
+          },
+          {
+            traceId: workerTraceId,
+            spanId: wDbChildId,
+            parentSpanId: wRootId,
+            name: "db.postgres.select.state",
+            kind: 3,
+            startTimeUnixNano: `${wNow - 120}000000`,
+            endTimeUnixNano: `${wNow - 62}000000`,
+            attributes: [
+              toOtlpAttr("http.method", "GET"),
+              toOtlpAttr("http.url", `${supaBaseUrl}/rest/v1/state`),
+              toOtlpAttr("http.status_code", 200),
+              toOtlpAttr("peer.service", "supabase-postgres"),
+              toOtlpAttr("db.system", "postgresql"),
+              toOtlpAttr("db.sql.table", "state"),
+            ],
+            status: { code: 1 },
+          },
+          {
+            traceId: workerTraceId,
+            spanId: wApiChildId,
             parentSpanId: wRootId,
             name: "worker.verify_vault_and_github_bridge",
             kind: 3,
-            startTimeUnixNano: `${wNow - 34}000000`,
-            endTimeUnixNano: `${wNow - 5}000000`,
+            startTimeUnixNano: `${wNow - 58}000000`,
+            endTimeUnixNano: `${wNow - 8}000000`,
             attributes: [
-              toOtlpAttr("db.system", "postgresql"),
               toOtlpAttr("http.method", "POST"),
+              toOtlpAttr("http.url", cfg.endpoint),
               toOtlpAttr("http.status_code", 200),
               toOtlpAttr("peer.service", "github-actions-worker"),
-              toOtlpAttr("lm.endpoint", cfg.endpoint),
             ],
             status: { code: 1 },
           },
         ];
-        batchEntries.push({
-          serviceName: cfg.effectiveLmWorkerService,
-          hostName: `${cfg.serviceNamespace}-worker-edge`,
-          spans: workerSpans,
-          sourceTag: "worker",
-          operation: "worker.healthcheck_ping",
-          traceId: workerTraceId,
-        });
+
+        const wRes = await exportSpansToLogicMonitor(
+          workerSpans,
+          "worker.healthcheck_ping",
+          cfg,
+          {
+            lmServiceName: cfg.effectiveLmWorkerService,
+            displayServiceName: cfg.workerServiceName,
+            sourceTag: "worker",
+          },
+          true
+        );
+        if (!wRes.ok) {
+          return json({ error: `Edge succeeded, but Worker OTLP trace failed: ${wRes.error || ""}` }, 400);
+        }
       }
 
-      const atomicRes = await exportResourceSpansBatch(batchEntries, cfg);
-      if (!atomicRes.ok) {
-        return json({ error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${atomicRes.error}` }, 400);
-      }
-      const workerPingOk = true;
       const keysToBridge = !cfg.inVault ? buildBridgeKeys(cfg, scope) : {};
 
       return json({
         ok: true,
         trace_id: edgeTraceId,
         worker_trace_id: workerTraceId,
-        worker_ping_ok: workerPingOk,
+        worker_ping_ok: true,
         vault_only_sync: !scope.isSuper,
         endpoint: cfg.endpoint,
         keys_to_sync: keysToBridge,
