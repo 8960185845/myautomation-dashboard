@@ -741,8 +741,9 @@ export default function TracesConfigPage({
             Edge exports as <code>{cfg.edge_service_name}</code> and Worker exports as <code>{activeWorkerLmService}</code> in namespace{" "}
             <code>{cfg.service_namespace}</code>.{" "}
             <span className="muted">
-              Credentials are stored in <strong>Secrets</strong> as{" "}
-              <code>{isSuperadmin ? "LOGICMONITOR_*" : `${currentUsername.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_LOGICMONITOR_*`}</code>.
+              Credentials are stored in <strong>Unlimited Studio Vault (Secrets)</strong> as{" "}
+              <code>{isSuperadmin ? "LOGICMONITOR_*" : `${currentUsername.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_LOGICMONITOR_*`}</code>{" "}
+              (zero 100-secret cap). If your LogicMonitor portal caps new APM service creation, tick <strong>Merge Worker into Edge Service</strong> below (or set Edge Service Name to an existing LM service) so Worker spans always index.
             </span>
           </div>
 
