@@ -6477,11 +6477,25 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
   const updatedNames: string[] = [];
   const githubSynced: string[] = [];
   const supabaseEdgeSynced: string[] = [];
-  const wantExternalSync = Boolean(body.sync_github_secrets ?? body.update_github_secrets ?? true);
+  const vaultOnlyOverflow: string[] = [];
+  // Non-superadmin `<USERNAME>_*` keys ALWAYS stay in Unlimited Studio Vault (`admin_provider_keys`)
+  // so 10, 50, or 500 users NEVER consume GitHub's or Supabase Edge's 100-secret external limit!
+  const wantExternalSync = isSuper && !Boolean(body.vault_only) && Boolean(body.sync_github_secrets ?? body.update_github_secrets ?? true);
+
+  let ghExistingNames = new Set<string>();
+  let sbExistingNames = new Set<string>();
+  if (wantExternalSync) {
+    const [ghCheck, sbCheck] = await Promise.all([
+      probeGithubAndYoutube().catch(() => ({ secretNames: new Set<string>() } as any)),
+      listSupabaseEdgeSecretNames(current).catch(() => ({ names: new Set<string>(), apiConnected: false })),
+    ]);
+    ghExistingNames = ghCheck?.secretNames instanceof Set ? ghCheck.secretNames : new Set<string>();
+    sbExistingNames = sbCheck?.names instanceof Set ? sbCheck.names : new Set<string>();
+  }
 
   for (const [rk, rv] of Object.entries(body.keys || {})) {
     const k = String(rk).trim().toUpperCase();
-    if (k === "SUPABASE_ACCESS_TOKEN" && typeof rv === "string" && rv.trim()) {
+    if (isSuper && k === "SUPABASE_ACCESS_TOKEN" && typeof rv === "string" && rv.trim()) {
       current[k] = rv.trim();
     }
   }
@@ -6499,16 +6513,30 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
     } else if (trimmed.length > 0) {
       current[key] = trimmed;
       updatedNames.push(key);
-      if (wantExternalSync) {
+
+      const isUserPrefixedKey = /_(?:LOGICMONITOR_|OTEL_SERVICE_|OTEL_WORKER_|OTEL_EXPORTER_|DEPLOYMENT_ENVIRONMENT)/.test(key);
+      if (wantExternalSync && !isUserPrefixedKey) {
+        // Guard against GitHub (100 limit) & Supabase Edge (100 limit): update existing external keys freely,
+        // and only create new external slots while below 94 external secrets; beyond 94, store seamlessly in Unlimited Studio Vault!
+        const canSyncGh = ghExistingNames.has(key) || ghExistingNames.size + githubSynced.length < 94;
+        const canSyncSb = sbExistingNames.has(key) || sbExistingNames.size + supabaseEdgeSynced.length < 92;
+
         const [ghRes, sbRes] = await Promise.all([
-          syncGithubSecret(key, trimmed),
-          syncSupabaseEdgeSecret(key, trimmed, current),
+          canSyncGh ? syncGithubSecret(key, trimmed) : Promise.resolve({ ok: false, skipped: true }),
+          canSyncSb ? syncSupabaseEdgeSecret(key, trimmed, current) : Promise.resolve({ ok: false, skipped: true }),
         ]);
         if (ghRes.ok) {
           githubSynced.push(key);
           syncedTracker.add(key);
         }
-        if (sbRes.ok && !sbRes.skipped) supabaseEdgeSynced.push(key);
+        if ((sbRes as any).ok && !(sbRes as any).skipped) {
+          supabaseEdgeSynced.push(key);
+        }
+        if (!canSyncGh || !canSyncSb) {
+          vaultOnlyOverflow.push(key);
+        }
+      } else {
+        vaultOnlyOverflow.push(key);
       }
     }
   }
@@ -6520,16 +6548,21 @@ async function saveProviderKeys(body: any, session: any, req: Request) {
     { key: "github_synced_key_names", value: JSON.stringify([...syncedTracker]) },
   ]);
 
-  const mgmt = getSupabaseMgmtConfig(current);
   await audit(req, session.user, "api_keys_updated", true, body.device || {}, updatedNames.join(", "));
   return {
     ok: true,
     configured: Object.keys(current),
+    total_vault_secrets: Object.keys(current).length,
     github_synced: githubSynced,
     supabase_edge_synced: supabaseEdgeSynced,
-    message: `Saved ${updatedNames.join(", ")} in Studio Vault${
-      supabaseEdgeSynced.length ? " + Supabase Edge Secrets" : !mgmt.ready ? " (Add SUPABASE_ACCESS_TOKEN once to also write Edge Function Secrets)" : ""
-    }${githubSynced.length ? " + GitHub Secrets" : ""}.`,
+    vault_only: vaultOnlyOverflow,
+    message: `Saved ${updatedNames.join(", ")} in Unlimited Studio Vault (${Object.keys(current).length} total keys · no limit)${
+      supabaseEdgeSynced.length ? " + Supabase Edge" : ""
+    }${githubSynced.length ? " + GitHub" : ""}${
+      vaultOnlyOverflow.length && isSuper
+        ? " (Vault-direct mode active so GitHub/Supabase 100-secret external cap is never hit!)"
+        : ""
+    }.`,
   };
 }
 
@@ -7621,7 +7654,19 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         }).catch(() => {});
       }
 
-      const validEntries = Object.entries(storedKeys).filter(([, v]) => Boolean(v) && typeof v === "string") as Array<[string, string]>;
+      // Keep `<USERNAME>_LOGICMONITOR_*` / `<USERNAME>_OTEL_*` user-scoped keys + overflow keys >88 in Unlimited Studio Vault
+      // so `Sync All` NEVER hits Supabase Edge's or GitHub Actions' hard 100-secret limit even with 500+ Studio secrets!
+      const isUserScopedLmKey = (k: string) =>
+        /_(?:LOGICMONITOR_|OTEL_SERVICE_|OTEL_WORKER_|OTEL_EXPORTER_|DEPLOYMENT_ENVIRONMENT)/.test(k);
+      const allVaultEntries = Object.entries(storedKeys).filter(([, v]) => Boolean(v) && typeof v === "string") as Array<[string, string]>;
+      const externalCandidates = allVaultEntries.filter(([k]) => !isUserScopedLmKey(k));
+      // Prioritize keys already in GitHub + core platform keys, capped safely at 88 external slots (leaving headroom under 100!)
+      externalCandidates.sort(([a], [b]) => {
+        const aIn = gh.secretNames.has(a) ? 0 : 1;
+        const bIn = gh.secretNames.has(b) ? 0 : 1;
+        return aIn - bIn || a.localeCompare(b);
+      });
+      const validEntries = externalCandidates.slice(0, 88);
       const [ghPubKey, sbBatchRes] = await Promise.all([
         fetchGithubPublicKey(),
         syncSupabaseEdgeSecretsBatch(validEntries, storedKeys),
@@ -8382,7 +8427,7 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
             inStudio,
             inSupabaseEnv: inSupabaseEdge,
             inGithub,
-            locationLabel: places.length === 3 ? "Synced (All 3)" : places.length ? places.join(" + ") : "Not set",
+            locationLabel: places.length === 3 ? "Synced (All 3)" : places.length === 1 && inStudio ? "Studio Vault (Unlimited)" : places.length ? places.join(" + ") : "Not set",
             updatedAt: ghUpdatedMap.get(keyName) || "",
           };
         });
@@ -8487,11 +8532,13 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         Object.keys(otelRes.keys_to_sync).length > 0 &&
         body.sync_secrets !== false
       ) {
+        const isVaultOnlyUserSync = Boolean(otelRes.vault_only_sync) || session.user?.role !== "superadmin";
         await saveProviderKeys(
           {
             keys: otelRes.keys_to_sync,
-            sync_github_secrets: true,
-            update_github_secrets: true,
+            vault_only: isVaultOnlyUserSync,
+            sync_github_secrets: !isVaultOnlyUserSync,
+            update_github_secrets: !isVaultOnlyUserSync,
           },
           session,
           req
