@@ -21,6 +21,7 @@ type LmTracingUiConfig = {
   edge_enabled: boolean;
   worker_enabled: boolean;
   mirror_worker_to_edge_service: boolean;
+  force_separate_worker?: boolean;
   account: string;
   custom_endpoint: string;
   auth_mode: "bearer" | "lmv1";
@@ -40,7 +41,7 @@ const DEFAULT_TRACING_CONFIG: LmTracingUiConfig = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
-  mirror_worker_to_edge_service: false,
+  mirror_worker_to_edge_service: true,
   account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
@@ -269,13 +270,14 @@ async function readUiTracingConfig(scope: ScopeIdentity): Promise<LmTracingUiCon
       const userDefaults: LmTracingUiConfig = {
         ...DEFAULT_TRACING_CONFIG,
         service_namespace: `${scope.uname}-media-studio`,
-        edge_service_name: `${scope.uname}-edge-api`,
-        worker_service_name: `${scope.uname}-worker`,
+        edge_service_name: "Edge",
+        worker_service_name: "Worker",
       };
+      const keepSeparate = parsed?.force_separate_worker === true && parsed?.mirror_worker_to_edge_service === false;
       return {
         ...userDefaults,
         ...(parsed && typeof parsed === "object" ? parsed : {}),
-        mirror_worker_to_edge_service: Boolean(parsed?.mirror_worker_to_edge_service),
+        mirror_worker_to_edge_service: !keepSeparate,
         poll_sample_seconds: Number.isFinite(Number(parsed?.poll_sample_seconds))
           ? Number(parsed.poll_sample_seconds)
           : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
@@ -301,10 +303,11 @@ async function readUiTracingConfig(scope: ScopeIdentity): Promise<LmTracingUiCon
       chosen = fromState || fromSettings || {};
     }
 
+    const superKeepSeparate = chosen?.force_separate_worker === true && chosen?.mirror_worker_to_edge_service === false;
     return {
       ...DEFAULT_TRACING_CONFIG,
       ...(chosen && typeof chosen === "object" ? chosen : {}),
-      mirror_worker_to_edge_service: Boolean(chosen?.mirror_worker_to_edge_service),
+      mirror_worker_to_edge_service: !superKeepSeparate,
       poll_sample_seconds: Number.isFinite(Number(chosen?.poll_sample_seconds))
         ? Number(chosen.poll_sample_seconds)
         : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
@@ -448,8 +451,8 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
     if (m?.[1]) rawAccount = m[1];
   }
 
-  const defaultEdgeName = scope.isSuper ? "arshad-studio-edge-api" : `${scope.uname}-edge-api`;
-  const defaultWorkerName = scope.isSuper ? "arshad-studio-worker" : `${scope.uname}-worker`;
+  const defaultEdgeName = "Edge";
+  const defaultWorkerName = "Worker";
   const defaultNs = scope.isSuper ? "arshad-media-studio" : `${scope.uname}-media-studio`;
 
   const edgeSvc = cleanLmName(
@@ -481,7 +484,7 @@ async function resolveFullTracingConfig(scope: ScopeIdentity, forceRefresh = fal
     accessKey,
     serviceName: edgeSvc,
     workerServiceName: logicalWorkerSvc,
-    effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service === true ? edgeSvc : logicalWorkerSvc,
+    effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service !== false ? edgeSvc : logicalWorkerSvc,
     serviceNamespace: cleanNs,
     environment: cleanLmName(uiCfg.environment || pick(["DEPLOYMENT_ENVIRONMENT"]) || "production", "production"),
     inVault: Boolean(upperVault[bearerKeyName] || (upperVault[accessIdKeyName] && upperVault[accessKeyName])),
@@ -533,7 +536,7 @@ async function exportSpansToLogicMonitor(
     return true;
   });
 
-  const mirrorMode = cfg.ui?.mirror_worker_to_edge_service === true;
+  const mirrorMode = cfg.ui?.mirror_worker_to_edge_service !== false;
   const lmSvcName = cleanLmName(
     overrideService ? (mirrorMode ? cfg.serviceName : overrideService.lmServiceName) : cfg.serviceName,
     cfg.serviceName
@@ -541,7 +544,11 @@ async function exportSpansToLogicMonitor(
   const displaySvcName = overrideService?.displayServiceName || lmSvcName;
   const rootOp = String(filteredBatch[0]?.name || `edge.${actionName}`);
   const traceId = String(filteredBatch[0]?.traceId || "");
-  const uniqueHostName = buildUniqueHostName(cfg.serviceNamespace, lmSvcName);
+  // Match the exact `<namespace>-supabase-edge` Resource signature when routing through the registered Edge APM service!
+  const uniqueHostName =
+    !overrideService || mirrorMode
+      ? `${cfg.serviceNamespace}-supabase-edge`
+      : buildUniqueHostName(cfg.serviceNamespace, lmSvcName);
 
   const taggedSpans = overrideService
     ? filteredBatch.map((sp) => ({
@@ -875,7 +882,11 @@ Deno.serve(async (req) => {
         mirror_worker_to_edge_service:
           incoming.mirror_worker_to_edge_service !== undefined
             ? Boolean(incoming.mirror_worker_to_edge_service)
-            : Boolean(prev.mirror_worker_to_edge_service),
+            : prev.mirror_worker_to_edge_service !== false,
+        force_separate_worker:
+          incoming.mirror_worker_to_edge_service !== undefined
+            ? incoming.mirror_worker_to_edge_service === false
+            : Boolean(prev.force_separate_worker),
         account: cleanAcc,
         custom_endpoint: cleanCustomEp,
         auth_mode: incoming.auth_mode === "lmv1" ? "lmv1" : "bearer",
