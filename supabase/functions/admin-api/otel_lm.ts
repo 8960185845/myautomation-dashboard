@@ -1,10 +1,6 @@
 // ==============================================================================
 // STANDALONE SUPABASE EDGE FUNCTION: `otel_lm.ts` (`/functions/v1/otel_lm-ts`)
 // Dedicated OpenTelemetry & LogicMonitor APM Microservice for Arshad Media Studio.
-// - Completely separate from `admin-api/index.ts` (zero core-code coupling).
-// - Handles `ingest_edge_spans`, `get_tracing_config`, `save_tracing_config`,
-//   `clear_trace_export_log`, `sync_lm_secrets_now`, `test_logicmonitor_traces`,
-//   and `invalidate_cache`.
 // ==============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -24,6 +20,7 @@ type LmTracingUiConfig = {
   enabled: boolean;
   edge_enabled: boolean;
   worker_enabled: boolean;
+  mirror_worker_to_edge_service: boolean;
   account: string;
   custom_endpoint: string;
   auth_mode: "bearer" | "lmv1";
@@ -43,6 +40,7 @@ const DEFAULT_TRACING_CONFIG: LmTracingUiConfig = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
+  mirror_worker_to_edge_service: true,
   account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
@@ -209,6 +207,10 @@ async function readUiTracingConfig(): Promise<LmTracingUiConfig> {
     return {
       ...DEFAULT_TRACING_CONFIG,
       ...(chosen && typeof chosen === "object" ? chosen : {}),
+      mirror_worker_to_edge_service:
+        chosen?.mirror_worker_to_edge_service !== undefined
+          ? Boolean(chosen.mirror_worker_to_edge_service)
+          : true,
       poll_sample_seconds: Number.isFinite(Number(chosen?.poll_sample_seconds))
         ? Number(chosen.poll_sample_seconds)
         : DEFAULT_TRACING_CONFIG.poll_sample_seconds,
@@ -216,6 +218,25 @@ async function readUiTracingConfig(): Promise<LmTracingUiConfig> {
   } catch {
     return { ...DEFAULT_TRACING_CONFIG };
   }
+}
+
+function summarizeSpanBreakdown(spans: OtelSpanRecord[]) {
+  return spans.slice(0, 25).map((s) => {
+    let stMs = 0;
+    let enMs = 0;
+    try {
+      stMs = Number(BigInt(String(s.startTimeUnixNano || "0")) / 1000000n);
+      enMs = Number(BigInt(String(s.endTimeUnixNano || "0")) / 1000000n);
+    } catch {}
+    return {
+      name: s.name,
+      kind: s.kind,
+      span_id: s.spanId,
+      parent_id: s.parentSpanId || "",
+      duration_ms: Math.max(1, enMs - stMs),
+      ok: (s.status?.code ?? 1) !== 2,
+    };
+  });
 }
 
 async function appendTraceExportLog(entry: Record<string, unknown>) {
@@ -228,7 +249,7 @@ async function appendTraceExportLog(entry: Record<string, unknown>) {
     } catch {
       list = [];
     }
-    const next = [{ ...entry, at: new Date().toISOString() }, ...list].slice(0, 30);
+    const next = [{ ...entry, at: new Date().toISOString() }, ...list].slice(0, 250);
     await db.from("state").upsert({ key: "lm_trace_export_log", value: JSON.stringify(next) });
   } catch {}
 }
@@ -298,6 +319,17 @@ async function resolveFullTracingConfig(forceRefresh = false) {
     if (m?.[1]) rawAccount = m[1];
   }
 
+  const edgeSvc =
+    (uiCfg.edge_service_name && uiCfg.edge_service_name !== DEFAULT_TRACING_CONFIG.edge_service_name
+      ? uiCfg.edge_service_name
+      : pick(["OTEL_SERVICE_NAME"]) || uiCfg.edge_service_name) || "arshad-studio-edge-api";
+
+  const logicalWorkerSvc =
+    (uiCfg.worker_service_name && uiCfg.worker_service_name !== DEFAULT_TRACING_CONFIG.worker_service_name
+      ? uiCfg.worker_service_name
+      : pick(["OTEL_WORKER_LOGICAL_NAME", "OTEL_WORKER_SERVICE_NAME"]) || uiCfg.worker_service_name) ||
+    "arshad-studio-worker";
+
   const resolved = {
     ui: uiCfg,
     stored,
@@ -306,14 +338,9 @@ async function resolveFullTracingConfig(forceRefresh = false) {
     bearer,
     accessId,
     accessKey,
-    serviceName:
-      (uiCfg.edge_service_name && uiCfg.edge_service_name !== DEFAULT_TRACING_CONFIG.edge_service_name
-        ? uiCfg.edge_service_name
-        : pick(["OTEL_SERVICE_NAME"]) || uiCfg.edge_service_name) || "arshad-studio-edge-api",
-    workerServiceName:
-      (uiCfg.worker_service_name && uiCfg.worker_service_name !== DEFAULT_TRACING_CONFIG.worker_service_name
-        ? uiCfg.worker_service_name
-        : pick(["OTEL_WORKER_SERVICE_NAME"]) || uiCfg.worker_service_name) || "arshad-studio-worker",
+    serviceName: edgeSvc,
+    workerServiceName: logicalWorkerSvc,
+    effectiveLmWorkerService: uiCfg.mirror_worker_to_edge_service !== false ? edgeSvc : logicalWorkerSvc,
     serviceNamespace:
       (uiCfg.service_namespace && uiCfg.service_namespace !== DEFAULT_TRACING_CONFIG.service_namespace
         ? uiCfg.service_namespace
@@ -336,7 +363,8 @@ function buildBridgeKeys(cfg: any): Record<string, string> {
   const keys: Record<string, string> = {
     OTEL_SERVICE_NAMESPACE: cfg.serviceNamespace,
     OTEL_SERVICE_NAME: cfg.serviceName,
-    OTEL_WORKER_SERVICE_NAME: cfg.workerServiceName,
+    OTEL_WORKER_SERVICE_NAME: cfg.effectiveLmWorkerService || cfg.workerServiceName,
+    OTEL_WORKER_LOGICAL_NAME: cfg.workerServiceName,
     DEPLOYMENT_ENVIRONMENT: cfg.environment,
   };
   if (cfg.account) keys.LOGICMONITOR_ACCOUNT = cfg.account;
@@ -351,7 +379,13 @@ async function exportSpansToLogicMonitor(
   spansInput: OtelSpanRecord[],
   actionName: string,
   cfg: any,
-  overrideService?: { serviceName: string; hostSuffix: string; cloudProvider: string },
+  overrideService?: {
+    lmServiceName: string;
+    displayServiceName?: string;
+    hostSuffix: string;
+    cloudProvider: string;
+    sourceTag?: string;
+  },
   recordLog = true
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
   if (!spansInput.length) return { ok: true };
@@ -362,16 +396,17 @@ async function exportSpansToLogicMonitor(
     };
   }
 
-  // Filter child spans according to `capture_db_spans` and `capture_http_spans` UI toggles
+  const exportStartMs = Date.now();
   const filteredBatch = spansInput.filter((sp, idx) => {
-    if (idx === 0 || !sp.parentSpanId) return true; // Always keep root span
+    if (idx === 0 || !sp.parentSpanId) return true;
     const isDb = sp.name.startsWith("db.") || sp.attributes?.some((a) => a.key === "db.system");
     if (isDb && cfg.ui.capture_db_spans === false) return false;
     if (!isDb && sp.kind === 3 && cfg.ui.capture_http_spans === false) return false;
     return true;
   });
 
-  const svcName = overrideService?.serviceName || cfg.serviceName;
+  const lmSvcName = overrideService?.lmServiceName || cfg.serviceName;
+  const displaySvcName = overrideService?.displayServiceName || lmSvcName;
   const hostSuffix = overrideService?.hostSuffix || "supabase-edge";
   const cloudProv = overrideService?.cloudProvider || "supabase-edge";
   const rootOp = String(filteredBatch[0]?.name || `edge.${actionName}`);
@@ -382,20 +417,21 @@ async function exportSpansToLogicMonitor(
       {
         resource: {
           attributes: [
-            toOtlpAttr("service.name", svcName),
+            toOtlpAttr("service.name", lmSvcName),
             toOtlpAttr("service.namespace", cfg.serviceNamespace),
             toOtlpAttr("host.name", `${cfg.serviceNamespace}-${hostSuffix}`),
             toOtlpAttr("cloud.provider", cloudProv),
             toOtlpAttr("deployment.environment", cfg.environment),
+            toOtlpAttr("studio.logical_service", displaySvcName),
             toOtlpAttr("telemetry.sdk.name", "arshad-studio-otel-lm"),
-            toOtlpAttr("telemetry.sdk.language", overrideService ? "python" : "typescript"),
+            toOtlpAttr("telemetry.sdk.language", "typescript"),
           ],
         },
         scopeSpans: [
           {
             scope: {
-              name: overrideService ? "arshad.media.studio.worker" : "arshad.media.studio.edge",
-              version: "3.2.0",
+              name: "arshad.media.studio.edge",
+              version: "3.4.0",
             },
             spans: filteredBatch,
           },
@@ -407,7 +443,7 @@ async function exportSpansToLogicMonitor(
   const bodyStr = JSON.stringify(payload);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    "User-Agent": "ArshadMediaStudio-OTel/3.2",
+    "User-Agent": "ArshadMediaStudio-OTel/3.4",
   };
   if (cfg.ui.auth_mode === "lmv1" && cfg.accessId && cfg.accessKey) {
     const resPath = cfg.endpoint.includes("/rest/") ? "/" + cfg.endpoint.split("/rest/")[1] : "/api/v1/traces";
@@ -426,20 +462,23 @@ async function exportSpansToLogicMonitor(
       method: "POST",
       headers,
       body: bodyStr,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(6500),
     });
     lastStatus = res.status;
     if (res.ok) {
       if (recordLog && !READ_POLL_ACTIONS.has(actionName.toLowerCase())) {
         await appendTraceExportLog({
           ok: true,
-          source: overrideService ? "worker-test" : "edge",
-          service: svcName,
+          source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
+          service: displaySvcName,
+          lm_service: lmSvcName,
           operation: rootOp,
           spans: filteredBatch.length,
+          duration_ms: Math.max(1, Date.now() - exportStartMs),
           status: res.status,
           trace_id: traceId,
           endpoint: cfg.endpoint,
+          span_breakdown: summarizeSpanBreakdown(filteredBatch),
         });
       }
       return { ok: true, status: res.status };
@@ -456,14 +495,17 @@ async function exportSpansToLogicMonitor(
   if (recordLog) {
     await appendTraceExportLog({
       ok: false,
-      source: overrideService ? "worker-test" : "edge",
-      service: svcName,
+      source: overrideService?.sourceTag || (overrideService ? "worker" : "edge"),
+      service: displaySvcName,
+      lm_service: lmSvcName,
       operation: rootOp,
       spans: filteredBatch.length,
+      duration_ms: Math.max(1, Date.now() - exportStartMs),
       status: lastStatus,
       trace_id: traceId,
       endpoint: cfg.endpoint,
       error: lastErr,
+      span_breakdown: summarizeSpanBreakdown(filteredBatch),
     });
   }
   return { ok: false, status: lastStatus, error: lastErr };
@@ -474,7 +516,6 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Method not allowed." }, 405);
 
   try {
-    // Verify internal shared secret derived from `serviceKey()` so only `admin-api` can invoke this microservice
     const expectedSecret = await digest(serviceKey());
     const providedSecret = req.headers.get("x-internal-otel-secret") || "";
     if (!providedSecret || !secureEqual(providedSecret, expectedSecret)) {
@@ -493,7 +534,15 @@ Deno.serve(async (req) => {
     if (action === "ingest_edge_spans") {
       const cfg = await resolveFullTracingConfig(false);
       if (!cfg.ui.enabled || !cfg.ui.edge_enabled) {
-        return json({ ok: true, skipped: "disabled", ui_summary: { enabled: cfg.ui.enabled, edge_enabled: cfg.ui.edge_enabled, poll_sample_seconds: cfg.ui.poll_sample_seconds } });
+        return json({
+          ok: true,
+          skipped: "disabled",
+          ui_summary: {
+            enabled: cfg.ui.enabled,
+            edge_enabled: cfg.ui.edge_enabled,
+            poll_sample_seconds: cfg.ui.poll_sample_seconds,
+          },
+        });
       }
       const actName = String(body.action_name || "http.post");
       const actLow = actName.toLowerCase();
@@ -526,6 +575,29 @@ Deno.serve(async (req) => {
           poll_sample_seconds: cfg.ui.poll_sample_seconds,
         },
       });
+    }
+
+    if (action === "ingest_worker_spans") {
+      const cfg = await resolveFullTracingConfig(false);
+      if (!cfg.ui.enabled || !cfg.ui.worker_enabled) {
+        return json({ ok: true, skipped: "worker_disabled" });
+      }
+      const spans: OtelSpanRecord[] = Array.isArray(body.spans) ? body.spans : [];
+      const opName = String(body.operation || spans[0]?.name || "worker.generate_video");
+      const expRes = await exportSpansToLogicMonitor(
+        spans,
+        opName,
+        cfg,
+        {
+          lmServiceName: cfg.effectiveLmWorkerService,
+          displayServiceName: String(body.logical_service || cfg.workerServiceName),
+          hostSuffix: "github-runner",
+          cloudProvider: "github-actions",
+          sourceTag: "worker",
+        },
+        body.record_log !== false
+      );
+      return json(expRes);
     }
 
     if (action === "get_tracing_config") {
@@ -566,6 +638,7 @@ Deno.serve(async (req) => {
         resolved: {
           endpoint: cfg.endpoint,
           account: cfg.account,
+          effective_lm_worker_service: cfg.effectiveLmWorkerService,
           portal_url: cfg.account ? `https://${cfg.account}.logicmonitor.com/santaba/uiv4/traces` : "",
           has_bearer: Boolean(cfg.bearer),
           bearer_hint: maskSecret(cfg.bearer),
@@ -598,7 +671,7 @@ Deno.serve(async (req) => {
       return json({
         ok: true,
         keys_to_sync: buildBridgeKeys(cfg),
-        message: "Synced LogicMonitor credentials & custom service names to Studio Vault, Supabase Edge & GitHub Actions Secrets!",
+        message: "Synced LogicMonitor credentials & service names to Studio Vault, Supabase Edge & GitHub Actions Secrets!",
       });
     }
 
@@ -617,6 +690,10 @@ Deno.serve(async (req) => {
         enabled: incoming.enabled !== undefined ? Boolean(incoming.enabled) : prev.enabled,
         edge_enabled: incoming.edge_enabled !== undefined ? Boolean(incoming.edge_enabled) : prev.edge_enabled,
         worker_enabled: incoming.worker_enabled !== undefined ? Boolean(incoming.worker_enabled) : prev.worker_enabled,
+        mirror_worker_to_edge_service:
+          incoming.mirror_worker_to_edge_service !== undefined
+            ? Boolean(incoming.mirror_worker_to_edge_service)
+            : prev.mirror_worker_to_edge_service !== false,
         account: cleanAcc,
         custom_endpoint: cleanCustomEp,
         auth_mode: incoming.auth_mode === "lmv1" ? "lmv1" : "bearer",
@@ -648,10 +725,12 @@ Deno.serve(async (req) => {
         });
       } catch {}
 
+      const effectiveWorkerLm = nextUi.mirror_worker_to_edge_service ? nextUi.edge_service_name : nextUi.worker_service_name;
       const keysToSync: Record<string, string> = {
         OTEL_SERVICE_NAMESPACE: nextUi.service_namespace,
         OTEL_SERVICE_NAME: nextUi.edge_service_name,
-        OTEL_WORKER_SERVICE_NAME: nextUi.worker_service_name,
+        OTEL_WORKER_SERVICE_NAME: effectiveWorkerLm,
+        OTEL_WORKER_LOGICAL_NAME: nextUi.worker_service_name,
         DEPLOYMENT_ENVIRONMENT: nextUi.environment,
       };
       if (cleanAcc) keysToSync.LOGICMONITOR_ACCOUNT = cleanAcc;
@@ -670,7 +749,7 @@ Deno.serve(async (req) => {
         ok: true,
         config: nextUi,
         keys_to_sync: keysToSync,
-        message: `Saved Traces & APM configuration (${nextUi.service_namespace} · ${nextUi.edge_service_name} / ${nextUi.worker_service_name})!`,
+        message: `Saved Traces & APM configuration (${nextUi.service_namespace} · LM Indexed Service: ${effectiveWorkerLm})!`,
       });
     }
 
@@ -691,57 +770,59 @@ Deno.serve(async (req) => {
       const childSpanId = genHexId(8);
       const nowMs = Date.now();
 
-      const incomingEdgeSpans: OtelSpanRecord[] = Array.isArray(body.edge_spans) && body.edge_spans.length > 0
-        ? body.edge_spans
-        : [
-            {
-              traceId: edgeTraceId,
-              spanId: rootSpanId,
-              name: "edge.test_logicmonitor_traces",
-              kind: 2,
-              startTimeUnixNano: `${nowMs - 42}000000`,
-              endTimeUnixNano: `${nowMs}000000`,
-              attributes: [
-                toOtlpAttr("http.method", "POST"),
-                toOtlpAttr("http.status_code", 200),
-                toOtlpAttr("studio.action", "test_logicmonitor_traces"),
-                toOtlpAttr("studio.user", actorUsername),
-                toOtlpAttr("service.namespace", cfg.serviceNamespace),
-              ],
-              status: { code: 1 },
-            },
-            {
-              traceId: edgeTraceId,
-              spanId: childSpanId,
-              parentSpanId: rootSpanId,
-              name: "lm.healthcheck_db_and_vault",
-              kind: 3,
-              startTimeUnixNano: `${nowMs - 28}000000`,
-              endTimeUnixNano: `${nowMs - 4}000000`,
-              attributes: [
-                toOtlpAttr("db.system", "postgresql"),
-                toOtlpAttr("lm.endpoint", cfg.endpoint),
-              ],
-              status: { code: 1 },
-            },
-          ];
+      const incomingEdgeSpans: OtelSpanRecord[] =
+        Array.isArray(body.edge_spans) && body.edge_spans.length > 0
+          ? body.edge_spans
+          : [
+              {
+                traceId: edgeTraceId,
+                spanId: rootSpanId,
+                name: "edge.test_logicmonitor_traces",
+                kind: 2,
+                startTimeUnixNano: `${nowMs - 42}000000`,
+                endTimeUnixNano: `${nowMs}000000`,
+                attributes: [
+                  toOtlpAttr("http.method", "POST"),
+                  toOtlpAttr("http.status_code", 200),
+                  toOtlpAttr("studio.action", "test_logicmonitor_traces"),
+                  toOtlpAttr("studio.user", actorUsername),
+                  toOtlpAttr("service.namespace", cfg.serviceNamespace),
+                ],
+                status: { code: 1 },
+              },
+              {
+                traceId: edgeTraceId,
+                spanId: childSpanId,
+                parentSpanId: rootSpanId,
+                name: "lm.healthcheck_db_and_vault",
+                kind: 3,
+                startTimeUnixNano: `${nowMs - 28}000000`,
+                endTimeUnixNano: `${nowMs - 4}000000`,
+                attributes: [
+                  toOtlpAttr("db.system", "postgresql"),
+                  toOtlpAttr("http.method", "GET"),
+                  toOtlpAttr("http.status_code", 200),
+                  toOtlpAttr("lm.endpoint", cfg.endpoint),
+                ],
+                status: { code: 1 },
+              },
+            ];
 
       const edgeExport = await exportSpansToLogicMonitor(
         incomingEdgeSpans,
         "test_logicmonitor_traces",
         cfg,
         {
-          serviceName: cfg.serviceName,
+          lmServiceName: cfg.serviceName,
+          displayServiceName: cfg.serviceName,
           hostSuffix: "supabase-edge",
           cloudProvider: "supabase-edge",
+          sourceTag: "edge",
         },
         true
       );
       if (!edgeExport.ok) {
-        return json(
-          { error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${edgeExport.error}` },
-          400
-        );
+        return json({ error: `LogicMonitor rejected OTLP trace at ${cfg.endpoint}: ${edgeExport.error}` }, 400);
       }
 
       let workerPingOk = true;
@@ -751,16 +832,22 @@ Deno.serve(async (req) => {
         workerTraceId = genHexId(16);
         const wRootId = genHexId(8);
         const wChildId = genHexId(8);
-        const wNow = Date.now();
+        const wNow = Date.now() + 25;
         const workerSpans: OtelSpanRecord[] = [
           {
             traceId: workerTraceId,
             spanId: wRootId,
             name: "worker.healthcheck_ping",
             kind: 2,
-            startTimeUnixNano: `${wNow - 30}000000`,
+            startTimeUnixNano: `${wNow - 36}000000`,
             endTimeUnixNano: `${wNow}000000`,
             attributes: [
+              toOtlpAttr("http.method", "POST"),
+              toOtlpAttr("http.status_code", 200),
+              toOtlpAttr("http.route", "/worker/healthcheck_ping"),
+              toOtlpAttr("studio.node", "github-worker"),
+              toOtlpAttr("studio.logical_service", cfg.workerServiceName),
+              toOtlpAttr("studio.action", "worker.healthcheck_ping"),
               toOtlpAttr("studio.trigger_edge_trace_id", edgeTraceId),
               toOtlpAttr("studio.user", actorUsername),
               toOtlpAttr("service.namespace", cfg.serviceNamespace),
@@ -772,10 +859,15 @@ Deno.serve(async (req) => {
             spanId: wChildId,
             parentSpanId: wRootId,
             name: "worker.verify_vault_and_github_bridge",
-            kind: 1,
-            startTimeUnixNano: `${wNow - 20}000000`,
+            kind: 3,
+            startTimeUnixNano: `${wNow - 24}000000`,
             endTimeUnixNano: `${wNow - 3}000000`,
-            attributes: [toOtlpAttr("lm.endpoint", cfg.endpoint)],
+            attributes: [
+              toOtlpAttr("http.method", "POST"),
+              toOtlpAttr("http.status_code", 200),
+              toOtlpAttr("peer.service", "github-actions-worker"),
+              toOtlpAttr("lm.endpoint", cfg.endpoint),
+            ],
             status: { code: 1 },
           },
         ];
@@ -784,9 +876,11 @@ Deno.serve(async (req) => {
           "worker.healthcheck_ping",
           cfg,
           {
-            serviceName: cfg.workerServiceName,
+            lmServiceName: cfg.effectiveLmWorkerService,
+            displayServiceName: cfg.workerServiceName,
             hostSuffix: "github-runner",
             cloudProvider: "github-actions",
+            sourceTag: "worker",
           },
           true
         );
@@ -802,7 +896,7 @@ Deno.serve(async (req) => {
         worker_ping_ok: workerPingOk,
         endpoint: cfg.endpoint,
         keys_to_sync: keysToBridge,
-        message: `✅ Verified [${cfg.serviceNamespace}] ${cfg.serviceName} + ${cfg.workerServiceName} -> ${cfg.endpoint} (HTTP 200 · Trace ID: ${edgeTraceId.slice(0, 12)}…)`,
+        message: `✅ Verified [${cfg.serviceNamespace}] Edge (${edgeTraceId}) + Worker (${workerTraceId} -> LM Service: ${cfg.effectiveLmWorkerService}) HTTP 200!`,
       });
     }
 

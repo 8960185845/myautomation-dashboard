@@ -3207,13 +3207,15 @@ async function authenticate(req: Request, bodyDevice: any = {}) {
     return { __suspended: true, reason: isDeleted ? "Account has been removed." : "Your account is suspended. Contact the superadmin." } as any;
   }
 
-  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz] = await Promise.all([
+  const [{ seconds: userIdleSec, minutes: timeoutMinutes }, userTz, customRoles] = await Promise.all([
     getUserIdleSeconds(user.id),
     getUserTimezone(user.id),
+    getCustomUserRoles(),
   ]);
+  const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
   const expires = new Date(now.getTime() + userIdleSec * 1000).toISOString();
   try { await db.from("admin_sessions").update({ last_seen_at: now.toISOString(), expires_at: expires }).eq("id", data.id); } catch {}
-  return { id: data.id, tokenHash, user: { ...user, timezone: userTz }, expires_at: expires, session_timeout_minutes: timeoutMinutes };
+  return { id: data.id, tokenHash, user: { ...user, role: effectiveRole, timezone: userTz }, expires_at: expires, session_timeout_minutes: timeoutMinutes };
 }
 
 async function audit(req: Request, user: any, eventType: string, success: boolean, device: any = {}, details = "") {
@@ -3312,7 +3314,7 @@ async function listUsers() {
     timeoutCfg = await getSessionTimeouts();
   } catch {}
   const defaultTimeout = timeoutCfg.default_minutes;
-  const [tzCfg, otpPrefs] = await Promise.all([getUserTimezones(), getUserOtpPrefs()]);
+  const [tzCfg, otpPrefs, customRoles] = await Promise.all([getUserTimezones(), getUserOtpPrefs(), getCustomUserRoles()]);
 
   const lastLoginByUser = new Map<string, { at: string; ip: string }>();
   for (const ev of loginEvents) {
@@ -3347,8 +3349,10 @@ async function listUsers() {
       autoSuspendUsers.push(u.username);
     }
 
+    const effectiveRole = u.role === "superadmin" ? "superadmin" : (customRoles[String(u.id)] || u.role);
     return {
       ...u,
+      role: effectiveRole,
       active: isActive,
       is_deleted: isDeleted,
       deleted_at: life.deleted_at || null,
@@ -3390,7 +3394,16 @@ async function createUser(body: any, session: any, req: Request) {
   const username = normalizeUsername(String(body.username || ""));
   const displayName = String(body.display_name || "").trim().slice(0, 80);
   const password = String(body.password || "");
-  const role = ["operator", "viewer"].includes(body.role) ? body.role : "viewer";
+  const requestedRole = String(body.role || "viewer").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "viewer";
+  if (requestedRole === "superadmin") throw new Error("Cannot create another superadmin.");
+  const roleMap = await getRolePermissionsMap();
+  const roleFeatures = roleMap[requestedRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
+  const sqlBaseRole =
+    requestedRole === "viewer"
+      ? "viewer"
+      : roleFeatures.some((f) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
+      ? "operator"
+      : "viewer";
   if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new Error("Username must be 3–40 letters, numbers, dots, underscores or hyphens.");
   if (displayName.length < 2) throw new Error("Enter the user's display name.");
   if (password.length < 12) throw new Error("Password must contain at least 12 characters.");
@@ -3398,10 +3411,16 @@ async function createUser(body: any, session: any, req: Request) {
   const chatId = String(body.telegram_chat_id || "").trim() || null;
   const { data, error } = await db
     .from("admin_users")
-    .insert({ username, display_name: displayName, role, telegram_chat_id: chatId, created_by: session.user.id, ...secured })
+    .insert({ username, display_name: displayName, role: sqlBaseRole, telegram_chat_id: chatId, created_by: session.user.id, ...secured })
     .select("id,username,display_name,role,telegram_chat_id,active,created_at")
     .single();
   if (error) throw error;
+  if (!["operator", "viewer"].includes(requestedRole)) {
+    const cr = await getCustomUserRoles();
+    cr[String(data.id)] = requestedRole;
+    await db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) });
+  }
+  const role = requestedRole;
   const waPhone = String(body.whatsapp_phone || "").replace(/[^\d+]/g, "").trim();
   const otpChannel = ["telegram", "whatsapp", "both"].includes(body.otp_channel)
     ? body.otp_channel
@@ -3429,7 +3448,23 @@ async function updateUser(body: any, session: any, _req?: Request) {
 
   const updates: Record<string, any> = {};
   if (body.display_name !== undefined) updates.display_name = String(body.display_name || "").trim();
-  if (body.role !== undefined) updates.role = body.role === "viewer" ? "viewer" : "operator";
+  if (body.role !== undefined) {
+    const nextRole = String(body.role || "viewer").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "viewer";
+    if (nextRole !== "superadmin") {
+      const roleMap = await getRolePermissionsMap();
+      const roleFeatures = roleMap[nextRole] || DEFAULT_ROLE_PERMISSIONS.viewer;
+      updates.role =
+        nextRole === "viewer"
+          ? "viewer"
+          : roleFeatures.some((f) => ["Generate", "Manual upload", "Schedule", "Customization", "Voice profiles"].includes(f))
+          ? "operator"
+          : "viewer";
+      const cr = await getCustomUserRoles();
+      if (["operator", "viewer"].includes(nextRole)) delete cr[userId];
+      else cr[userId] = nextRole;
+      await db.from("state").upsert({ key: "admin_user_custom_roles", value: JSON.stringify(cr) });
+    }
+  }
   if (body.telegram_chat_id !== undefined) {
     updates.telegram_chat_id = String(body.telegram_chat_id || "").trim() || null;
   }
@@ -3770,16 +3805,20 @@ async function verifyOtp(body: any, req: Request) {
       browser: String(body.device?.browser || "").slice(0, 120),
     }),
   });
-  const [userTz] = await Promise.all([
+  const [userTz, customRoles, rolePerms] = await Promise.all([
     getUserTimezone(user.id),
+    getCustomUserRoles(),
+    getRolePermissionsMap(),
     audit(req, user, takeover ? "session_takeover" : "login_completed", true, body.device || {}, takeover ? "Took over previous session" : "Authenticated via OTP"),
   ]);
+  const effectiveRole = user.role === "superadmin" ? "superadmin" : (customRoles[String(user.id)] || user.role);
   return json({
     session_token: token,
     expires_in: userIdleSec,
     session_timeout_minutes: timeoutMinutes,
     expires_at: expires,
-    user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role, timezone: userTz },
+    role_permissions: rolePerms,
+    user: { id: user.id, username: user.username, display_name: user.display_name, role: effectiveRole, timezone: userTz },
   });
 }
 
@@ -5663,7 +5702,36 @@ async function resend(jobId: string) {
   return { ok: true, message: `Approval prompt sent via ${rt.channel.toUpperCase()}.` };
 }
 
-const canWrite = (role: string) => role === "superadmin" || role === "operator";
+const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
+  operator: ["Overview", "Generate", "Manual upload", "History", "Analytics", "Voice profiles"],
+  viewer: ["Overview", "History", "Analytics"],
+};
+
+async function getCustomUserRoles(): Promise<Record<string, string>> {
+  const { data } = await db.from("state").select("value").eq("key", "admin_user_custom_roles").maybeSingle();
+  try {
+    const parsed = JSON.parse(data?.value || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function getRolePermissionsMap(settingsOpt?: any): Promise<Record<string, string[]>> {
+  const s = settingsOpt || (await getSettings());
+  const saved = s?.role_permissions && typeof s.role_permissions === "object" ? s.role_permissions : {};
+  return { ...DEFAULT_ROLE_PERMISSIONS, ...saved };
+}
+
+async function hasRoleFeature(session: any, pageName: string, settingsOpt?: any): Promise<boolean> {
+  const role = String(session?.user?.role || "viewer").toLowerCase();
+  if (role === "superadmin") return true;
+  const map = await getRolePermissionsMap(settingsOpt);
+  const allowed = Array.isArray(map[role]) ? map[role] : [];
+  return allowed.includes(pageName);
+}
+
+const canWrite = (role: string) => role !== "viewer";
 const requireSuperadmin = (session: any) => {
   if (session.user.role !== "superadmin") throw new Error("Superadmin access is required.");
 };
@@ -6896,14 +6964,16 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       return json({ ok: true });
     }
     if (action === "me") {
-      const [tzCfg, auditRet, idleCfg] = await Promise.all([
+      const [tzCfg, auditRet, idleCfg, rolePerms] = await Promise.all([
         getUserTimezones(),
         getAuditRetention(),
         getUserIdleSeconds(String(session.user?.id || "")),
+        getRolePermissionsMap(),
       ]);
       const liveMins = idleCfg?.minutes || session.session_timeout_minutes || 45;
       return json({
         user: session.user,
+        role_permissions: rolePerms,
         timezone: session.user?.timezone || tzCfg.default_timezone || "Asia/Kolkata",
         default_timezone: tzCfg.default_timezone || "Asia/Kolkata",
         audit_retention: auditRet,
@@ -6912,7 +6982,8 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       });
     }
     if (action === "generate_idea") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      const allowedGen = (await hasRoleFeature(session, "Generate")) || (await hasRoleFeature(session, "Schedule")) || (await hasRoleFeature(session, "Customization"));
+      if (!allowedGen) return json({ error: "Your role does not have AI Idea generation access." }, 403);
       const ideaRes = await traceSess.span(
         "studio.ai_idea_director",
         {
@@ -7055,11 +7126,11 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       });
     }
     if (action === "security_audit") {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Security audit"))) return json({ error: "Security audit access is not enabled for your role." }, 403);
       return json(await securityAudit(body));
     }
     if (action === "save_schedule") {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Schedule"))) return json({ error: "Schedule access is not enabled for your role." }, 403);
       return json(await saveSchedule(body, session));
     }
     if (action === "delete_schedule_history") {
@@ -7067,30 +7138,32 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       return delRes instanceof Response ? delRes : json(delRes);
     }
     if (action === "run_schedule_now") {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Schedule"))) return json({ error: "Schedule access is not enabled for your role." }, 403);
       const s = await getSettings();
       const freshSchedInputs = await buildFreshScheduledDispatchInputs(s);
       return json(await dispatch(freshSchedInputs, "Scheduled daily run", session.user));
     }
 
     if (action === "cancel_queue") {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Generate")) && !(await hasRoleFeature(session, "Schedule"))) {
+        return json({ error: "Queue control is not enabled for your role." }, 403);
+      }
       return json(await cancelActiveQueue(session, req, body.device || {}));
     }
     if (action === "manual_youtube_upload_init") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      if (!(await hasRoleFeature(session, "Manual upload"))) return json({ error: "Manual upload is not enabled for your role." }, 403);
       return json(await manualYoutubeUploadInit(body, req));
     }
     if (action === "manual_youtube_upload_complete") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      if (!(await hasRoleFeature(session, "Manual upload"))) return json({ error: "Manual upload is not enabled for your role." }, 403);
       return json(await manualYoutubeUploadComplete(body, session.user));
     }
     if (action === "manual_upload_signature") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      if (!(await hasRoleFeature(session, "Manual upload"))) return json({ error: "Manual upload is not enabled for your role." }, 403);
       return json(await manualUploadSignature());
     }
     if (action === "manual_upload_complete") {
-      if (!canWrite(session.user.role)) return json({ error: "Viewer accounts are read-only." }, 403);
+      if (!(await hasRoleFeature(session, "Manual upload"))) return json({ error: "Manual upload is not enabled for your role." }, 403);
       return json(await completeManualUpload(body, session.user));
     }
     if (action === "overview") return json(await overview(session));
@@ -7514,8 +7587,28 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       const s = await getSettings();
       return json({ settings: s });
     }
-    if (action === "save_settings") {
+    if (action === "save_role_permissions") {
       requireSuperadmin(session);
+      const existing = await getSettings();
+      const incoming = body.role_permissions && typeof body.role_permissions === "object" ? body.role_permissions : {};
+      const cleanMap: Record<string, string[]> = {};
+      for (const [rk, rv] of Object.entries(incoming)) {
+        const slug = String(rk).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+        if (!slug || slug === "superadmin" || !Array.isArray(rv)) continue;
+        const pages = rv.map((x) => String(x)).filter(Boolean);
+        cleanMap[slug] = pages.length ? pages : ["Overview"];
+      }
+      const nextSettings = { ...existing, role_permissions: cleanMap };
+      await db.from("app_settings").upsert({
+        id: "default",
+        settings: nextSettings,
+        updated_at: new Date().toISOString(),
+      });
+      await audit(req, session.user, "role_permissions_updated", true, body.device || {}, Object.keys(cleanMap).join(", "));
+      return json({ ok: true, role_permissions: cleanMap, message: "Saved role-based feature permissions!" });
+    }
+    if (action === "save_settings") {
+      if (!(await hasRoleFeature(session, "Customization"))) return json({ error: "Customization access is not enabled for your role." }, 403);
       const existing = await getSettings();
       const cities = Array.isArray(body.settings?.cities)
         ? body.settings.cities.map((c: any) => String(c).trim()).filter(Boolean)
@@ -7555,7 +7648,9 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
     }
 
     if (action === "secrets_status") {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Secrets")) && !(await hasRoleFeature(session, "Traces & APM"))) {
+        return json({ error: "Secrets access is not enabled for your role." }, 403);
+      }
       const scope = String(body.scope || "all").toLowerCase();
       const tSig = (ms = 4500) => AbortSignal.timeout(ms);
 
@@ -8054,7 +8149,9 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
         "test_logicmonitor_traces",
       ].includes(action)
     ) {
-      requireSuperadmin(session);
+      if (!(await hasRoleFeature(session, "Traces & APM"))) {
+        return json({ error: "Traces & APM access is not enabled for your role." }, 403);
+      }
       const extraPayload: Record<string, unknown> = { ...body };
       if (action === "test_logicmonitor_traces") {
         const nowMs = Date.now();
@@ -8310,8 +8407,9 @@ async function handleAdminApiRequest(req: Request, traceSess: EdgeTraceSession):
       });
     }
 
-    if (["generate", "regenerate_job", "resend_approval", "retry_upload", "delete_job"].includes(action) && !canWrite(session.user.role)) {
-      return json({ error: "Viewer accounts are read-only." }, 403);
+    if (["generate", "regenerate_job", "resend_approval", "retry_upload", "delete_job"].includes(action)) {
+      const canAct = (await hasRoleFeature(session, "Generate")) || (await hasRoleFeature(session, "History")) && session.user.role !== "viewer";
+      if (!canAct) return json({ error: "Your role does not have video generation/modification permission." }, 403);
     }
     if (action === "generate") return json(await dispatch(body.inputs || {}, "Admin dashboard", session.user));
     if (action === "regenerate_job") return json(await regenerateJob(body, session));
