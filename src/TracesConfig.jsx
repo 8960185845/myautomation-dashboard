@@ -4,7 +4,7 @@ const DEFAULT_CFG = {
   enabled: true,
   edge_enabled: true,
   worker_enabled: true,
-  mirror_worker_to_edge_service: true,
+  mirror_worker_to_edge_service: false,
   account: "",
   custom_endpoint: "",
   auth_mode: "bearer",
@@ -85,8 +85,8 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
 
   if (!buckets.length) {
     return (
-      <div className="muted" style={{ padding: "14px 8px", textAlign: "center", fontSize: "0.8rem" }}>
-        No trace exports in this window yet. Save your credentials in <strong>Configuration</strong> and click <strong>Test Edge + Worker</strong>.
+      <div className="muted" style={{ padding: "16px 8px", textAlign: "center", fontSize: "0.81rem" }}>
+        No trace exports in this window yet. Click <strong>Test Edge + Worker</strong> above to verify.
       </div>
     );
   }
@@ -105,10 +105,10 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
 
   return (
     <div style={{ display: "grid", gap: "6px" }}>
-      <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.75rem" }}>
+      <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.76rem" }}>
         {seriesNames.map((s) => (
           <span key={s} style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-            <i style={{ width: "7px", height: "7px", borderRadius: "50%", background: SERIES_COLORS[s] }} />
+            <i style={{ width: "8px", height: "8px", borderRadius: "50%", background: SERIES_COLORS[s] }} />
             <span className="muted">{s}:</span>
             <strong>{(totals[s] || 0).toLocaleString()}</strong>
           </span>
@@ -161,12 +161,12 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
                   <polyline
                     fill="none"
                     stroke={col}
-                    strokeWidth="1.7"
+                    strokeWidth="1.8"
                     points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
                   />
                 )}
                 {pts.map((p) => (
-                  <circle key={p.idx} cx={p.x} cy={p.y} r={p.idx === hoverIdx ? "4.2" : "2.6"} fill={col} stroke="#fff" strokeWidth="1.1" />
+                  <circle key={p.idx} cx={p.x} cy={p.y} r={p.idx === hoverIdx ? "4.2" : "2.7"} fill={col} stroke="#fff" strokeWidth="1.1" />
                 ))}
               </g>
             );
@@ -195,8 +195,8 @@ function CleanTracesChart({ rows = [], range = "24h" }) {
               right: "8px",
               background: "rgba(15,23,42,0.92)",
               color: "#fff",
-              padding: "5px 9px",
-              borderRadius: "7px",
+              padding: "6px 10px",
+              borderRadius: "8px",
               fontSize: "0.73rem",
               pointerEvents: "none",
             }}
@@ -227,18 +227,23 @@ export default function TracesConfigPage({
   onBusyChange,
 }) {
   const isSuperadmin = String(user?.role || "").toLowerCase() === "superadmin";
-  const currentUsername = String(user?.username || "user").toLowerCase();
+  const currentUsername = String(user?.username || "superadmin").toLowerCase();
 
   const [tab, setTab] = useState("live"); // "live" | "setup" | "flow"
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState("");
   const [cfg, setCfg] = useState(() => ({
     ...DEFAULT_CFG,
-    ...(isSuperadmin && settings?.lm_tracing_config ? settings.lm_tracing_config : {
-      service_namespace: `${currentUsername}-media-studio`,
-      edge_service_name: `${currentUsername}-edge-api`,
-      worker_service_name: `${currentUsername}-worker`,
-    }),
+    ...(isSuperadmin && settings?.lm_tracing_config
+      ? {
+          ...settings.lm_tracing_config,
+          mirror_worker_to_edge_service: Boolean(settings.lm_tracing_config.mirror_worker_to_edge_service),
+        }
+      : {
+          service_namespace: `${currentUsername}-media-studio`,
+          edge_service_name: `${currentUsername}-edge-api`,
+          worker_service_name: `${currentUsername}-worker`,
+        }),
   }));
   const [resolved, setResolved] = useState({});
   const [exportLog, setExportLog] = useState([]);
@@ -265,16 +270,13 @@ export default function TracesConfigPage({
             ...DEFAULT_CFG,
             ...prev,
             ...res.config,
-            mirror_worker_to_edge_service:
-              res.config.mirror_worker_to_edge_service !== undefined
-                ? Boolean(res.config.mirror_worker_to_edge_service)
-                : true,
+            mirror_worker_to_edge_service: Boolean(res.config.mirror_worker_to_edge_service),
             account: res.config.account || res?.resolved?.account || "",
           }));
         }
         setResolved(res?.resolved || {});
         setExportLog(Array.isArray(res?.export_log) ? res.export_log : []);
-        if (toast) notify?.("Refreshed your Traces & APM workspace.");
+        if (toast) notify?.("Refreshed Traces & APM.");
       } catch (err) {
         notify?.(String(err?.message || "Failed to load Traces & APM."), "error");
       } finally {
@@ -317,7 +319,7 @@ export default function TracesConfigPage({
       if (svcFilter === "worker" && !w) return false;
       if (statusFilter === "ok" && !r.ok) return false;
       if (statusFilter === "err" && r.ok) return false;
-      if (q && !`${r.operation || ""} ${r.service || ""} ${r.trace_id || ""}`.toLowerCase().includes(q)) return false;
+      if (q && !`${r.operation || ""} ${r.service || ""} ${r.lm_service || ""} ${r.trace_id || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [exportLog, timeRange, svcFilter, statusFilter, search]);
@@ -397,11 +399,12 @@ export default function TracesConfigPage({
     }
   };
 
+  // Explicit, self-contained styling so inputs NEVER render squished, unpadded, or glued to label text!
   const pill = (kind) => ({
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
-    padding: "2px 9px",
+    padding: "3px 9px",
     borderRadius: "999px",
     fontSize: "0.73rem",
     fontWeight: 600,
@@ -414,25 +417,72 @@ export default function TracesConfigPage({
     color: kind === "ok" ? "#0f766e" : kind === "err" ? "#b91c1c" : "#1d4ed8",
   });
 
-  const inputStyle = {
+  const filterInputStyle = {
     height: "32px",
-    padding: "3px 9px",
-    borderRadius: "7px",
+    padding: "4px 10px",
+    borderRadius: "8px",
     border: "1px solid var(--line, #cbd5e1)",
     background: "var(--surface, #fff)",
     color: "inherit",
     fontSize: "0.79rem",
+    boxSizing: "border-box",
   };
 
+  const fieldBoxStyle = {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+  };
+
+  const fieldLabelStyle = {
+    fontSize: "0.79rem",
+    fontWeight: 600,
+    color: "var(--ink, #1e293b)",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+  };
+
+  const formControlStyle = {
+    width: "100%",
+    height: "38px",
+    padding: "7px 12px",
+    borderRadius: "9px",
+    border: "1px solid var(--input-border, #cbd5e1)",
+    background: "var(--surface, #ffffff)",
+    color: "inherit",
+    fontSize: "0.84rem",
+    boxSizing: "border-box",
+    outline: "none",
+  };
+
+  const checkCardStyle = (highlight = false) => ({
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "9px 12px",
+    borderRadius: "9px",
+    border: highlight ? "1px solid rgba(37,99,235,0.35)" : "1px solid var(--line, #e2e8f0)",
+    background: highlight ? "rgba(37,99,235,0.04)" : "var(--surface-subtle, #f8fafc)",
+    fontSize: "0.8rem",
+    fontWeight: 500,
+    cursor: "pointer",
+    margin: 0,
+  });
+
+  const activeWorkerLmService = cfg.mirror_worker_to_edge_service ? cfg.edge_service_name : cfg.worker_service_name;
+
   return (
-    <section className="panel gpt-minimal-panel" style={{ padding: "14px 16px", display: "grid", gap: "12px" }}>
+    <section className="panel" style={{ padding: "16px 18px", display: "grid", gap: "14px", width: "100%", boxSizing: "border-box" }}>
+      {/* TOP BAR */}
       <div
         style={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: "8px",
+          gap: "10px",
           paddingBottom: "10px",
           borderBottom: "1px solid var(--line, #e2e8f0)",
         }}
@@ -443,7 +493,7 @@ export default function TracesConfigPage({
               📊 My Traces ({exportLog.length})
             </button>
             <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => setTab("setup")}>
-              ⚙️ My Credentials &amp; Config
+              ⚙️ Configuration
             </button>
             <button type="button" className={tab === "flow" ? "active" : ""} onClick={() => setTab("flow")}>
               🔀 Pipeline Flow
@@ -451,36 +501,55 @@ export default function TracesConfigPage({
           </div>
           <span style={pill("info")}>@{currentUsername}</span>
           <span style={pill(!cfg.enabled ? "err" : credsReady ? "ok" : "info")}>
-            {!cfg.enabled ? "Paused" : credsReady ? `✓ ${cleanAccount}` : "Enter LM Token in Config"}
+            {!cfg.enabled ? "Paused" : credsReady ? `✓ ${cleanAccount}` : "Enter LM Token"}
           </span>
         </div>
 
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
-          <button type="button" className="primary compact-btn" style={{ height: "32px", fontSize: "0.79rem" }} disabled={Boolean(busyAction)} onClick={handleTest}>
+          <button
+            type="button"
+            className="primary compact-btn"
+            style={{ height: "32px", fontSize: "0.79rem", padding: "0 12px" }}
+            disabled={Boolean(busyAction)}
+            onClick={handleTest}
+          >
             {busyAction === "test" ? "Testing…" : "📡 Test Edge + Worker"}
           </button>
           {portalUrl && (
-            <a href={portalUrl} target="_blank" rel="noreferrer" className="secondary button-link compact-btn" style={{ height: "32px", fontSize: "0.79rem" }}>
+            <a
+              href={portalUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="secondary button-link compact-btn"
+              style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }}
+            >
               LogicMonitor ↗
             </a>
           )}
-          <button type="button" className="secondary compact-btn" style={{ height: "32px", fontSize: "0.79rem" }} disabled={loading || Boolean(busyAction)} onClick={() => loadConfig(true)}>
+          <button
+            type="button"
+            className="secondary compact-btn"
+            style={{ height: "32px", fontSize: "0.79rem", padding: "0 10px" }}
+            disabled={loading || Boolean(busyAction)}
+            onClick={() => loadConfig(true)}
+          >
             {loading ? "…" : "↻"}
           </button>
         </div>
       </div>
 
       {banner && (
-        <div className={`notice ${banner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.8rem", wordBreak: "break-all" }}>
+        <div className={`notice ${banner.ok ? "success" : "error"}`} style={{ margin: 0, fontSize: "0.8rem", wordBreak: "break-word" }}>
           {banner.text}
         </div>
       )}
 
+      {/* TAB 1: LIVE TRACES */}
       {tab === "live" && (
         <div style={{ display: "grid", gap: "12px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
-              <select style={inputStyle} value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
+              <select style={filterInputStyle} value={timeRange} onChange={(e) => setTimeRange(e.target.value)}>
                 <option value="1h">Last 1h</option>
                 <option value="6h">Last 6h</option>
                 <option value="24h">Last 24h</option>
@@ -488,18 +557,18 @@ export default function TracesConfigPage({
                 <option value="30d">Last 30d</option>
                 <option value="all">All</option>
               </select>
-              <select style={inputStyle} value={svcFilter} onChange={(e) => setSvcFilter(e.target.value)}>
-                <option value="all">All Nodes</option>
+              <select style={filterInputStyle} value={svcFilter} onChange={(e) => setSvcFilter(e.target.value)}>
+                <option value="all">All Services</option>
                 <option value="edge">Edge Only</option>
                 <option value="worker">Worker Only</option>
               </select>
-              <select style={inputStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <select style={filterInputStyle} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="all">All Status</option>
                 <option value="ok">HTTP 200</option>
                 <option value="err">Errors</option>
               </select>
               <input
-                style={{ ...inputStyle, width: "200px" }}
+                style={{ ...filterInputStyle, width: "210px" }}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search operation or trace ID…"
@@ -512,7 +581,13 @@ export default function TracesConfigPage({
               <span className="muted">Worker: <strong>{stats.worker}</strong></span>
               <span className="muted">OK: <strong>{stats.rate}</strong></span>
               {exportLog.length > 0 && (
-                <button type="button" className="secondary compact-btn" style={{ height: "28px", fontSize: "0.75rem" }} disabled={busyAction === "clear"} onClick={handleClear}>
+                <button
+                  type="button"
+                  className="secondary compact-btn"
+                  style={{ height: "28px", fontSize: "0.75rem", padding: "0 9px" }}
+                  disabled={busyAction === "clear"}
+                  onClick={handleClear}
+                >
                   Clear
                 </button>
               )}
@@ -535,7 +610,7 @@ export default function TracesConfigPage({
               <thead>
                 <tr>
                   <th>Time</th>
-                  <th>Node</th>
+                  <th>LM Service</th>
                   <th>Operation</th>
                   <th>Spans</th>
                   <th>Status</th>
@@ -549,6 +624,7 @@ export default function TracesConfigPage({
                   const key = `${tid || idx}-${row.at || idx}`;
                   const open = expandedRow === key;
                   const breakdown = Array.isArray(row.span_breakdown) ? row.span_breakdown : [];
+                  const shownService = row.lm_service || row.service || (isW ? activeWorkerLmService : cfg.edge_service_name);
 
                   const tr = (
                     <tr
@@ -561,7 +637,8 @@ export default function TracesConfigPage({
                       </td>
                       <td>
                         <span style={pill(isW ? "ok" : "info")}>
-                          {isW ? "⚙ Worker" : "⚡ Edge"}
+                          {isW ? "⚙ " : "⚡ "}
+                          {shownService}
                         </span>
                       </td>
                       <td style={{ fontWeight: 600, fontSize: "0.8rem" }}>
@@ -585,7 +662,7 @@ export default function TracesConfigPage({
                               style={{
                                 fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
                                 fontSize: "0.75rem",
-                                padding: "2px 7px",
+                                padding: "3px 8px",
                                 borderRadius: "6px",
                                 background: "var(--surface-subtle, #f1f5f9)",
                                 border: "1px solid var(--line, #dbe3f0)",
@@ -647,148 +724,220 @@ export default function TracesConfigPage({
         </div>
       )}
 
+      {/* TAB 2: CRISP, PROPERLY ALIGNED 2-COLUMN CONFIGURATION FORM */}
       {tab === "setup" && (
-        <form onSubmit={handleSave} style={{ display: "grid", gap: "12px", maxWidth: "760px" }}>
+        <form onSubmit={handleSave} style={{ display: "grid", gap: "16px", maxWidth: "880px" }}>
           <div
             style={{
-              padding: "9px 12px",
-              borderRadius: "8px",
+              padding: "10px 14px",
+              borderRadius: "10px",
               background: "var(--surface-subtle, #f8fafc)",
               border: "1px solid var(--line, #e2e8f0)",
-              fontSize: "0.79rem",
+              fontSize: "0.8rem",
+              lineHeight: 1.45,
             }}
           >
-            <strong>Personal Isolated Traces Workspace (@{currentUsername}):</strong> Your LogicMonitor Account, Bearer Token, service names, and trace logs are private to your login and not shared with other users.
+            <strong>Isolated User Workspace (@{currentUsername}):</strong> Edge exports as <code>{cfg.edge_service_name}</code> and Worker exports as{" "}
+            <code>{activeWorkerLmService}</code> in LogicMonitor namespace <code>{cfg.service_namespace}</code>.
           </div>
 
-          <div className="two-col">
-            <label>
-              LogicMonitor Account Subdomain
-              <input value={cfg.account} onChange={(e) => setField("account", e.target.value)} placeholder="e.g. mycompany" />
-            </label>
-            <label>
-              Auth Mode
-              <select value={cfg.auth_mode} onChange={(e) => setField("auth_mode", e.target.value)}>
-                <option value="bearer">Bearer Token</option>
-                <option value="lmv1">LMv1 Access ID + Key</option>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
+              gap: "14px 18px",
+            }}
+          >
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>LogicMonitor Account Subdomain</span>
+              <input
+                style={formControlStyle}
+                value={cfg.account}
+                onChange={(e) => setField("account", e.target.value)}
+                placeholder="e.g. lmarshadkamal"
+              />
+            </div>
+
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>Authentication Mode</span>
+              <select style={formControlStyle} value={cfg.auth_mode} onChange={(e) => setField("auth_mode", e.target.value)}>
+                <option value="bearer">Bearer Token (Recommended)</option>
+                <option value="lmv1">LMv1 Access ID + Access Key</option>
               </select>
-            </label>
+            </div>
+
             {cfg.auth_mode === "bearer" ? (
-              <label className="span-two">
-                <span style={{ display: "flex", justifyContent: "space-between" }}>
+              <div style={{ ...fieldBoxStyle, gridColumn: "1 / -1" }}>
+                <span style={fieldLabelStyle}>
                   <span>Bearer Token {resolved.has_bearer ? `(${resolved.bearer_hint || "Saved"})` : ""}</span>
                   <button
                     type="button"
                     onClick={() => setShowSecrets((s) => !s)}
-                    style={{ border: "none", background: "transparent", color: "#2563eb", cursor: "pointer", fontSize: "0.75rem" }}
+                    style={{ border: "none", background: "transparent", color: "#2563eb", cursor: "pointer", fontSize: "0.76rem", fontWeight: 600, padding: 0 }}
                   >
-                    {showSecrets ? "Hide" : "Show"}
+                    {showSecrets ? "Hide token" : "Show token"}
                   </button>
                 </span>
                 <input
+                  style={formControlStyle}
                   type={showSecrets ? "text" : "password"}
                   value={creds.bearer_token}
                   onChange={(e) => setCreds({ ...creds, bearer_token: e.target.value })}
-                  placeholder={resolved.has_bearer ? "Saved — paste only to replace" : "Paste your LogicMonitor Bearer Token…"}
+                  placeholder={resolved.has_bearer ? "Saved — paste new token only if replacing" : "Paste your LogicMonitor Bearer Token…"}
                 />
-              </label>
+              </div>
             ) : (
               <>
-                <label>
-                  LMv1 Access ID
-                  <input value={creds.access_id} onChange={(e) => setCreds({ ...creds, access_id: e.target.value })} />
-                </label>
-                <label>
-                  LMv1 Access Key
-                  <input type={showSecrets ? "text" : "password"} value={creds.access_key} onChange={(e) => setCreds({ ...creds, access_key: e.target.value })} />
-                </label>
+                <div style={fieldBoxStyle}>
+                  <span style={fieldLabelStyle}>LMv1 Access ID</span>
+                  <input
+                    style={formControlStyle}
+                    value={creds.access_id}
+                    onChange={(e) => setCreds({ ...creds, access_id: e.target.value })}
+                    placeholder="Access ID"
+                  />
+                </div>
+                <div style={fieldBoxStyle}>
+                  <span style={fieldLabelStyle}>LMv1 Access Key</span>
+                  <input
+                    style={formControlStyle}
+                    type={showSecrets ? "text" : "password"}
+                    value={creds.access_key}
+                    onChange={(e) => setCreds({ ...creds, access_key: e.target.value })}
+                    placeholder="Access Key"
+                  />
+                </div>
               </>
             )}
-            <label>
-              Service Namespace
-              <input value={cfg.service_namespace} onChange={(e) => setField("service_namespace", e.target.value)} />
-            </label>
-            <label>
-              Environment
-              <input value={cfg.environment} onChange={(e) => setField("environment", e.target.value)} />
-            </label>
-            <label>
-              Edge Service Name
-              <input value={cfg.edge_service_name} onChange={(e) => setField("edge_service_name", e.target.value)} />
-            </label>
-            <label>
-              Worker Logical Name
-              <input value={cfg.worker_service_name} onChange={(e) => setField("worker_service_name", e.target.value)} />
-            </label>
-            <label className="span-two">
-              Background Read-Poll Filter
-              <select value={String(cfg.poll_sample_seconds)} onChange={(e) => setField("poll_sample_seconds", Number(e.target.value))}>
-                <option value="-1">Mute background polls (Only trace real actions)</option>
+
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>Service Namespace</span>
+              <input
+                style={formControlStyle}
+                value={cfg.service_namespace}
+                onChange={(e) => setField("service_namespace", e.target.value)}
+                placeholder="arshad-media-studio"
+              />
+            </div>
+
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>Environment</span>
+              <input
+                style={formControlStyle}
+                value={cfg.environment}
+                onChange={(e) => setField("environment", e.target.value)}
+                placeholder="production"
+              />
+            </div>
+
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>Edge Service Name (Supabase Edge)</span>
+              <input
+                style={formControlStyle}
+                value={cfg.edge_service_name}
+                onChange={(e) => setField("edge_service_name", e.target.value)}
+                placeholder="arshad-studio-edge-api"
+              />
+            </div>
+
+            <div style={fieldBoxStyle}>
+              <span style={fieldLabelStyle}>Worker Service Name (GitHub Python Worker)</span>
+              <input
+                style={formControlStyle}
+                value={cfg.worker_service_name}
+                onChange={(e) => setField("worker_service_name", e.target.value)}
+                placeholder="Worker-node-github-action"
+              />
+            </div>
+
+            <div style={{ ...fieldBoxStyle, gridColumn: "1 / -1" }}>
+              <span style={fieldLabelStyle}>Background Read-Poll Filter</span>
+              <select
+                style={formControlStyle}
+                value={String(cfg.poll_sample_seconds)}
+                onChange={(e) => setField("poll_sample_seconds", Number(e.target.value))}
+              >
+                <option value="-1">Mute background polls (Only trace real user / AI / video actions)</option>
                 <option value="180">Sample 1 read poll every 3 minutes (Recommended)</option>
                 <option value="60">Sample 1 read poll every 60 seconds</option>
                 <option value="0">Trace every background poll</option>
               </select>
-            </label>
+            </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "8px", fontSize: "0.8rem" }}>
-            <label className="check" style={{ margin: 0 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
+              gap: "10px",
+            }}
+          >
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.enabled)} onChange={(e) => setField("enabled", e.target.checked)} />
-              <span>Tracing Enabled</span>
+              <span>Master Tracing Enabled</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.edge_enabled)} onChange={(e) => setField("edge_enabled", e.target.checked)} />
               <span>Trace Edge API</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.worker_enabled)} onChange={(e) => setField("worker_enabled", e.target.checked)} />
-              <span>Trace Python Worker</span>
+              <span>Trace GitHub Worker</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
-              <input
-                type="checkbox"
-                checked={cfg.mirror_worker_to_edge_service !== false}
-                onChange={(e) => setField("mirror_worker_to_edge_service", e.target.checked)}
-              />
-              <span>Unified LM Service Resource</span>
-            </label>
-            <label className="check" style={{ margin: 0 }}>
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.capture_db_spans)} onChange={(e) => setField("capture_db_spans", e.target.checked)} />
               <span>DB Query Spans</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.capture_http_spans)} onChange={(e) => setField("capture_http_spans", e.target.checked)} />
               <span>External API Spans</span>
             </label>
-            <label className="check" style={{ margin: 0 }}>
+            <label style={checkCardStyle()}>
               <input type="checkbox" checked={Boolean(cfg.capture_ffmpeg_spans)} onChange={(e) => setField("capture_ffmpeg_spans", e.target.checked)} />
               <span>FFmpeg &amp; TTS Spans</span>
             </label>
             {isSuperadmin && (
-              <label className="check" style={{ margin: 0 }}>
+              <label style={checkCardStyle()}>
                 <input type="checkbox" checked={syncSecrets} onChange={(e) => setSyncSecrets(e.target.checked)} />
-                <span>Sync to Global Vault &amp; GitHub</span>
+                <span>Sync Keys to Vault &amp; GitHub</span>
               </label>
             )}
+            <label
+              style={checkCardStyle(Boolean(cfg.mirror_worker_to_edge_service))}
+              title="Leave unchecked so Edge and Worker appear as two separate Services in LogicMonitor. Only check if your LM portal caps new service count."
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.mirror_worker_to_edge_service)}
+                onChange={(e) => setField("mirror_worker_to_edge_service", e.target.checked)}
+              />
+              <span>Merge Worker into Edge Service (Optional fallback)</span>
+            </label>
           </div>
 
-          <div className="button-row">
-            <button type="submit" className="primary compact-btn" style={{ height: "34px", padding: "0 16px" }} disabled={Boolean(busyAction)}>
-              {busyAction === "save" ? "Saving…" : "Save My Configuration"}
+          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+            <button
+              type="submit"
+              className="primary"
+              style={{ height: "38px", padding: "0 18px", borderRadius: "9px", fontWeight: 600 }}
+              disabled={Boolean(busyAction)}
+            >
+              {busyAction === "save" ? "Saving…" : "Save Configuration"}
             </button>
           </div>
         </form>
       )}
 
+      {/* TAB 3: PIPELINE FLOW */}
       {tab === "flow" && (
         <div style={{ display: "grid", gap: "8px" }}>
           {[
             {
-              title: "1. Per-User Isolated Trace Pipeline",
-              text: `Browser W3C traceparent (32-hex Trace ID) → Supabase Edge (${cfg.edge_service_name}) → GitHub Python Worker (${cfg.worker_service_name}) → Your LogicMonitor Portal (${cleanAccount || "configured account"}).`,
+              title: "1. Separate Edge & Worker Services in LogicMonitor",
+              text: `Browser W3C traceparent (32-hex Trace ID) → Supabase Edge Service (${cfg.edge_service_name}) → GitHub Worker Service (${activeWorkerLmService}) → LogicMonitor (/rest/api/v1/traces).`,
             },
             {
-              title: "2. Scene Visuals Failover",
+              title: "2. Scene Visuals Key-Pool Failover",
               text: "Cloudflare Workers AI (#1 → #2 → #3 → #4 → #5, 360s dedicated AI budget) → Fal.ai → HuggingFace → Pollinations / OpenRouter / Gemini → Editorial Photos.",
             },
             {
@@ -799,14 +948,14 @@ export default function TracesConfigPage({
             <div
               key={item.title}
               style={{
-                padding: "10px 12px",
-                borderRadius: "9px",
+                padding: "11px 14px",
+                borderRadius: "10px",
                 border: "1px solid var(--line, #e2e8f0)",
                 background: "var(--surface-subtle, #f8fafc)",
               }}
             >
-              <strong style={{ fontSize: "0.82rem", display: "block", marginBottom: "2px" }}>{item.title}</strong>
-              <span className="muted" style={{ fontSize: "0.78rem", lineHeight: 1.4 }}>{item.text}</span>
+              <strong style={{ fontSize: "0.83rem", display: "block", marginBottom: "3px" }}>{item.title}</strong>
+              <span className="muted" style={{ fontSize: "0.79rem", lineHeight: 1.45 }}>{item.text}</span>
             </div>
           ))}
         </div>
